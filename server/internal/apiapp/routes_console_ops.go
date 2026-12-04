@@ -437,7 +437,7 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 		urls := []string{upstreamurl.Join(provider.BaseURL, "/v1/models")}
 		// 保留媒体页对无版本前缀的显式支持；版本化前缀已由共用规则处理，不能重复探测。
 		if c.Query("base") == "prefix" && adapter != "toapis" {
-			directURL := strings.TrimRight(provider.BaseURL, "/") + "/models"
+			directURL := upstreamurl.Join(provider.BaseURL, "/models")
 			if directURL != urls[0] {
 				urls = append([]string{directURL}, urls...)
 			}

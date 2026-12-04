@@ -3,11 +3,43 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestTokonSeedanceSubmitAndPoll(t *testing.T) {
+	for _, base := range []string{"https://tokon.tech", "https://tokon.tech/v1", "https://tokon.tech/api/v3"} {
+		t.Run(base, func(t *testing.T) {
+			var requests []string
+			client := &http.Client{Transport: referenceTransport(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, req.Method+" "+req.URL.String())
+				body := `{"id":"task_fixture"}`
+				if req.Method == http.MethodGet {
+					body = `{"status":"succeeded","usage":{"total_tokens":12}}`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			p := Provider{BaseURL: base, Adapter: "ark", Client: client}
+			model := Model{Adapter: "ark", UpstreamModel: "doubao-seedance-2-0-260128"}
+			id, err := p.Submit(t.Context(), model, Brief{Resolution: "720p", AspectRatio: "16:9"}, ShotPlan{Prompt: "video", Duration: 5}, "https://example.test/first.png")
+			if err != nil || id != "task_fixture" {
+				t.Fatalf("submit: id=%q err=%v", id, err)
+			}
+			result, err := p.Query(t.Context(), id)
+			if err != nil || result.Status != "succeeded" || result.Usage.TotalTokens != 12 {
+				t.Fatalf("query: result=%+v err=%v", result, err)
+			}
+			want := []string{"POST https://tokon.tech/api/v3/contents/generations/tasks", "GET https://tokon.tech/api/v3/contents/generations/tasks/task_fixture"}
+			if !reflect.DeepEqual(requests, want) {
+				t.Fatalf("requests=%v, want %v", requests, want)
+			}
+		})
+	}
+}
 
 func TestImageWithoutReferenceOmitsImage(t *testing.T) {
 	for _, input := range []string{"", "https://example.test/reference.png"} {

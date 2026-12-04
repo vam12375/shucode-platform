@@ -34,11 +34,7 @@ func (p Provider) requestDiagnostic(ctx context.Context, method, path string, bo
 			return diagnostic, err
 		}
 	}
-	endpoint := strings.TrimRight(p.BaseURL, "/") + path
-	if p.Adapter == "toapis" {
-		// 控制台会规范化掉 /v1；复用上游URL拼接，兼容服务根与代理版本前缀。
-		endpoint = upstreamurl.Join(p.BaseURL, path)
-	}
+	endpoint := upstreamurl.Join(p.BaseURL, path)
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return diagnostic, err

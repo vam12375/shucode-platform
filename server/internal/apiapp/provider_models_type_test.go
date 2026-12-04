@@ -1,9 +1,42 @@
 package apiapp
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
+
+func TestTokonDiscoveryAndProviderProbe(t *testing.T) {
+	f := newAPIFixture(t)
+	cookie := f.loginAdmin()
+	var calls int
+	f.deps.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != http.MethodGet || r.URL.String() != "https://tokon.tech/v1/models" || r.Header.Get("Authorization") != "Bearer fixture-key" {
+			t.Errorf("unexpected discovery or probe: %s %s", r.Method, r.URL)
+		}
+		body := `{"data":[{"id":"doubao-seedance-2-0-260128"},{"id":"doubao-seedance-2-5-260628"}]}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	for _, base := range []string{"https://tokon.tech", "https://tokon.tech/v1", "https://tokon.tech/api/v3"} {
+		created := f.do("POST", "/console/api/providers", cookie, `{"name":"`+base+`","baseUrl":"`+base+`","apiKey":"fixture-key","protocol":"openai-chat-completions"}`)
+		if created.Code != http.StatusOK {
+			t.Fatalf("create: %d %s", created.Code, created.Body.String())
+		}
+		provider := dataOf(t, created)["provider"].(map[string]any)
+		path := "/console/api/providers/" + provider["id"].(string)
+		before := calls
+		discovery := f.do("GET", path+"/models?base=prefix", cookie, "")
+		if discovery.Code != http.StatusOK || len(dataOf(t, discovery)["models"].([]any)) != 2 {
+			t.Fatalf("discovery: %d %s", discovery.Code, discovery.Body.String())
+		}
+		probe := f.do("POST", path+"/test", cookie, "{}")
+		if probe.Code != http.StatusOK || calls-before != 2 {
+			t.Fatalf("probe: %d %s, upstream requests=%d", probe.Code, probe.Body.String(), calls-before)
+		}
+	}
+}
 
 func TestProviderModelDiscoveryForwardsExplicitType(t *testing.T) {
 	f := newAPIFixture(t)
