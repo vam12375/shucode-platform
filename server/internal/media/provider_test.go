@@ -291,21 +291,29 @@ func TestProviderRejectsReferenceImagesOutsideCapabilityBeforeRequest(t *testing
 }
 
 func TestProviderQueryParsesUsage(t *testing.T) {
+	const videoURL = "https://example.test/result.mp4"
+	const frameURL = "https://example.test/last-frame.png"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v3/contents/generations/tasks/task-fixture" {
+			t.Errorf("unexpected task query: %s %s", r.Method, r.URL.Path)
+		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"status":  "succeeded",
-			"content": map[string]string{"video_url": "https://example.test/result.mp4"},
+			"content": map[string]string{"video_url": videoURL, "last_frame_url": frameURL},
 			"usage":   map[string]int64{"completion_tokens": 108900, "total_tokens": 108900},
 		})
 	}))
 	defer server.Close()
-	p := Provider{BaseURL: server.URL, Client: server.Client()}
+	p := Provider{Adapter: "ark", BaseURL: server.URL + "/api/v3", Client: server.Client()}
 	result, err := p.Query(context.Background(), "task-fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Status != "succeeded" || result.Usage.CompletionTokens != 108900 || result.Usage.TotalTokens != 108900 {
 		t.Fatalf("result = %+v", result)
+	}
+	if result.Content.VideoURL != videoURL || result.Content.LastFrameURL != frameURL {
+		t.Fatalf("unexpected content: %+v", result.Content)
 	}
 }
 

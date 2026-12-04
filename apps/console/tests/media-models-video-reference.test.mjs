@@ -1287,6 +1287,58 @@ test("Seedance Flash preset saves its token rates and distinct reference capacit
   assert.match(output.validateDrafts([{...draft,resolutions:["1080p"]}],[provider]),/Flash 仅支持 480p、720p/);
 });
 
+const tokonProvider = { id: "neptune", name: "Tokon", baseUrl: "https://tokon.tech/api/v3", enabled: true };
+const otherVideoProviders = [
+  provider,
+  { ...tokonProvider, id: "disabled", enabled: false },
+  { ...tokonProvider, id: "chat", baseUrl: "https://tokon.tech/v1" },
+];
+
+test("both Tokon presets save seven token-priced tiers to the enabled video provider", async () => {
+  const f = await mountModels([], [...otherVideoProviders, tokonProvider]);
+  let tree = clickPreset(f, "Tokon Seedance 2.0");
+  tree = clickPreset(f, "Tokon Seedance 2.5", tree);
+  const save = nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0];
+  assert.equal(save.props.disabled, false);
+  save.props.onClick();
+  tree = await f.settle();
+  const request = f.calls.find((call) => call.options);
+  assert.ok(request, nodes(tree, (node) => node.type === "Notice").map(nodeText).join(" "));
+  const saved = JSON.parse(request.options.body);
+  const seedance20 = "doubao-seedance-2-0-260128";
+  const seedance25 = "doubao-seedance-2-5-260628";
+  assert.deepEqual(saved.map((tier) => [
+    tier.upstreamModel, tier.resolutions[0], tier.tokenCostMicroPerMillion,
+    tier.videoReference?.tokenCostMicroPerMillion,
+  ]), [
+    [seedance20, "480p", 41_400_000, 25_200_000],
+    [seedance20, "720p", 41_400_000, 25_200_000],
+    [seedance20, "1080p", 45_900_000, 27_900_000],
+    [seedance20, "4k", 23_400_000, 14_400_000],
+    [seedance25, "480p", 63_000_000, 37_800_000],
+    [seedance25, "720p", 63_000_000, 37_800_000],
+    [seedance25, "1080p", 63_000_000, 37_800_000],
+  ]);
+  for (const tier of saved) {
+    assert.equal(tier.providerId, tokonProvider.id);
+    assert.equal(tier.adapter, "ark");
+    assert.equal(tier.billingUnit, "token");
+    for (const rate of [tier, tier.videoReference]) {
+      assert.ok(Math.abs(rate.tokenPriceMicroPerMillion - rate.tokenCostMicroPerMillion / 0.7) < 1);
+    }
+  }
+});
+
+test("Tokon presets require an enabled Tokon video provider even when Ark is enabled", async () => {
+  const f = await mountModels([model], otherVideoProviders);
+  let tree = clickPreset(f, "Tokon Seedance 2.0");
+  tree = clickPreset(f, "Tokon Seedance 2.5", tree);
+  assert.match(nodeText(tree), /1 个上游模型/);
+  const save = nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0];
+  assert.equal(save.props.disabled, true);
+  assert.equal(f.calls.some((call) => call.options), false);
+});
+
 test("Seedream 5.5 saves and round trips input and pixel-tier prices", async()=>{
   const f=await mountModels([]);
   let tree=clickPreset(f,"Seedream 5.5");

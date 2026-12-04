@@ -102,6 +102,40 @@ const ARK_SEEDANCE_25_PRESETS = [
   },
 ] as const;
 
+function tokonSeedanceTier(version: string, resolution: string, cost: number, referenceCost: number) {
+  const sale = (amount: number) => priceInputValue(Math.ceil(parseCreditsToMicro(amount) * 10 / 7));
+  return {
+    id: `tokon-seedance-${version}-${resolution}`,
+    resolution,
+    tokenCostCredits: String(cost),
+    tokenPriceCredits: sale(cost),
+    videoReferenceTokenCostCredits: String(referenceCost),
+    videoReferenceTokenPriceCredits: sale(referenceCost),
+  };
+}
+
+const TOKON_SEEDANCE_PRESETS = {
+  "seedance": {
+    name: "Tokon Seedance 2.0",
+    upstreamModel: "doubao-seedance-2-0-260128",
+    billingUnit: "token",
+    tiers: [
+      tokonSeedanceTier("2.0", "480p", 41.4, 25.2),
+      tokonSeedanceTier("2.0", "720p", 41.4, 25.2),
+      tokonSeedanceTier("2.0", "1080p", 45.9, 27.9),
+      tokonSeedanceTier("2.0", "4k", 23.4, 14.4),
+    ],
+  },
+  "seedance25": {
+    name: "Tokon Seedance 2.5",
+    upstreamModel: "doubao-seedance-2-5-260628",
+    billingUnit: "token",
+    minDuration: DEFAULT_MIN_DURATION,
+    maxDuration: SEEDANCE_25_MAX_DURATION,
+    tiers: ["480p", "720p", "1080p"].map((resolution) => tokonSeedanceTier("2.5", resolution, 63, 37.8)),
+  },
+} as const;
+
 const ARK_SEEDANCE_25_FLASH_PRESETS = [{
   name: "Seedance 2.5 Flash",
   upstreamModel: "doubao-seedance-2-5-flash-261115",
@@ -1565,7 +1599,8 @@ export function MediaModelsPage() {
     return ark?.id ?? providers.find((provider) => provider.enabled)?.id ?? providers[0]?.id ?? "";
   };
 
-  const addVideoPresets = (adapter: "ark" | "toapis", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" = "seedance"): void => {
+  const addVideoPresets = (source: "ark" | "toapis" | "tokon", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" = "seedance"): void => {
+    const adapter = source === "tokon" ? "ark" : source;
     const familyName = family === "wan" ? "Wan 3.0 / Prime" : family === "minimax" ? "MiniMax H3" : family === "seedance25flash" ? "Seedance 2.5 Flash" : family === "seedance25" ? "Seedance 2.5" : family === "seedance25ext" ? "Seedance 2.5 Ext" : family === "kling" ? "Kling 4.0" : "Seedance 2.0";
     const toapisProvider = providers.find((provider) => {
       try {
@@ -1574,11 +1609,15 @@ export function MediaModelsPage() {
         return false;
       }
     });
-    const providerId = adapter === "ark" ? preferredProvider() : toapisProvider?.id;
+    const providerId = source === "tokon"
+      ? providers.find((provider) => provider.enabled && provider.baseUrl.replace(/\/+$/, "") === "https://tokon.tech/api/v3")?.id
+      : adapter === "ark" ? preferredProvider() : toapisProvider?.id;
     if (!providerId) {
-      toastErr(adapter === "ark"
-        ? "请先在「上游供应商」创建并配置 Ark API 前缀"
-        : "请先在「上游供应商」新增 ToAPIs，填写 https://toapis.com/v1 或 https://toapis.cn/v1 与密钥；自定义代理可通过新增模型选择 ToAPIs 适配器。", "缺少供应商");
+      toastErr(source === "tokon"
+        ? "请先在「上游供应商」配置并启用 Tokon 视频渠道，Base URL 填写 https://tokon.tech/api/v3，使用 Seedance9折Neptune 分组密钥。"
+        : adapter === "ark"
+          ? "请先在「上游供应商」创建并配置 Ark API 前缀"
+          : "请先在「上游供应商」新增 ToAPIs，填写 https://toapis.com/v1 或 https://toapis.cn/v1 与密钥；自定义代理可通过新增模型选择 ToAPIs 适配器。", "缺少供应商");
       return;
     }
     const existing = new Set(
@@ -1587,7 +1626,8 @@ export function MediaModelsPage() {
     const additions: MediaModelDraft[] = [];
     const upgrades = new Map<string, Partial<MediaModelDraft>>();
     const touched: string[] = [];
-    const presets = family === "seedance25flash" ? ARK_SEEDANCE_25_FLASH_PRESETS : family === "wan" ? TOAPIS_WAN_PRESETS : family === "minimax"
+    const presets = source === "tokon" ? [TOKON_SEEDANCE_PRESETS[family === "seedance25" ? "seedance25" : "seedance"]]
+      : family === "seedance25flash" ? ARK_SEEDANCE_25_FLASH_PRESETS : family === "wan" ? TOAPIS_WAN_PRESETS : family === "minimax"
       ? TOAPIS_MINIMAX_PRESETS
       : family === "seedance25"
         ? adapter === "ark" ? ARK_SEEDANCE_25_PRESETS : TOAPIS_SEEDANCE_25_PRESETS.filter((preset) => preset.upstreamModel === "seedance-2-5")
@@ -1596,8 +1636,9 @@ export function MediaModelsPage() {
           : family === "kling"
             ? TOAPIS_KLING_PRESETS
             : adapter === "toapis" ? TOAPIS_SEEDANCE_PRESETS : SEEDANCE_PRESETS;
+    const referenceMaxDuration = family === "seedance25flash" || (source === "tokon" && family === "seedance25") ? "30" : "15";
     for (const preset of presets) {
-      const repairsArkSeedance25 = adapter === "ark" && family === "seedance25";
+      const repairsArkSeedance25 = source === "ark" && family === "seedance25";
       const existingFamily = drafts.find(
         (draft) =>
           draft.kind === "video" &&
@@ -1626,6 +1667,7 @@ export function MediaModelsPage() {
           }[];
         };
         if (existing.has(tier.id)) {
+          if (source === "tokon") continue;
           // 2.5 预设同时承担存量升级：已存在的档位补到 4–30 秒；
           // 尚无分档的按次档位补上预设的两档价格（已有自定义分档不覆盖）。
           const target = drafts.find((draft) => (draft.id.trim() || draft.upstreamModel.trim()) === tier.id);
@@ -1696,7 +1738,7 @@ export function MediaModelsPage() {
           ...("videoReferenceTokenPriceCredits" in tierPricing ? {
             videoReference: {
               enabled: true,
-              maxDurationSeconds: family === "seedance25flash" ? "30" : "15",
+              maxDurationSeconds: referenceMaxDuration,
               maxImages: "8",
               maxSegments: "1",
               tokenCostCredits: tierPricing.videoReferenceTokenCostCredits ?? "0",
@@ -1722,7 +1764,7 @@ export function MediaModelsPage() {
             videoReference: {
               ...(existingFamily.videoReference ?? {
                 enabled: true,
-                maxDurationSeconds: family === "seedance25flash" ? "30" : "15",
+                maxDurationSeconds: referenceMaxDuration,
                 maxImages: "8",
                 maxSegments: "1",
               }),
@@ -2061,6 +2103,16 @@ export function MediaModelsPage() {
   ].join(" · ");
 
   const presetActions: { label: string; title: string; run: () => void }[] = [
+    {
+      label: "Tokon Seedance 2.0",
+      title: "加入 Tokon Seedance 2.0 的 480p / 720p / 1080p / 4k Token 档位并预填 30% 毛利售价",
+      run: () => addVideoPresets("tokon"),
+    },
+    {
+      label: "Tokon Seedance 2.5",
+      title: "加入 Tokon Seedance 2.5 的 480p / 720p / 1080p Token 档位并预填 30% 毛利售价",
+      run: () => addVideoPresets("tokon", "seedance25"),
+    },
     {
       label: "Seedance 2.0",
       title: "补齐 mini / fast / 基础版的 Seedance 2.0 档位",
