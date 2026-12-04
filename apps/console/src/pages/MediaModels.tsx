@@ -1599,7 +1599,7 @@ export function MediaModelsPage() {
     return ark?.id ?? providers.find((provider) => provider.enabled)?.id ?? providers[0]?.id ?? "";
   };
 
-  const addVideoPresets = (source: "ark" | "toapis" | "tokon", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" = "seedance"): void => {
+  const addVideoPresets = (source: "ark" | "toapis" | "tokon", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" = "seedance", tokonProviderId?: string): void => {
     const adapter = source === "tokon" ? "ark" : source;
     const familyName = family === "wan" ? "Wan 3.0 / Prime" : family === "minimax" ? "MiniMax H3" : family === "seedance25flash" ? "Seedance 2.5 Flash" : family === "seedance25" ? "Seedance 2.5" : family === "seedance25ext" ? "Seedance 2.5 Ext" : family === "kling" ? "Kling 4.0" : "Seedance 2.0";
     const toapisProvider = providers.find((provider) => {
@@ -1610,11 +1610,11 @@ export function MediaModelsPage() {
       }
     });
     const providerId = source === "tokon"
-      ? providers.find((provider) => provider.enabled && provider.baseUrl.replace(/\/+$/, "") === "https://tokon.tech/api/v3")?.id
+      ? tokonProviderId
       : adapter === "ark" ? preferredProvider() : toapisProvider?.id;
     if (!providerId) {
       toastErr(source === "tokon"
-        ? "请先在「上游供应商」配置并启用 Tokon 视频渠道，Base URL 填写 https://tokon.tech/api/v3，使用 Seedance9折Neptune 分组密钥。"
+        ? "请先在「上游供应商」启用 Tokon 视频渠道，Base URL 填写 https://tokon.tech/v1，并使用 Seedance9折Neptune 分组密钥。"
         : adapter === "ark"
           ? "请先在「上游供应商」创建并配置 Ark API 前缀"
           : "请先在「上游供应商」新增 ToAPIs，填写 https://toapis.com/v1 或 https://toapis.cn/v1 与密钥；自定义代理可通过新增模型选择 ToAPIs 适配器。", "缺少供应商");
@@ -2102,17 +2102,25 @@ export function MediaModelsPage() {
     ...(removedCount ? [`${removedCount} 张已删除`] : []),
   ].join(" · ");
 
-  const presetActions: { label: string; title: string; run: () => void }[] = [
-    {
-      label: "Tokon Seedance 2.0",
-      title: "加入 Tokon Seedance 2.0 的 480p / 720p / 1080p / 4k Token 档位并预填 30% 毛利售价",
-      run: () => addVideoPresets("tokon"),
-    },
-    {
-      label: "Tokon Seedance 2.5",
-      title: "加入 Tokon Seedance 2.5 的 480p / 720p / 1080p Token 档位并预填 30% 毛利售价",
-      run: () => addVideoPresets("tokon", "seedance25"),
-    },
+  const tokonProviders = providers.filter((provider) =>
+    provider.enabled && ["https://tokon.tech", "https://tokon.tech/v1", "https://tokon.tech/api/v3"].includes(provider.baseUrl.replace(/\/+$/, "")),
+  );
+  const presetActions: { key?: string; label: string; title: string; run: () => void }[] = [
+    ...(["seedance", "seedance25"] as const).flatMap((family) => {
+      const preset = TOKON_SEEDANCE_PRESETS[family];
+      // 不同分组的密钥可以共用一个站点；补档沿用本系列渠道，首次添加时由管理员选择同址渠道。
+      const boundIds = new Set(drafts.filter((draft) =>
+        draft.kind === "video" && (draft.adapter ?? "ark") === "ark" &&
+        draft.upstreamModel === preset.upstreamModel && preset.tiers.some((tier) => tier.id === draft.id),
+      ).map((draft) => draft.providerId));
+      const candidates = boundIds.size ? tokonProviders.filter((provider) => boundIds.has(provider.id)) : tokonProviders;
+      return (candidates.length ? candidates : [undefined]).map((provider) => ({
+        key: `tokon-${family}-${provider?.id ?? ""}`,
+        label: candidates.length > 1 ? `${preset.name} · ${provider?.name}` : preset.name,
+        title: `加入 ${preset.name} 的 ${preset.tiers.map((tier) => tier.resolution).join(" / ")} 档位并预填 30% 毛利售价`,
+        run: () => addVideoPresets("tokon", family, provider?.id),
+      }));
+    }),
     {
       label: "Seedance 2.0",
       title: "补齐 mini / fast / 基础版的 Seedance 2.0 档位",
@@ -2285,7 +2293,7 @@ export function MediaModelsPage() {
               <div className="preset-actions">
                 {presetActions.map((preset) => (
                   <button
-                    key={preset.label}
+                    key={preset.key ?? preset.label}
                     className="btn btn-ghost btn-sm"
                     type="button"
                     disabled={presetsDisabled}

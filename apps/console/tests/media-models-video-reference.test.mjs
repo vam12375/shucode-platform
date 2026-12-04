@@ -1287,11 +1287,12 @@ test("Seedance Flash preset saves its token rates and distinct reference capacit
   assert.match(output.validateDrafts([{...draft,resolutions:["1080p"]}],[provider]),/Flash 仅支持 480p、720p/);
 });
 
-const tokonProvider = { id: "neptune", name: "Tokon", baseUrl: "https://tokon.tech/api/v3", enabled: true };
+const tokonProvider = { id: "neptune", name: "Neptune", baseUrl: "https://tokon.tech", enabled: true };
 const otherVideoProviders = [
   provider,
   { ...tokonProvider, id: "disabled", enabled: false },
-  { ...tokonProvider, id: "chat", baseUrl: "https://tokon.tech/v1" },
+  { ...tokonProvider, id: "proxy", baseUrl: "https://tokon.tech/proxy/v3" },
+  { ...tokonProvider, id: "other", baseUrl: "https://tokon.tech.example" },
 ];
 
 test("both Tokon presets save seven token-priced tiers to the enabled video provider", async () => {
@@ -1337,6 +1338,35 @@ test("Tokon presets require an enabled Tokon video provider even when Ark is ena
   const save = nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0];
   assert.equal(save.props.disabled, true);
   assert.equal(f.calls.some((call) => call.options), false);
+});
+
+test("Tokon presets support v1 and legacy video prefixes", async () => {
+  for (const prefix of ["/v1/", "/api/v3/"]) {
+    const f = await mountModels([], [{ ...tokonProvider, baseUrl: "https://tokon.tech" + prefix }]);
+    const tree = clickPreset(f, "Tokon Seedance 2.5");
+    const save = nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0];
+    assert.equal(save.props.disabled, false);
+    save.props.onClick();
+    await f.settle();
+    assert.equal(JSON.parse(f.calls.find((call) => call.options).options.body).length, 3);
+  }
+});
+
+test("shared Tokon origin requires a channel choice and missing tiers reuse the existing binding", async () => {
+  const channels = [{ ...tokonProvider, id: "opc", name: "OPC" }, tokonProvider];
+  const fresh = await mountModels([], channels);
+  let tree = clickPreset(fresh, "Tokon Seedance 2.5 · Neptune");
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await fresh.settle();
+  const created = JSON.parse(fresh.calls.find((call) => call.options).options.body);
+  assert.equal(created.length, 3);
+  assert.ok(created.every((tier) => tier.providerId === "neptune"));
+
+  const partial = await mountModels(created.slice(0, 1), channels);
+  tree = clickPreset(partial, "Tokon Seedance 2.5");
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await partial.settle();
+  assert.deepEqual(JSON.parse(partial.calls.find((call) => call.options).options.body), created);
 });
 
 test("Seedream 5.5 saves and round trips input and pixel-tier prices", async()=>{
