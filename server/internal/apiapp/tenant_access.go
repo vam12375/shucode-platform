@@ -103,6 +103,9 @@ func consoleAccessGuard(deps *Deps) gin.HandlerFunc {
 		}
 		read := c.Request.Method == "GET"
 		allowed := path == "/auth/me" || path == "/profile" || path == "/payments/account" ||
+			(path == "/api-keys" && (read || c.Request.Method == "POST")) ||
+			(path == "/api-keys/:id/usage" && read) ||
+			(path == "/api-keys/:id/revoke" && c.Request.Method == "POST") ||
 			path == "/payments/orders" || path == "/payments/orders/:outTradeNo" || path == "/payments/orders/:outTradeNo/reconcile" ||
 			(read && (path == "/version" || path == "/teams" || path == "/users" || path == "/models" || path == "/devices" || path == "/quota-requests" || strings.HasPrefix(path, "/usage"))) ||
 			path == "/models/:modelId/test" ||

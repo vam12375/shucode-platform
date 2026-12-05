@@ -229,6 +229,7 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 				return
 			}
 			patch.PasswordHash = &hash
+			patch.RevokeAPIKeys = true
 			passwordChanged = true
 			fields = append(fields, "password")
 		}

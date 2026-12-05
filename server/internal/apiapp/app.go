@@ -73,6 +73,7 @@ func New(deps *Deps) *gin.Engine {
 	registerTemplateLibraryRoutes(router, deps)
 	registerTeamAssetRoutes(router, deps)
 	registerConsoleRoutes(router, deps)
+	registerAPIKeyRoutes(router, deps)
 	registerTeamCreditRoutes(router, deps)
 	registerConsoleOpsRoutes(router, deps)
 	registerDeepSeekWebToolsConfigRoutes(router, deps)

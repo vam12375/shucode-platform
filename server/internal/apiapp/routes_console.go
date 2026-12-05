@@ -879,6 +879,7 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 				return
 			}
 			patch.PasswordHash = &hash
+			patch.RevokeAPIKeys = true
 		}
 		user, err := deps.Store.UpdateUser(ctx, targetID, patch)
 		if err != nil {
