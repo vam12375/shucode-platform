@@ -105,7 +105,7 @@ export function LoginPage({ onLogin }: { onLogin: (data: SessionData) => void })
       <form className="login-card" onSubmit={(event) => void submit(event)}>
         <PolarAuthBrand />
         <h1 className="login-title">登录控制台</h1>
-        <p className="login-sub">平台管理员与团队管理员入口</p>
+        <p className="login-sub">访问个人与团队工作台</p>
         <label className="polar-auth-field" htmlFor="lg-email">
           <span>邮箱</span>
         <input

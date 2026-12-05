@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { Activity, Boxes, ChartColumn, Clapperboard, HandCoins, LayoutDashboard, LayoutGrid, LayoutTemplate, PackageCheck, Palette, Plug, ScrollText, SlidersHorizontal, Smartphone, Tags, Users } from "lucide-react";
+import { Activity, BookOpen, Boxes, ChartColumn, Clapperboard, HandCoins, KeyRound, LayoutDashboard, LayoutGrid, LayoutTemplate, PackageCheck, Palette, Plug, ScrollText, SlidersHorizontal, Smartphone, Tags, Users } from "lucide-react";
 import { Glyph } from "./components/Icon.js";
 import type { NavGroup } from "./navigation.js";
+import { ApiDocumentationPage } from "./pages/ApiDocs.js";
 import { ConfigPage } from "./pages/ConfigPage.js";
 import { ModelsPage } from "./pages/Models.js";
 import { ModelDisplayPage } from "./pages/ModelDisplay.js";
@@ -52,6 +53,8 @@ const NAV_GROUPS = [
       { path: "/media-models", label: "媒体模型", icon: Clapperboard },
       { path: "/model-display", label: "模型展示", icon: LayoutGrid },
       { path: "/devices", label: "设备凭据", icon: Smartphone },
+      { path: "/api-keys", label: "API 密钥", icon: KeyRound },
+      { path: "/api-docs", label: "接口文档", icon: BookOpen },
     ],
   },
 ] satisfies NavGroup[];
@@ -77,6 +80,7 @@ export default function RootConsole({ section, param, userId, page, children }: 
     case "ops": page = <OpsPage />; break;
     case "template-library": page = <TemplateLibraryPage />; break;
     case "ui": page = <UiLibraryPage />; break;
+    case "api-docs": page = <ApiDocumentationPage endpointId={param} />; break;
     case "org":
     case "users": page = <OrgPage currentUserId={userId} />; break;
     case "teams": page = param ? <TeamDetailPage teamId={param} /> : <OrgPage currentUserId={userId} />; break;

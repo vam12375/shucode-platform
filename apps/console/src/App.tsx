@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, lazy, Suspense, type ReactNode } from "react";
-import { Boxes, Building2, ChartColumn, HandCoins, ScrollText, Settings2, ShieldCheck, Smartphone, UserCog, Users } from "lucide-react";
+import { Boxes, Building2, ChartColumn, HandCoins, KeyRound, ScrollText, Settings2, ShieldCheck, Smartphone, UserCog, Users } from "lucide-react";
 import { api, navigate, setApiTeamScope } from "./api.js";
 import { AuthProvider } from "./auth.js";
 import {
@@ -17,6 +17,7 @@ import { DialogHost, ToastHost } from "./components/Feedback.js";
 import { MfaSettings } from "./components/MfaSettings.js";
 import { ConsoleDock } from "./components/ConsoleDock.js";
 import { PolarAuthBrand, PolarAuthFrame } from "./components/PolarAuth.js";
+import { ApiKeysPage } from "./pages/ApiKeys.js";
 import { AuditPage } from "./pages/Audit.js";
 import { DevicesPage } from "./pages/Devices.js";
 import { InvitePage } from "./pages/Invite.js";
@@ -203,6 +204,7 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
               icon: ChartColumn,
             },
             { path: "/catalog", label: "可用模型", icon: Boxes },
+            { path: "/api-keys", label: "API 密钥", icon: KeyRound },
             { path: "/payments", label: "充值与余额", icon: HandCoins },
             { path: "/devices", label: "本人设备", icon: Smartphone },
             { path: "/profile", label: "个人设置", icon: UserCog },
@@ -211,6 +213,9 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
       ];
   let page: ReactNode;
   switch (section) {
+    case "api-keys":
+      page = <ApiKeysPage />;
+      break;
     case "payments":
       page = <PaymentsPage />;
       break;

@@ -64,7 +64,7 @@ export function routeAllowed(
 ): boolean {
   if (section === "model-display") return canManagePlatform;
   if (section === "credit-packages") return canManagePlatform;
-  if (["usage", "devices", "profile", "invite", "catalog", "payments"].includes(section))
+  if (["usage", "devices", "api-keys", "profile", "invite", "catalog", "payments"].includes(section))
     return true;
   if (
     [
