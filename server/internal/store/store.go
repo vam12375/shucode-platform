@@ -103,6 +103,13 @@ type PlatformStore interface {
 	// 吊销用户全部设备凭据,返回本次新吊销条数;已吊销保持原 revoked_at。
 	RevokeDeviceTokensForUser(ctx context.Context, userID string, at time.Time) (int64, error)
 
+	// ---- personal API keys ----
+	CreateAPIKey(ctx context.Context, record APIKeyRecord) error
+	FindAPIKeyByHash(ctx context.Context, hash string) (*APIKeyRecord, error)
+	FindAPIKeyForUser(ctx context.Context, userID, keyID string) (*APIKeyRecord, error)
+	ListAPIKeys(ctx context.Context, userID string) ([]APIKeyUsage, error)
+	RevokeAPIKey(ctx context.Context, userID, keyID string, at time.Time) (bool, error)
+
 	// ---- login flows ----
 	CreateLoginFlow(ctx context.Context, record LoginFlowRecord) error
 	GetLoginFlow(ctx context.Context, id string) (*LoginFlowRecord, error)

@@ -241,6 +241,22 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 	if err != nil {
 		return "", err
 	}
+	var apiKeyUsedAt time.Time
+	if input.APIKeyID != "" {
+		if !active || !input.Postpaid || input.BillingBindingID != "" || input.DeviceTokenID != "" ||
+			!canonicalUUID(input.APIKeyID) || !canonicalUUID(input.UserID) {
+			return ReserveDeniedAPIKey, nil
+		}
+		// 锁涵盖准入和吊销，避免已通过网关鉴权的请求在凭据失效后入账。
+		key, err := lockAPIKeyForAdmission(ctx, tx, input)
+		if err != nil {
+			return "", err
+		}
+		apiKeyUsedAt = time.Now()
+		if key == nil || !key.ActiveAt(apiKeyUsedAt) {
+			return ReserveDeniedAPIKey, nil
+		}
+	}
 	if input.BillingBindingID != "" {
 		// 与网关 resolve 共用设备授权判断，重登录不改写 reservation 的原始 token 快照。
 		binding, err := resolveBillingSessionBindingQuery(ctx, tx, input.BillingBindingID, input.UserID, input.DeviceTokenID)
@@ -251,10 +267,9 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 			return ReserveDenied, ErrBillingBindingForbidden
 		}
 	}
-	var existing QuotaReservationRecord
-	err = tx.QueryRow(ctx, `SELECT team_id::text,COALESCE(user_id::text,''),request_id,COALESCE(billing_binding_id::text,''),COALESCE(billing_device_token_id::text,'') FROM quota_reservations WHERE id=$1::uuid OR (team_id=$2::uuid AND request_id=$3) ORDER BY (id=$1::uuid) DESC LIMIT 1`, id, input.TeamID, input.RequestID).Scan(&existing.TeamID, &existing.UserID, &existing.RequestID, &existing.BillingBindingID, &existing.DeviceTokenID)
+	existing, err := findReservationForAdmission(ctx, tx, id, input)
 	if err == nil {
-		if !sameReservationIdentityFields(existing.BillingBindingID, existing.DeviceTokenID, existing.TeamID, existing.UserID, existing.RequestID, input) {
+		if !sameReservationBillingIdentity(existing, input) {
 			return ReserveDenied, ErrReservationMismatch
 		}
 		return ReserveDuplicate, nil
@@ -307,20 +322,19 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 	}
 	var inserted string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO quota_reservations (id, team_id, request_id, reserved_credits, status, created_at, expires_at, user_id, held_by_task, retain_until_settled, postpaid, billing_binding_id, billing_device_token_id)
-		VALUES ($1::uuid, $2::uuid, $3, $4::numeric, 'reserved', $5::timestamptz, $6::timestamptz, $7::uuid, $8, $9, $10, $11::uuid, $12::uuid)
+		INSERT INTO quota_reservations (id, team_id, request_id, reserved_credits, status, created_at, expires_at, user_id, held_by_task, retain_until_settled, postpaid, billing_binding_id, billing_device_token_id, api_key_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4::numeric, 'reserved', $5::timestamptz, $6::timestamptz, $7::uuid, $8, $9, $10, $11::uuid, $12::uuid, $13::uuid)
 		ON CONFLICT DO NOTHING
 		RETURNING id::text`,
 		id, input.TeamID, input.RequestID, creditMicroString(reservedMicro),
-		createdAt, expiresAt, nullIfEmpty(input.UserID), input.HeldByTask, input.RetainUntilSettled, input.Postpaid, nullIfEmpty(input.BillingBindingID), nullIfEmpty(input.DeviceTokenID)).Scan(&inserted)
+		createdAt, expiresAt, nullIfEmpty(input.UserID), input.HeldByTask, input.RetainUntilSettled, input.Postpaid, nullIfEmpty(input.BillingBindingID), nullIfEmpty(input.DeviceTokenID), nullIfEmpty(input.APIKeyID)).Scan(&inserted)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			var existing QuotaReservationRecord
-			lookupErr := tx.QueryRow(ctx, `SELECT team_id::text,COALESCE(user_id::text,''),request_id,COALESCE(billing_binding_id::text,''),COALESCE(billing_device_token_id::text,'') FROM quota_reservations WHERE id=$1::uuid OR (team_id=$2::uuid AND request_id=$3) ORDER BY (id=$1::uuid) DESC LIMIT 1`, id, input.TeamID, input.RequestID).Scan(&existing.TeamID, &existing.UserID, &existing.RequestID, &existing.BillingBindingID, &existing.DeviceTokenID)
+			existing, lookupErr := findReservationForAdmission(ctx, tx, id, input)
 			if lookupErr != nil {
 				return "", lookupErr
 			}
-			if !sameReservationIdentityFields(existing.BillingBindingID, existing.DeviceTokenID, existing.TeamID, existing.UserID, existing.RequestID, input) {
+			if !sameReservationBillingIdentity(existing, input) {
 				return ReserveDenied, ErrReservationMismatch
 			}
 			return ReserveDuplicate, nil
@@ -328,6 +342,11 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 		return "", err
 	}
 	if input.Postpaid {
+		if input.APIKeyID != "" {
+			if _, err := tx.Exec(ctx, `UPDATE personal_api_keys SET last_used_at = $2 WHERE id = $1::uuid`, input.APIKeyID, apiKeyUsedAt); err != nil {
+				return "", err
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return "", err
 		}
@@ -354,14 +373,27 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 	return ReserveReserved, nil
 }
 
+func findReservationForAdmission(ctx context.Context, tx pgx.Tx, id string, input ReserveQuotaInput) (QuotaReservationRecord, error) {
+	var existing QuotaReservationRecord
+	err := tx.QueryRow(ctx, `
+		SELECT team_id::text, COALESCE(user_id::text,''), request_id, COALESCE(billing_binding_id::text,''),
+			COALESCE(billing_device_token_id::text,''), COALESCE(api_key_id::text,'')
+		FROM quota_reservations
+		WHERE id = $1::uuid OR (team_id = $2::uuid AND request_id = $3 AND
+			(api_key_id = $4::uuid OR ($4::uuid IS NULL AND api_key_id IS NULL)))
+		ORDER BY (id = $1::uuid) DESC LIMIT 1`, id, input.TeamID, input.RequestID, nullIfEmpty(input.APIKeyID)).
+		Scan(&existing.TeamID, &existing.UserID, &existing.RequestID, &existing.BillingBindingID, &existing.DeviceTokenID, &existing.APIKeyID)
+	return existing, err
+}
+
 func (s *PostgresStore) GetQuotaReservation(ctx context.Context, id string) (*QuotaReservationRecord, error) {
 	var record QuotaReservationRecord
 	var reserved string
 	err := s.pool.QueryRow(ctx, `SELECT id::text,team_id::text,COALESCE(user_id::text,''),request_id,reserved_credits::text,status,
-		created_at,expires_at,settled_at,released_at,COALESCE(usage_id::text,''),held_by_task,retain_until_settled,postpaid,COALESCE(billing_binding_id::text,''),COALESCE(billing_device_token_id::text,'')
+		created_at,expires_at,settled_at,released_at,COALESCE(usage_id::text,''),held_by_task,retain_until_settled,postpaid,COALESCE(billing_binding_id::text,''),COALESCE(billing_device_token_id::text,''),COALESCE(api_key_id::text,'')
 		FROM quota_reservations WHERE id=$1::uuid`, id).Scan(&record.ID, &record.TeamID, &record.UserID, &record.RequestID,
 		&reserved, &record.Status, &record.CreatedAt, &record.ExpiresAt, &record.SettledAt, &record.ReleasedAt,
-		&record.UsageID, &record.HeldByTask, &record.RetainUntilSettled, &record.Postpaid, &record.BillingBindingID, &record.DeviceTokenID)
+		&record.UsageID, &record.HeldByTask, &record.RetainUntilSettled, &record.Postpaid, &record.BillingBindingID, &record.DeviceTokenID, &record.APIKeyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -417,11 +449,12 @@ func settleReservationAndCommit(ctx context.Context, tx pgx.Tx, reservationID st
 		postpaid  bool
 		bindingID string
 		deviceID  string
+		apiKeyID  string
 	)
 	err := tx.QueryRow(ctx, `
-		SELECT team_id::text, COALESCE(user_id::text,''), reserved_credits::text, status, request_id, postpaid, COALESCE(billing_binding_id::text,''), COALESCE(billing_device_token_id::text,'')
+		SELECT team_id::text, COALESCE(user_id::text,''), reserved_credits::text, status, request_id, postpaid, COALESCE(billing_binding_id::text,''), COALESCE(billing_device_token_id::text,''), COALESCE(api_key_id::text,'')
 		FROM quota_reservations WHERE id = $1::uuid FOR UPDATE`, reservationID).
-		Scan(&teamID, &userID, &reserved, &status, &requestID, &postpaid, &bindingID, &deviceID)
+		Scan(&teamID, &userID, &reserved, &status, &requestID, &postpaid, &bindingID, &deviceID, &apiKeyID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrReservationNotFound
@@ -436,6 +469,9 @@ func settleReservationAndCommit(ctx context.Context, tx pgx.Tx, reservationID st
 	}
 	if deviceID != "" && (record.DeviceTokenID == "" || record.DeviceTokenID != deviceID) {
 		return ErrReservationMismatch
+	}
+	if err := applyReservationAPIKey(&record, apiKeyID); err != nil {
+		return err
 	}
 	if status == string(ReservationSettled) || status == string(ReservationReleased) {
 		return tx.Commit(ctx)
@@ -603,7 +639,7 @@ func (s *PostgresStore) ListOpenReservations(ctx context.Context, limit int64) (
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, team_id::text, COALESCE(user_id::text,''), request_id, reserved_credits::text, status,
-			created_at, expires_at, settled_at, released_at, COALESCE(usage_id::text, ''), held_by_task, retain_until_settled, postpaid, COALESCE(billing_binding_id::text, ''), COALESCE(billing_device_token_id::text, '')
+			created_at, expires_at, settled_at, released_at, COALESCE(usage_id::text, ''), held_by_task, retain_until_settled, postpaid, COALESCE(billing_binding_id::text, ''), COALESCE(billing_device_token_id::text, ''), COALESCE(api_key_id::text, '')
 		FROM quota_reservations
 		WHERE status = 'reserved'
 		ORDER BY created_at ASC
@@ -620,7 +656,7 @@ func (s *PostgresStore) ListOpenReservations(ctx context.Context, limit int64) (
 			status   string
 		)
 		if err := rows.Scan(&r.ID, &r.TeamID, &r.UserID, &r.RequestID, &reserved, &status,
-			&r.CreatedAt, &r.ExpiresAt, &r.SettledAt, &r.ReleasedAt, &r.UsageID, &r.HeldByTask, &r.RetainUntilSettled, &r.Postpaid, &r.BillingBindingID, &r.DeviceTokenID); err != nil {
+			&r.CreatedAt, &r.ExpiresAt, &r.SettledAt, &r.ReleasedAt, &r.UsageID, &r.HeldByTask, &r.RetainUntilSettled, &r.Postpaid, &r.BillingBindingID, &r.DeviceTokenID, &r.APIKeyID); err != nil {
 			return nil, err
 		}
 		r.ReservedMicro, _ = parseMicroString(reserved)
@@ -844,10 +880,11 @@ func enqueuePendingSettlement(ctx context.Context, db settlementExecer, reservat
 			reservation_id, request_id, user_id, team_id, billing_binding_id, device_token_id, model, upstream_model,
 			provider_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
 			credits_micro, price_snapshot, usage_status, error_type, client_ip, latency_ms,
-			usage_created_at, reasoning_effort, reasoning_budget_tokens, background_response_id
+			usage_created_at, reasoning_effort, reasoning_budget_tokens, background_response_id, api_key_id
 		) VALUES (
 			$1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8,
-			$9::uuid, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19, $20::timestamptz, $21, $22, $23
+			$9::uuid, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19, $20::timestamptz, $21, $22, $23,
+			COALESCE($24::uuid, (SELECT api_key_id FROM quota_reservations WHERE id = $1::uuid))
 		)
 		ON CONFLICT (reservation_id) DO UPDATE SET background_response_id = EXCLUDED.background_response_id
 		WHERE pending_settlements.background_response_id IS NULL AND EXCLUDED.background_response_id IS NOT NULL
@@ -858,7 +895,8 @@ func enqueuePendingSettlement(ctx context.Context, db settlementExecer, reservat
 		record.InputTokens, record.OutputTokens, record.CacheReadTokens, record.CacheCreationTokens,
 		record.CreditsMicro, nullableBytes(snapshotJSON), string(record.Status),
 		nullIfEmpty(record.ErrorType), nullIfEmpty(record.ClientIP), record.LatencyMs, record.CreatedAt,
-		nullIfEmpty(record.ReasoningEffort), record.ReasoningBudgetTokens, nullIfEmpty(record.BackgroundResponseID))
+		nullIfEmpty(record.ReasoningEffort), record.ReasoningBudgetTokens, nullIfEmpty(record.BackgroundResponseID),
+		nullIfEmpty(record.APIKeyID))
 	return err
 }
 
@@ -877,7 +915,8 @@ func (s *PostgresStore) ListPendingSettlements(ctx context.Context, filter Pendi
 			cache_read_tokens, cache_creation_tokens, credits_micro, price_snapshot,
 			usage_status, COALESCE(error_type, ''), COALESCE(client_ip, ''), latency_ms,
 			usage_created_at, status, attempts, COALESCE(last_error, ''),
-			next_attempt_at, created_at, updated_at, COALESCE(reasoning_effort, ''), reasoning_budget_tokens, COALESCE(background_response_id,'')
+			next_attempt_at, created_at, updated_at, COALESCE(reasoning_effort, ''), reasoning_budget_tokens, COALESCE(background_response_id,''),
+			COALESCE(api_key_id::text, '')
 		FROM pending_settlements
 		WHERE ($1::text = '' OR status = $1)
 			AND ($2::timestamptz IS NULL OR next_attempt_at <= $2::timestamptz)
@@ -901,7 +940,8 @@ func (s *PostgresStore) ListPendingSettlements(ctx context.Context, filter Pendi
 			&record.InputTokens, &record.OutputTokens, &record.CacheReadTokens, &record.CacheCreationTokens,
 			&record.CreditsMicro, &snapshot, &usageState, &record.ErrorType, &record.ClientIP,
 			&record.LatencyMs, &record.CreatedAt, &status, &item.Attempts, &item.LastError,
-			&item.NextAttemptAt, &item.CreatedAt, &item.UpdatedAt, &record.ReasoningEffort, &record.ReasoningBudgetTokens, &record.BackgroundResponseID); err != nil {
+			&item.NextAttemptAt, &item.CreatedAt, &item.UpdatedAt, &record.ReasoningEffort, &record.ReasoningBudgetTokens,
+			&record.BackgroundResponseID, &record.APIKeyID); err != nil {
 			return nil, err
 		}
 		record.Status = UsageStatus(usageState)
@@ -994,16 +1034,17 @@ func insertUsageExec(ctx context.Context, tx pgx.Tx, record UsageRecord) error {
 			id, request_id, user_id, team_id, billing_binding_id, device_token_id, model, upstream_model,
 			input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
 			credits_micro, status, error_type, client_ip, latency_ms, provider_id, created_at, price_snapshot,
-			reasoning_effort, reasoning_budget_tokens
+			reasoning_effort, reasoning_budget_tokens, api_key_id
 		) VALUES (
 			$1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8,
-			$9, $10, $11, $12, $13, $14, $15, $16, $17, $18::uuid, $19::timestamptz, $20::jsonb, $21, $22
+			$9, $10, $11, $12, $13, $14, $15, $16, $17, $18::uuid, $19::timestamptz, $20::jsonb, $21, $22, $23::uuid
 		)`,
 		record.ID, record.RequestID, record.UserID, record.TeamID, nullIfEmpty(record.BillingBindingID), nullIfEmpty(record.DeviceTokenID),
 		record.Model, record.UpstreamModel, record.InputTokens, record.OutputTokens,
 		record.CacheReadTokens, record.CacheCreationTokens, record.CreditsMicro, string(record.Status),
 		emptyToNil(record.ErrorType), emptyToNil(record.ClientIP), record.LatencyMs,
-		nullIfEmpty(record.ProviderID), record.CreatedAt, nullableBytes(snapshotJSON), nullIfEmpty(record.ReasoningEffort), record.ReasoningBudgetTokens)
+		nullIfEmpty(record.ProviderID), record.CreatedAt, nullableBytes(snapshotJSON), nullIfEmpty(record.ReasoningEffort), record.ReasoningBudgetTokens,
+		nullIfEmpty(record.APIKeyID))
 	return err
 }
 

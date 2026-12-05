@@ -167,6 +167,19 @@ func (s *memoryStore) reserveQuota(_ context.Context, input ReserveQuotaInput) (
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var apiKey APIKeyRecord
+	if input.APIKeyID != "" {
+		var ok bool
+		apiKey, ok = s.apiKeys[input.APIKeyID]
+		owner := s.users[input.UserID]
+		wallet := s.teams[input.TeamID]
+		if !input.Postpaid || input.BillingBindingID != "" || input.DeviceTokenID != "" ||
+			!ok || apiKey.UserID != input.UserID || apiKey.BillingAccountID != input.TeamID ||
+			owner.ID == "" || owner.DisabledAt != nil || wallet.ID == "" || wallet.DisabledAt != nil ||
+			s.personalAccounts[input.UserID] != input.TeamID || !apiKey.ActiveAt(time.Now()) {
+			return ReserveDeniedAPIKey, nil
+		}
+	}
 	if input.BillingBindingID != "" {
 		// 先验证绑定授权，避免错误设备借重复身份分支绕过准入校验。
 		b, err := s.resolveBillingSessionBindingLocked(input.BillingBindingID, input.UserID, input.DeviceTokenID)
@@ -184,7 +197,7 @@ func (s *memoryStore) reserveQuota(_ context.Context, input ReserveQuotaInput) (
 		return ReserveDuplicate, nil
 	}
 	for _, reservation := range s.reservations {
-		if reservation.TeamID == input.TeamID && reservation.RequestID == input.RequestID {
+		if reservation.TeamID == input.TeamID && reservation.RequestID == input.RequestID && reservation.APIKeyID == input.APIKeyID {
 			if !sameReservationBillingIdentity(reservation, input) {
 				return ReserveDenied, ErrReservationMismatch
 			}
@@ -241,10 +254,16 @@ func (s *memoryStore) reserveQuota(_ context.Context, input ReserveQuotaInput) (
 	}
 	reservation := QuotaReservationRecord{
 		ID: id, TeamID: input.TeamID, UserID: input.UserID, RequestID: input.RequestID,
+		APIKeyID: input.APIKeyID,
 		Postpaid: input.Postpaid, ReservedMicro: reservedMicro, Status: ReservationReserved, HeldByTask: input.HeldByTask, RetainUntilSettled: input.RetainUntilSettled, BillingBindingID: input.BillingBindingID, DeviceTokenID: input.DeviceTokenID,
 		CreatedAt: createdAt, ExpiresAt: createdAt.Add(ttl),
 	}
 	s.reservations[id] = reservation
+	if input.APIKeyID != "" {
+		lastUsedAt := time.Now()
+		apiKey.LastUsedAt = &lastUsedAt
+		s.apiKeys[input.APIKeyID] = apiKey
+	}
 	if !input.Postpaid {
 		reserved, _ := credits.ParseCreditsToMicro(team.ReservedCredits)
 		team.ReservedCredits = credits.FormatMicroCredits(reserved + reservedMicro)
@@ -254,15 +273,27 @@ func (s *memoryStore) reserveQuota(_ context.Context, input ReserveQuotaInput) (
 }
 
 func sameReservationBillingIdentity(existing QuotaReservationRecord, input ReserveQuotaInput) bool {
-	return sameReservationIdentityFields(existing.BillingBindingID, existing.DeviceTokenID, existing.TeamID, existing.UserID, existing.RequestID, input)
-}
-
-func sameReservationIdentityFields(bindingID, deviceID, teamID, userID, requestID string, input ReserveQuotaInput) bool {
-	if bindingID != input.BillingBindingID && (bindingID != "" || input.BillingBindingID != "") {
+	if existing.APIKeyID != input.APIKeyID || existing.BillingBindingID != input.BillingBindingID {
 		return false
 	}
+	if existing.APIKeyID != "" {
+		return existing.TeamID == input.TeamID && existing.UserID == input.UserID && existing.RequestID == input.RequestID
+	}
 	// 历史无绑定调用保留同 ID 的 duplicate 语义；已绑定身份必须保持完整归属。
-	return bindingID == "" || (deviceID == input.DeviceTokenID && teamID == input.TeamID && userID == input.UserID && requestID == input.RequestID)
+	return existing.BillingBindingID == "" || (existing.DeviceTokenID == input.DeviceTokenID &&
+		existing.TeamID == input.TeamID && existing.UserID == input.UserID && existing.RequestID == input.RequestID)
+}
+
+func applyReservationAPIKey(record *UsageRecord, keyID string) error {
+	if record.APIKeyID != "" && record.APIKeyID != keyID {
+		return ErrReservationMismatch
+	}
+	if keyID != "" && (record.BillingBindingID != "" || record.DeviceTokenID != "") {
+		return ErrReservationMismatch
+	}
+	// 补偿和结算以受理时保存的凭据归属为准，即使该凭据已吊销。
+	record.APIKeyID = keyID
+	return nil
 }
 
 func (s *memoryStore) GetQuotaReservation(_ context.Context, id string) (*QuotaReservationRecord, error) {
@@ -323,6 +354,9 @@ func (s *memoryStore) settleReservationLocked(reservationID string, record Usage
 	}
 	if reservation.DeviceTokenID != "" && (record.DeviceTokenID == "" || record.DeviceTokenID != reservation.DeviceTokenID) {
 		return ErrReservationMismatch
+	}
+	if err := applyReservationAPIKey(&record, reservation.APIKeyID); err != nil {
+		return err
 	}
 	if reservation.Status == ReservationSettled || reservation.Status == ReservationReleased {
 		return nil
@@ -592,6 +626,9 @@ func (s *memoryStore) enqueuePendingSettlementLocked(reservationID string, recor
 			s.pendingSettlements[reservationID] = item
 		}
 		return nil
+	}
+	if record.APIKeyID == "" {
+		record.APIKeyID = s.reservations[reservationID].APIKeyID
 	}
 	now := time.Now()
 	s.pendingSettlements[reservationID] = PendingSettlementRecord{

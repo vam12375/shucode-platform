@@ -54,6 +54,7 @@ type memoryStore struct {
 	paymentOrders         map[string]PaymentOrderRecord
 	memberJoinedAt        map[string]time.Time
 	deviceTokens          map[string]DeviceTokenRecord
+	apiKeys               map[string]APIKeyRecord
 	flows                 map[string]LoginFlowRecord
 	releases              map[int64]ReleaseRecord
 	models                map[string]PlatformModelRecord
@@ -106,6 +107,7 @@ func NewMemoryStore(ctx context.Context, opts MemoryOptions) (*memoryStore, erro
 		billingModes:          map[string]string{},
 		paymentOrders:         map[string]PaymentOrderRecord{},
 		deviceTokens:          map[string]DeviceTokenRecord{},
+		apiKeys:               map[string]APIKeyRecord{},
 		flows:                 map[string]LoginFlowRecord{},
 		releases:              map[int64]ReleaseRecord{},
 		models:                map[string]PlatformModelRecord{},
@@ -250,6 +252,9 @@ func (s *memoryStore) UpdateUser(_ context.Context, id string, patch UpdateUserP
 		user.Role = *patch.Role
 	}
 	s.users[id] = user
+	if disabling || patch.RevokeAPIKeys {
+		s.revokeAPIKeysForUserLocked(id, time.Now())
+	}
 	return cloneUser(&user), nil
 }
 

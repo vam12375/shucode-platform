@@ -206,6 +206,9 @@ func (s *memoryStore) SetConfigValue(_ context.Context, key string, value []byte
 // ---- usage ----
 
 func (s *memoryStore) InsertUsage(_ context.Context, record UsageRecord) error {
+	if record.APIKeyID != "" {
+		return ErrReservationMismatch
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if record.ID == "" {
@@ -387,6 +390,9 @@ func seriesBucket(at time.Time, granularity UsageSeriesGranularity) string {
 }
 
 func usageMatches(record UsageRecord, filter UsageFilter) bool {
+	if filter.APIKeyID != "" && record.APIKeyID != filter.APIKeyID {
+		return false
+	}
 	if filter.TeamID != "" && record.TeamID != filter.TeamID {
 		return false
 	}
@@ -492,6 +498,9 @@ func (s *memoryStore) TryReserveQuota(_ context.Context, teamID string, micro in
 }
 
 func (s *memoryStore) SettleUsage(_ context.Context, record UsageRecord, reservedMicro int64) error {
+	if record.APIKeyID != "" {
+		return ErrReservationMismatch
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if record.CreditsMicro < 0 || reservedMicro < 0 || reservedMicro > maxCreditFieldMicro {

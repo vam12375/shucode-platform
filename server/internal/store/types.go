@@ -166,6 +166,29 @@ type LoginFlowRecord struct {
 	LastPolledAt   *time.Time
 }
 
+type APIKeyRecord struct {
+	ID               string
+	UserID           string
+	BillingAccountID string
+	Name             string
+	TokenHash        string `json:"-"`
+	TokenHint        string
+	CreatedAt        time.Time
+	ExpiresAt        *time.Time
+	RevokedAt        *time.Time
+	LastUsedAt       *time.Time
+}
+
+func (r APIKeyRecord) ActiveAt(now time.Time) bool {
+	return r.RevokedAt == nil && (r.ExpiresAt == nil || r.ExpiresAt.After(now))
+}
+
+type APIKeyUsage struct {
+	APIKeyRecord
+	Requests     int64
+	CreditsMicro int64
+}
+
 type ReleaseRecord struct {
 	Revision    int64
 	Content     []byte // jsonb 原始 JSON。
@@ -247,10 +270,12 @@ const (
 	ReserveDenied         ReserveResult = "denied"
 	ReserveDeniedBudget   ReserveResult = "denied_budget"
 	ReserveDeniedInactive ReserveResult = "denied_inactive"
+	ReserveDeniedAPIKey   ReserveResult = "denied_api_key"
 	ReserveDuplicate      ReserveResult = "duplicate"
 )
 
 type ReserveQuotaInput struct {
+	APIKeyID            string
 	BillingBindingID    string
 	DeviceTokenID       string
 	Postpaid            bool
@@ -267,6 +292,7 @@ type ReserveQuotaInput struct {
 }
 
 type QuotaReservationRecord struct {
+	APIKeyID           string
 	Postpaid           bool
 	RetainUntilSettled bool
 	HeldByTask         bool
@@ -389,6 +415,7 @@ type AlertEventRecord struct {
 }
 
 type UsageRecord struct {
+	APIKeyID              string `json:"apiKeyId,omitempty"`
 	ID                    string `json:"id"`
 	RequestID             string `json:"requestId"`
 	UserID                string `json:"userId"`
@@ -487,6 +514,8 @@ type UpdateUserPatch struct {
 	DisplayName  *string
 	PasswordHash *string
 	Role         *UserRole
+	// 显式安全重置才吊销密钥。普通登录升级密码哈希不属于改密。
+	RevokeAPIKeys bool
 }
 
 type UpdateTeamPatch struct {
@@ -560,6 +589,7 @@ type UpdateUpstreamProviderPatch struct {
 }
 
 type UsageFilter struct {
+	APIKeyID   string
 	From       *time.Time
 	To         *time.Time
 	TeamID     string

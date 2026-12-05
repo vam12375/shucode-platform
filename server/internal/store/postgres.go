@@ -266,6 +266,11 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, id string, patch UpdateU
 	if err != nil {
 		return nil, translateUpdateUserError(err)
 	}
+	if disabling || patch.RevokeAPIKeys {
+		if err := revokeAPIKeysForUserExec(ctx, tx, id, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}

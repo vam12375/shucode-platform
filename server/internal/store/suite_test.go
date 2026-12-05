@@ -46,6 +46,7 @@ func runSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 	t.Run("billing-session-reauthentication", func(t *testing.T) { testBillingSessionReauthentication(t, ctx, s) })
 	t.Run("payment-packages", func(t *testing.T) { testPaymentPackages(t, ctx, s) })
 	t.Run("personal-accounts", func(t *testing.T) { testPersonalAccounts(t, ctx, s) })
+	t.Run("personal-api-keys", func(t *testing.T) { testAPIKeys(t, ctx, s) })
 	t.Run("team-accounting", func(t *testing.T) { testTeamAccounting(t, ctx, s) })
 	t.Run("quota-critical-section", func(t *testing.T) { testQuota(t, ctx, s) })
 	t.Run("quota-reservations", func(t *testing.T) { testReservations(t, ctx, s) })

@@ -252,7 +252,7 @@ func (s *PostgresStore) SetConfigValue(ctx context.Context, key string, value []
 const usageCols = `id::text, request_id, user_id::text, team_id::text, COALESCE(billing_binding_id::text, '') AS billing_binding_id, COALESCE(device_token_id::text, '') AS device_token_id,
 	model, upstream_model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
 	credits_micro, status, error_type, client_ip, latency_ms, COALESCE(provider_id::text, '') AS provider_id, created_at, price_snapshot,
-	COALESCE(reasoning_effort, ''), reasoning_budget_tokens`
+	COALESCE(reasoning_effort, ''), reasoning_budget_tokens, COALESCE(api_key_id::text, '')`
 
 func scanUsage(rows pgx.Rows) (*UsageRecord, error) {
 	var (
@@ -266,7 +266,7 @@ func scanUsage(rows pgx.Rows) (*UsageRecord, error) {
 	if err := rows.Scan(&u.ID, &u.RequestID, &u.UserID, &u.TeamID, &u.BillingBindingID, &u.DeviceTokenID,
 		&u.Model, &u.UpstreamModel, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheCreationTokens,
 		&u.CreditsMicro, &status, &errorType, &clientIP, &latency, &u.ProviderID, &u.CreatedAt, &priceSnapshot,
-		&u.ReasoningEffort, &u.ReasoningBudgetTokens); err != nil {
+		&u.ReasoningEffort, &u.ReasoningBudgetTokens, &u.APIKeyID); err != nil {
 		return nil, err
 	}
 	u.Status = UsageStatus(status)
@@ -282,6 +282,9 @@ func scanUsage(rows pgx.Rows) (*UsageRecord, error) {
 }
 
 func (s *PostgresStore) InsertUsage(ctx context.Context, record UsageRecord) error {
+	if record.APIKeyID != "" {
+		return ErrReservationMismatch
+	}
 	if record.ID == "" {
 		record.ID = newUUID()
 	}
@@ -311,6 +314,7 @@ func listUsageWhere(filter UsageFilter) (string, []any) {
 		nullableTime(filter.CursorCreatedAt), nullIfEmpty(filter.CursorID),
 		nullIfEmpty(filter.RequestID),
 		filter.Models,
+		nullIfEmpty(filter.APIKeyID),
 	}
 	return `
 		WHERE ($1::timestamptz IS NULL OR created_at >= $1::timestamptz)
@@ -325,7 +329,8 @@ func listUsageWhere(filter UsageFilter) (string, []any) {
 				OR (created_at, id) < ($8::timestamptz, $9::uuid)
 			)
 			AND ($10::text IS NULL OR request_id = $10)
-			AND ($11::text[] IS NULL OR model = ANY($11::text[]))`, args
+			AND ($11::text[] IS NULL OR model = ANY($11::text[]))
+			AND ($12::uuid IS NULL OR api_key_id = $12::uuid)`, args
 }
 
 func listUsageQuery(filter UsageFilter, limit int64) (string, []any) {
@@ -457,7 +462,7 @@ func (s *PostgresStore) AggregateUsageCosts(ctx context.Context, filter UsageFil
 // isGlobalUsageFilter:无任何维度/游标条件时，趋势图可走小时 rollup。
 func isGlobalUsageFilter(filter UsageFilter) bool {
 	return filter.TeamID == "" && filter.UserID == "" && filter.Model == "" && filter.Models == nil &&
-		filter.ProviderID == "" && filter.Status == "" && filter.RequestID == "" &&
+		filter.ProviderID == "" && filter.Status == "" && filter.RequestID == "" && filter.APIKeyID == "" &&
 		filter.CursorCreatedAt == nil && filter.CursorID == ""
 }
 
@@ -522,7 +527,7 @@ func (s *PostgresStore) AggregateUsageSeries(ctx context.Context, filter UsageFi
 	rows, err := s.pool.Query(ctx, `
 		SELECT
 			to_char(
-				date_trunc($12, created_at AT TIME ZONE 'Asia/Shanghai'),
+				date_trunc($13, created_at AT TIME ZONE 'Asia/Shanghai'),
 				'YYYY-MM-DD"T"HH24:MI:SS'
 			) AS bucket_start,
 			count(*)::int AS requests,
@@ -580,6 +585,9 @@ func (s *PostgresStore) TryReserveQuota(ctx context.Context, teamID string, micr
 }
 
 func (s *PostgresStore) SettleUsage(ctx context.Context, record UsageRecord, reservedMicro int64) error {
+	if record.APIKeyID != "" {
+		return ErrReservationMismatch
+	}
 	if record.CreditsMicro < 0 || reservedMicro < 0 || reservedMicro > maxCreditFieldMicro {
 		return ErrInvalidCreditCharge
 	}
