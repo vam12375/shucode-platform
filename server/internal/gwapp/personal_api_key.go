@@ -1,0 +1,188 @@
+package gwapp
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/vam12375/shucode-platform/server/internal/crypto"
+	"github.com/vam12375/shucode-platform/server/internal/media"
+	"github.com/vam12375/shucode-platform/server/internal/store"
+)
+
+const billingBindingHeader = "x-mendao-billing-binding"
+
+type modelCaller struct {
+	userID   string
+	deviceID string
+	apiKeyID string
+	team     store.TeamRecord
+	policy   *store.TeamPolicyRecord
+}
+
+func isPersonalAPIKey(token string) bool {
+	return strings.HasPrefix(token, crypto.PersonalAPIKeyPrefix)
+}
+
+func personalAPIKeyInvalid(c *gin.Context, respond errorResponder) {
+	respond(c, 401, "authentication_error", "个人 API Key 无效、已吊销或已过期")
+}
+
+func validatePersonalAPIKeyRequest(c *gin.Context, spec protocolSpec, body map[string]any) bool {
+	if background := body["background"]; background != nil && background != false {
+		spec.errorResponse(c, 400, "invalid_request_error", "个人 API Key 仅支持前台请求")
+		return false
+	}
+	switch spec.routePath {
+	case "/v1/responses":
+		if !responsesReferencesUpstreamState(body) {
+			return true
+		}
+	case "/v1/chat/completions":
+		if !chatReferencesUpstreamState(body) {
+			return true
+		}
+	}
+	spec.errorResponse(c, 400, "invalid_request_error", "个人 API Key 请在当前请求中提供内容，避免引用上游已保存的对象")
+	return false
+}
+
+// 供应商凭据由网关共用，无法用于校验已保存对象的个人所有权。
+func responsesReferencesUpstreamState(body map[string]any) bool {
+	if body["previous_response_id"] != nil || body["conversation"] != nil || body["prompt"] != nil {
+		return true
+	}
+	input, _ := body["input"].([]any)
+	for _, value := range input {
+		item, _ := value.(map[string]any)
+		if item["type"] == "item_reference" || item["file_id"] != nil {
+			return true
+		}
+		for _, field := range []string{"content", "output"} {
+			parts, _ := item[field].([]any)
+			for _, value := range parts {
+				part, _ := value.(map[string]any)
+				if part["file_id"] != nil {
+					return true
+				}
+			}
+		}
+	}
+	tools, _ := body["tools"].([]any)
+	for _, value := range tools {
+		tool, _ := value.(map[string]any)
+		switch tool["type"] {
+		case "file_search":
+			return true
+		case "code_interpreter":
+			container, _ := tool["container"].(map[string]any)
+			if _, referencesContainer := tool["container"].(string); referencesContainer || container["file_ids"] != nil {
+				return true
+			}
+		case "image_generation":
+			mask, _ := tool["input_image_mask"].(map[string]any)
+			if mask["file_id"] != nil {
+				return true
+			}
+		case "shell":
+			environment, _ := tool["environment"].(map[string]any)
+			if environment["container_id"] != nil || environment["file_ids"] != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func chatReferencesUpstreamState(body map[string]any) bool {
+	messages, _ := body["messages"].([]any)
+	for _, value := range messages {
+		message, _ := value.(map[string]any)
+		audio, _ := message["audio"].(map[string]any)
+		if audio["id"] != nil {
+			return true
+		}
+		parts, _ := message["content"].([]any)
+		for _, value := range parts {
+			part, _ := value.(map[string]any)
+			file, _ := part["file"].(map[string]any)
+			if file["file_id"] != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func authenticateModelCaller(c *gin.Context, deps Deps, respond errorResponder, allowsPersonalKey bool) (modelCaller, bool) {
+	token := readGatewayToken(c.Request)
+	if isPersonalAPIKey(token) {
+		if !allowsPersonalKey {
+			respond(c, 403, "permission_error", "此接口不支持个人 API Key")
+			return modelCaller{}, false
+		}
+		return authenticatePersonalAPIKey(c, deps, respond, token)
+	}
+	device, user, ok := authenticate(c.Request, deps, respond, c)
+	if !ok {
+		return modelCaller{}, false
+	}
+	membership, policy, ok := resolveGatewayTeam(c, deps, user.ID, respond)
+	if !ok {
+		return modelCaller{}, false
+	}
+	return modelCaller{userID: user.ID, deviceID: device.ID, team: membership.Team, policy: policy}, true
+}
+
+func authenticatePersonalAPIKey(c *gin.Context, deps Deps, respond errorResponder, token string) (modelCaller, bool) {
+	ctx := c.Request.Context()
+	key, err := deps.Store.FindAPIKeyByHash(ctx, crypto.HashToken(token))
+	if err != nil {
+		deps.Logger.Error("个人 API Key 查询失败", "error", err)
+		respond(c, 500, "api_error", "网关内部错误")
+		return modelCaller{}, false
+	}
+	if key == nil || !key.ActiveAt(deps.Now()) {
+		personalAPIKeyInvalid(c, respond)
+		return modelCaller{}, false
+	}
+	// 消费归属由签发时固定的个人账户确定。桌面会话与媒体分析凭据不能改变计费路径。
+	_, hasBinding := c.Request.Header[http.CanonicalHeaderKey(billingBindingHeader)]
+	_, hasAnalysis := c.Request.Header[http.CanonicalHeaderKey(media.AnalysisScopeHeader)]
+	if hasBinding || hasAnalysis {
+		respond(c, 403, "permission_error", "个人 API Key 不支持桌面消费或媒体分析请求头")
+		return modelCaller{}, false
+	}
+	user, err := deps.Store.FindUserByID(ctx, key.UserID)
+	if err != nil {
+		deps.Logger.Error("个人 API Key 持有人查询失败", "error", err)
+		respond(c, 500, "api_error", "网关内部错误")
+		return modelCaller{}, false
+	}
+	if user == nil || user.DisabledAt != nil {
+		personalAPIKeyInvalid(c, respond)
+		return modelCaller{}, false
+	}
+	account, err := deps.Store.GetPersonalAccount(ctx, key.UserID)
+	if err != nil {
+		deps.Logger.Error("个人 API Key 账本查询失败", "error", err)
+		respond(c, 500, "api_error", "网关内部错误")
+		return modelCaller{}, false
+	}
+	if account == nil || account.ID != key.BillingAccountID {
+		personalAPIKeyInvalid(c, respond)
+		return modelCaller{}, false
+	}
+	if account.DisabledAt != nil {
+		respond(c, 403, "permission_error", "个人消费账户不可用")
+		return modelCaller{}, false
+	}
+	policy, err := deps.Store.GetTeamPolicy(ctx, account.ID)
+	if err != nil {
+		deps.Logger.Error("个人消费账户策略查询失败", "error", err)
+		respond(c, 500, "api_error", "网关内部错误")
+		return modelCaller{}, false
+	}
+	return modelCaller{userID: key.UserID, apiKeyID: key.ID, team: *account, policy: policy}, true
+}

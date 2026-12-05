@@ -106,6 +106,12 @@ func GenerateDeviceToken() string {
 	return "mdp_" + base64.RawURLEncoding.EncodeToString(buf)
 }
 
+const PersonalAPIKeyPrefix = "sk-mendao-"
+
+func GeneratePersonalAPIKey() string {
+	return PersonalAPIKeyPrefix + GenerateSessionToken()
+}
+
 func GenerateSessionToken() string {
 	buf := make([]byte, 32)
 	mustRandom(buf)

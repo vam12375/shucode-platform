@@ -320,6 +320,10 @@ func authenticate(r *http.Request, deps Deps, errorResponse errorResponder, c *g
 		errorResponse(c, 401, "authentication_error", "缺少平台凭据（x-api-key 或 Bearer）")
 		return nil, nil, false
 	}
+	if isPersonalAPIKey(token) {
+		errorResponse(c, 403, "permission_error", "此接口不支持个人 API Key")
+		return nil, nil, false
+	}
 	device, err := deps.Store.FindDeviceTokenByHash(r.Context(), crypto.HashToken(token))
 	if err != nil {
 		deps.Logger.Error("设备凭据查询失败", "error", err)
@@ -347,7 +351,7 @@ func authenticate(r *http.Request, deps Deps, errorResponse errorResponder, c *g
 // 消费账户由显式模式唯一解析；准入后 reservation 冻结账本，切换模式不能改写在途扣费归属。
 func resolveGatewayTeam(c *gin.Context, deps Deps, userID string, errorResponse errorResponder) (*store.TeamMembership, *store.TeamPolicyRecord, bool) {
 	membership, err := func() (*store.TeamMembership, error) {
-		bindingID := strings.TrimSpace(c.GetHeader("x-mendao-billing-binding"))
+		bindingID := strings.TrimSpace(c.GetHeader(billingBindingHeader))
 		if bindingID == "" {
 			return store.ResolveBillingAccount(c.Request.Context(), deps.Store, userID)
 		}
@@ -407,13 +411,9 @@ func resolveGatewayTeam(c *gin.Context, deps Deps, userID string, errorResponse 
 	return membership, policy, true
 }
 
-// handleModelsRequest:OpenAI list 兼容清单，只返回当前有效团队允许使用的模型。
+// handleModelsRequest 返回消费账户可用的 OpenAI 兼容模型目录。
 func handleModelsRequest(c *gin.Context, deps Deps) {
-	_, user, ok := authenticate(c.Request, deps, openAIError, c)
-	if !ok {
-		return
-	}
-	_, policy, ok := resolveGatewayTeam(c, deps, user.ID, openAIError)
+	caller, ok := authenticateModelCaller(c, deps, openAIError, true)
 	if !ok {
 		return
 	}
@@ -423,18 +423,41 @@ func handleModelsRequest(c *gin.Context, deps Deps) {
 		openAIError(c, 500, "api_error", "网关内部错误")
 		return
 	}
+	chat, responses := buildOpenAISpec(), buildOpenAIResponsesSpec()
 	data := make([]gin.H, 0, len(models))
 	for _, model := range models {
-		if !store.TeamModelAllowed(policy, model.ModelID) {
+		if !store.TeamModelAllowed(caller.policy, model.ModelID) {
 			continue
 		}
-		data = append(data, gin.H{
+		item := gin.H{
 			"id":           model.ModelID,
 			"object":       "model",
 			"display_name": store.ModelDisplayName(model.ModelID, model.DisplayName),
 			"created":      model.CreatedAt.Unix(),
 			"owned_by":     "mendao-platform",
-		})
+		}
+		if caller.apiKeyID != "" {
+			targets, failure := resolveTargets(c.Request.Context(), deps, &model, routeOptions{}, chat, responses)
+			if failure != nil {
+				continue
+			}
+			protocols := make(map[store.UpstreamProtocol]bool, len(targets))
+			for _, target := range targets {
+				protocols[target.Protocol] = true
+			}
+			endpoints := make([]string, 0, 2)
+			if protocols[store.ProtocolOpenAIChatCompletions] {
+				endpoints = append(endpoints, chat.routePath)
+			}
+			if protocols[store.ProtocolOpenAIResponses] {
+				endpoints = append(endpoints, responses.routePath)
+			}
+			if len(endpoints) == 0 {
+				continue
+			}
+			item["supported_endpoints"] = endpoints
+		}
+		data = append(data, item)
 	}
 	c.JSON(200, gin.H{"object": "list", "data": data})
 }
@@ -524,18 +547,17 @@ func reservationRequestWindows(ttl time.Duration) (requestLifetime, settlementTi
 func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	ctx := c.Request.Context()
 	// ---- 鉴权 ----
-	device, user, ok := authenticate(c.Request, deps, spec.errorResponse, c)
+	allowsPersonalKey := spec.routePath == "/v1/chat/completions" || spec.routePath == "/v1/responses"
+	caller, ok := authenticateModelCaller(c, deps, spec.errorResponse, allowsPersonalKey)
 	if !ok {
 		return
 	}
-	membership, policy, ok := resolveGatewayTeam(c, deps, user.ID, spec.errorResponse)
-	if !ok {
-		return
-	}
-	effectiveTeam := effectiveTeamLimits(membership.Team, policy)
+	effectiveTeam := effectiveTeamLimits(caller.team, caller.policy)
 	primary := &effectiveTeam
-	if err := deps.Store.TouchDeviceToken(ctx, device.ID, deps.Now()); err != nil {
-		deps.Logger.Warn("设备活跃时间更新失败", "error", err)
+	if caller.deviceID != "" {
+		if err := deps.Store.TouchDeviceToken(ctx, caller.deviceID, deps.Now()); err != nil {
+			deps.Logger.Warn("设备活跃时间更新失败", "error", err)
+		}
 	}
 	clientIP := clientIPOf(c, deps)
 
@@ -562,13 +584,16 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		return
 	}
 	backgroundGeneration := spec.routePath == "/v1/responses" && body["background"] == true
+	if caller.apiKeyID != "" && !validatePersonalAPIKeyRequest(c, spec, body) {
+		return
+	}
 	modelID := spec.readModelID(body)
 	if modelID == "" {
 		spec.errorResponse(c, 400, "invalid_request_error", "缺少 model 字段")
 		return
 	}
 	// 客户端可改写配置并手工构造 model，模型白名单必须在网关准入执行。
-	if !store.TeamModelAllowed(policy, modelID) {
+	if !store.TeamModelAllowed(caller.policy, modelID) {
 		spec.errorResponse(c, 403, "permission_error", "团队未授权使用该模型："+modelID)
 		return
 	}
@@ -621,7 +646,9 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	}
 
 	// ---- 解析上游目标：渠道池按 priority/weight 产出候选；无路由时兼容回退 ----
-	targets, routeErr := resolveTargets(ctx, deps, model, spec)
+	targets, routeErr := resolveTargets(ctx, deps, model, routeOptions{
+		schedule: true, allowLegacyFallback: caller.apiKeyID == "",
+	}, spec)
 	if routeErr != nil {
 		spec.errorResponse(c, routeErr.Status, routeErr.Type, publicProviderFailure)
 		return
@@ -632,7 +659,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		for _, target := range targets {
 			upstreamModels = append(upstreamModels, target.UpstreamModel)
 		}
-		if err := media.ValidateAnalysisScope(ctx, media.Repository{Store: deps.Store}, deps.SecretBox, scopeValues[0], primary.ID, user.ID, device.ID, modelID, deps.Now(), sourceAnalysisReasoning(spec, body), upstreamModels...); err != nil {
+		if err := media.ValidateAnalysisScope(ctx, media.Repository{Store: deps.Store}, deps.SecretBox, scopeValues[0], primary.ID, caller.userID, caller.deviceID, modelID, deps.Now(), sourceAnalysisReasoning(spec, body), upstreamModels...); err != nil {
 			status, typ := 403, "permission_error"
 			if errors.Is(err, media.ErrAnalysisScopeUnavailable) {
 				status, typ = 503, "api_error"
@@ -694,8 +721,10 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	requestLifetime, settlementTimeout := reservationRequestWindows(deps.Env.ReservationTTL)
 	requestCtx, cancelRequest := context.WithTimeout(ctx, requestLifetime)
 	defer cancelRequest()
+	billingBindingID := strings.TrimSpace(c.GetHeader(billingBindingHeader))
 	reserveResult, err := deps.Store.AdmitUsage(requestCtx, store.ReserveQuotaInput{
-		ID: reservationID, TeamID: primary.ID, UserID: user.ID, RequestID: requestID, BillingBindingID: strings.TrimSpace(c.GetHeader("x-mendao-billing-binding")), DeviceTokenID: device.ID,
+		ID: reservationID, TeamID: primary.ID, UserID: caller.userID, RequestID: requestID,
+		BillingBindingID: billingBindingID, DeviceTokenID: caller.deviceID, APIKeyID: caller.apiKeyID,
 		Micro: 0, TTL: deps.Env.ReservationTTL, CreatedAt: deps.Now(), RetainUntilSettled: true,
 	})
 	if err != nil {
@@ -708,7 +737,14 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		return
 	}
 	switch reserveResult {
+	case store.ReserveDeniedAPIKey:
+		personalAPIKeyInvalid(c, spec.errorResponse)
+		return
 	case store.ReserveDenied:
+		if caller.apiKeyID != "" {
+			spec.errorResponse(c, 429, "rate_limit_error", "个人余额已用尽，请充值后重试")
+			return
+		}
 		spec.errorResponse(c, 429, "rate_limit_error", "团队余额已用尽，请充值或联系团队管理员；请求未发送到上游")
 		return
 	case store.ReserveDeniedBudget:
@@ -776,10 +812,11 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	buildUsageRecord := func(target upstreamTarget, usage UsageCounts, status store.UsageStatus, errorType string, micro int64) store.UsageRecord {
 		record := store.UsageRecord{
 			RequestID:        requestID,
-			UserID:           user.ID,
+			UserID:           caller.userID,
 			TeamID:           primary.ID,
-			BillingBindingID: strings.TrimSpace(c.GetHeader("x-mendao-billing-binding")),
-			DeviceTokenID:    device.ID,
+			BillingBindingID: billingBindingID,
+			DeviceTokenID:    caller.deviceID,
+			APIKeyID:         caller.apiKeyID,
 			Model:            model.ModelID,
 			UpstreamModel:    target.UpstreamModel,
 			ReasoningEffort:  reasoningEffort, ReasoningBudgetTokens: reasoningBudget,
@@ -817,7 +854,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		}
 		job := store.BackgroundGenerationJob{
 			ReservationID: reservationID, ResponseID: responseID, ProviderID: target.ProviderID,
-			BaseURL: target.BaseURL, TeamID: primary.ID, UserID: user.ID,
+			BaseURL: target.BaseURL, TeamID: primary.ID, UserID: caller.userID,
 			Record: record, UsageObservedAt: observedAt, Limited: !primary.Unlimited, CreatedAt: startedAt, NextPollAt: deps.Now(),
 			Rates: store.UsageChargeRates{
 				InputPerMtok: rates.InputPerMtok, OutputPerMtok: rates.OutputPerMtok,

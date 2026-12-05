@@ -17,6 +17,7 @@ import (
 type upstreamTarget struct {
 	ProviderID       string
 	ProviderName     string
+	Protocol         store.UpstreamProtocol
 	BaseURL          string
 	APIKey           string
 	AnthropicVersion string
@@ -80,8 +81,25 @@ func disabledProviderMessage(provider *store.UpstreamProviderRecord) string {
 	return "上游供应商不可用（" + reason + "）"
 }
 
-// resolveTargets:渠道池优先；没有路由时回退模型单绑定；再回退 env 单上游。
-func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRecord, spec protocolSpec) ([]upstreamTarget, *routeFailure) {
+type routeOptions struct {
+	schedule            bool
+	allowLegacyFallback bool
+}
+
+func providerCompatibleWithAny(provider *store.UpstreamProviderRecord, specs []protocolSpec) (bool, string) {
+	var lastReason string
+	for _, spec := range specs {
+		compatible, reason := providerCompatible(provider, spec)
+		if compatible {
+			return true, ""
+		}
+		lastReason = reason
+	}
+	return false, lastReason
+}
+
+// 渠道池优先，其次检查单一供应商和环境配置。读取模型目录与实际转发共用可用性判断，目录不推进渠道轮转。
+func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRecord, options routeOptions, specs ...protocolSpec) ([]upstreamTarget, *routeFailure) {
 	routes, err := deps.Store.ListUpstreamRoutes(ctx, model.ModelID, true)
 	if err != nil {
 		deps.Logger.Error("模型路由查询失败", "model", model.ModelID, "error", err)
@@ -105,7 +123,7 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 			}
 			continue
 		}
-		if compatible, reason := providerCompatible(provider, spec); !compatible {
+		if compatible, reason := providerCompatibleWithAny(provider, specs); !compatible {
 			lastReason = reason
 			continue
 		}
@@ -123,7 +141,7 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 			upstreamModel = model.ModelID
 		}
 		targets = append(targets, upstreamTarget{
-			ProviderID: provider.ID, ProviderName: provider.Name,
+			ProviderID: provider.ID, ProviderName: provider.Name, Protocol: provider.Protocol,
 			BaseURL: provider.BaseURL, APIKey: apiKey,
 			AnthropicVersion: provider.AnthropicVersion,
 			UpstreamModel:    upstreamModel, TimeoutMs: provider.TimeoutMs,
@@ -132,7 +150,10 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 	}
 
 	if len(targets) > 0 {
-		return orderTargets(deps.RoutePool, model.ModelID+":"+spec.upstreamPath, targets), nil
+		if options.schedule {
+			targets = orderTargets(deps.RoutePool, model.ModelID+":"+specs[0].upstreamPath, targets)
+		}
+		return targets, nil
 	}
 	// 已配置路由池但全部不可用时，不静默回落到 env 单上游（会把请求发到非预期供应商）。
 	if configuredRoutes {
@@ -158,7 +179,7 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 			}
 			return nil, &routeFailure{Status: 404, Type: "not_found_error", Message: lastReason + "：" + model.ModelID}
 		}
-		if compatible, reason := providerCompatible(provider, spec); !compatible {
+		if compatible, reason := providerCompatibleWithAny(provider, specs); !compatible {
 			return nil, &routeFailure{Status: 404, Type: "not_found_error", Message: "模型 " + model.ModelID + " " + reason}
 		}
 		apiKey, err := decryptProviderKey(deps, provider)
@@ -170,7 +191,7 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 			upstreamModel = model.ModelID
 		}
 		return []upstreamTarget{{
-			ProviderID: provider.ID, ProviderName: provider.Name,
+			ProviderID: provider.ID, ProviderName: provider.Name, Protocol: provider.Protocol,
 			BaseURL: provider.BaseURL, APIKey: apiKey,
 			AnthropicVersion: provider.AnthropicVersion,
 			UpstreamModel:    upstreamModel, TimeoutMs: provider.TimeoutMs,
@@ -178,7 +199,10 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 		}}, nil
 	}
 
-	// 最后回退：网关 env 单上游（既有部署兼容）。
+	// 环境变量单上游没有协议声明，只兼容既有设备接入。
+	if !options.allowLegacyFallback {
+		return nil, &routeFailure{Status: 404, Type: "not_found_error", Message: "模型没有配置 OpenAI 上游供应商"}
+	}
 	upstreamModel := strings.TrimSpace(model.UpstreamModel)
 	if upstreamModel == "" {
 		upstreamModel = model.ModelID
