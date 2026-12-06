@@ -178,3 +178,77 @@ func TestAPIKeyBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleAPIKeyLimitsCreateAndPatch(t *testing.T) {
+	const keys = "/console/api/api-keys"
+	f := newAPIEmptyFixture(t)
+	ctx := t.Context()
+	const password = "local-api-key-fixture"
+	hash, err := crypto.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func(email string) string {
+		t.Helper()
+		if _, err := f.store.CreateUser(ctx, store.UserInput{Email: email, PasswordHash: hash, Role: store.RoleUser}); err != nil {
+			t.Fatal(err)
+		}
+		rec := f.do("POST", "/console/api/auth/login", "", fmt.Sprintf(`{"email":%q,"password":%q}`, email, password))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("login returned %d", rec.Code)
+		}
+		return sessionCookie(rec)
+	}
+	cookie, otherCookie := login("limits-owner@test.local"), login("limits-other@test.local")
+	want := func(rec *httptest.ResponseRecorder, status int) {
+		t.Helper()
+		if rec.Code != status {
+			t.Fatalf("status %d, want %d: %s", rec.Code, status, rec.Body.String())
+		}
+	}
+
+	// 非法限制一律 400，且不会创建密钥。
+	for _, bad := range []string{
+		`{"name":"k","quotaCredits":0}`,
+		`{"name":"k","quotaCredits":"abc"}`,
+		`{"name":"k","window5hCredits":-1}`,
+		`{"name":"k","concurrencyLimit":1.5}`,
+		`{"name":"k","concurrencyLimit":1001}`,
+		`{"name":"k","ipAllowlist":["not-an-ip"]}`,
+		`{"name":"k","ipBlocklist":"1.2.3.4"}`,
+		`{"name":"k","allowedModels":[1]}`,
+	} {
+		want(f.do("POST", keys, cookie, bad), http.StatusBadRequest)
+	}
+	if n := len(dataOf(t, f.do("GET", keys, cookie, ""))["keys"].([]any)); n != 0 {
+		t.Fatalf("失败的创建不应落库，现有 %d 把", n)
+	}
+
+	rec := f.do("POST", keys, cookie, `{"name":"限额","quotaCredits":"5","window1dCredits":1.5,"concurrencyLimit":2,`+
+		`"ipAllowlist":["203.0.113.9/24","203.0.113.9/24"],"allowedModels":["chat-model"]}`)
+	want(rec, http.StatusCreated)
+	key := dataOf(t, rec)["key"].(map[string]any)
+	limits := key["limits"].(map[string]any)
+	allow := limits["ipAllowlist"].([]any)
+	if limits["quotaCredits"] != "5.000000" || limits["window1dCredits"] != "1.500000" || limits["window5hCredits"] != nil ||
+		limits["concurrencyLimit"] != float64(2) || len(allow) != 1 || allow[0] != "203.0.113.0/24" {
+		t.Fatalf("创建返回的限制不符: %v", limits)
+	}
+	keyID := key["id"].(string)
+
+	// PATCH 只改出现的字段，缺省保持原值，null 清除。
+	want(f.do("PATCH", keys+"/"+keyID+"/limits", otherCookie, `{"quotaCredits":9}`), http.StatusNotFound)
+	want(f.do("PATCH", keys+"/"+keyID+"/limits", cookie, `{"name":"x"}`), http.StatusBadRequest)
+	want(f.do("PATCH", keys+"/"+keyID+"/limits", cookie, `{"quotaCredits":0}`), http.StatusBadRequest)
+	rec = f.do("PATCH", keys+"/"+keyID+"/limits", cookie, `{"quotaCredits":null,"concurrencyLimit":7}`)
+	want(rec, http.StatusOK)
+	limits = dataOf(t, rec)["limits"].(map[string]any)
+	if limits["quotaCredits"] != nil || limits["concurrencyLimit"] != float64(7) || limits["window1dCredits"] != "1.500000" ||
+		len(limits["allowedModels"].([]any)) != 1 {
+		t.Fatalf("PATCH 合并语义错误: %v", limits)
+	}
+
+	// 吊销后不可再编辑。
+	want(f.do("POST", keys+"/"+keyID+"/revoke", cookie, ""), http.StatusOK)
+	want(f.do("PATCH", keys+"/"+keyID+"/limits", cookie, `{"concurrencyLimit":1}`), http.StatusNotFound)
+}

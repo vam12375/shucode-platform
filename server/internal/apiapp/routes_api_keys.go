@@ -40,7 +40,8 @@ func apiKeyBaseURL(configured string) string {
 
 func apiKeyPublic(key store.APIKeyRecord, requests, usedMicro int64) gin.H {
 	return gin.H{
-		"id": key.ID, "name": key.Name, "hint": crypto.PersonalAPIKeyPrefix + "…" + key.TokenHint,
+		"limits": apiKeyLimitsPublic(key.APIKeyLimits),
+		"id":     key.ID, "name": key.Name, "hint": crypto.PersonalAPIKeyPrefix + "…" + key.TokenHint,
 		"createdAt": key.CreatedAt, "expiresAt": key.ExpiresAt, "revokedAt": key.RevokedAt,
 		"lastUsedAt": key.LastUsedAt, "requestCount": requests, "usedCredits": credits.FormatMicroCredits(usedMicro),
 	}
@@ -85,7 +86,12 @@ func registerAPIKeyRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "请求参数不合法"))
 			return
 		}
-		if !rejectUnknownFields(c, body, "name", "expiresInDays") {
+		if !rejectUnknownFields(c, body, append([]string{"name", "expiresInDays"}, apiKeyLimitFields...)...) {
+			return
+		}
+		limits, limitErr := applyAPIKeyLimits(body, store.APIKeyLimits{})
+		if limitErr != "" {
+			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, limitErr))
 			return
 		}
 		name, _ := body["name"].(string)
@@ -122,6 +128,7 @@ func registerAPIKeyRoutes(router *gin.Engine, deps *Deps) {
 		record := store.APIKeyRecord{
 			ID: uuid.NewString(), UserID: user.ID, BillingAccountID: account.ID, Name: name,
 			TokenHash: crypto.HashToken(secret), TokenHint: secret[len(secret)-6:], CreatedAt: now, ExpiresAt: expiresAt,
+			APIKeyLimits: limits,
 		}
 		if err := deps.Store.CreateAPIKey(ctx, record); err != nil {
 			if errors.Is(err, store.ErrPersonalAccountForbidden) {
@@ -133,6 +140,57 @@ func registerAPIKeyRoutes(router *gin.Engine, deps *Deps) {
 		}
 		writeAudit(ctx, deps, user, "api_key.create", "api_key", record.ID, nil)
 		c.JSON(http.StatusCreated, okData(gin.H{"key": apiKeyPublic(record, 0, 0), "secret": secret}))
+	})
+
+	// 编辑限制：请求体里出现的字段才会被改写，缺省字段保持原值，null 清除对应限制。
+	group.PATCH("/:id/limits", func(c *gin.Context) {
+		ctx := c.Request.Context()
+		user, ok := requireConsoleUser(ctx, deps, c)
+		if !ok {
+			return
+		}
+		id := c.Param("id")
+		if !uuidShape(id) {
+			c.JSON(http.StatusNotFound, fail(http.StatusNotFound, "API 密钥不存在"))
+			return
+		}
+		body, ok := readObjectBodyLimited(c, 16<<10)
+		if !ok {
+			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "请求参数不合法"))
+			return
+		}
+		if !rejectUnknownFields(c, body, apiKeyLimitFields...) {
+			return
+		}
+		key, err := deps.Store.FindAPIKeyForUser(ctx, user.ID, id)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		if key == nil || key.RevokedAt != nil {
+			c.JSON(http.StatusNotFound, fail(http.StatusNotFound, "API 密钥不存在"))
+			return
+		}
+		limits, limitErr := applyAPIKeyLimits(body, key.APIKeyLimits)
+		if limitErr != "" {
+			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, limitErr))
+			return
+		}
+		updated, err := deps.Store.UpdateAPIKeyLimits(ctx, user.ID, id, limits)
+		if errors.Is(err, store.ErrInvalidInput) {
+			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "请求参数不合法"))
+			return
+		}
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		if !updated {
+			c.JSON(http.StatusNotFound, fail(http.StatusNotFound, "API 密钥不存在"))
+			return
+		}
+		writeAudit(ctx, deps, user, "api_key.update_limits", "api_key", id, nil)
+		c.JSON(http.StatusOK, okData(gin.H{"limits": apiKeyLimitsPublic(limits)}))
 	})
 
 	group.POST("/:id/revoke", func(c *gin.Context) {
