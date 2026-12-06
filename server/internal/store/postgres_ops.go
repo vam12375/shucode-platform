@@ -242,6 +242,7 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 		return "", err
 	}
 	var apiKeyUsedAt time.Time
+	var admittedKey *APIKeyRecord
 	if input.APIKeyID != "" {
 		if !active || !input.Postpaid || input.BillingBindingID != "" || input.DeviceTokenID != "" ||
 			!canonicalUUID(input.APIKeyID) || !canonicalUUID(input.UserID) {
@@ -256,6 +257,7 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 		if key == nil || !key.ActiveAt(apiKeyUsedAt) {
 			return ReserveDeniedAPIKey, nil
 		}
+		admittedKey = key
 	}
 	if input.BillingBindingID != "" {
 		// 与网关 resolve 共用设备授权判断，重登录不改写 reservation 的原始 token 快照。
@@ -292,6 +294,16 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 			if err != nil {
 				return "", err
 			}
+		}
+	}
+	if admittedKey != nil {
+		// 重放身份已在上方返回；这里只约束新请求，限额读取已提交的结算用量。
+		keyDecision, err := apiKeyLimitDecision(ctx, tx, admittedKey, apiKeyUsedAt)
+		if err != nil {
+			return "", err
+		}
+		if keyDecision != ReserveReserved {
+			return keyDecision, nil
 		}
 	}
 	decision, err := reservationBudgetAllowed(ctx, tx, input, createdAt)

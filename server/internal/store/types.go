@@ -4,6 +4,7 @@
 package store
 
 import (
+	"strings"
 	"time"
 
 	"github.com/vam12375/shucode-platform/server/internal/pricing"
@@ -166,6 +167,19 @@ type LoginFlowRecord struct {
 	LastPolledAt   *time.Time
 }
 
+// APIKeyLimits 是个人密钥的可编辑限制。金额为 credits_micro，nil 表示不限；
+// 空名单表示不限制。额度与窗口限额按已结算用量在准入事务内判断。
+type APIKeyLimits struct {
+	QuotaMicro       *int64
+	Window5hMicro    *int64
+	Window1dMicro    *int64
+	Window7dMicro    *int64
+	ConcurrencyLimit int64
+	IPAllowlist      []string
+	IPBlocklist      []string
+	AllowedModels    []string
+}
+
 type APIKeyRecord struct {
 	ID               string
 	UserID           string
@@ -177,6 +191,55 @@ type APIKeyRecord struct {
 	ExpiresAt        *time.Time
 	RevokedAt        *time.Time
 	LastUsedAt       *time.Time
+	APIKeyLimits
+}
+
+// APIKeyUsageTotals 是密钥已结算用量（credits_micro）：累计与 5h/1d/7d 滑动窗口。
+type APIKeyUsageTotals struct {
+	TotalMicro    int64
+	Window5hMicro int64
+	Window1dMicro int64
+	Window7dMicro int64
+}
+
+const maxAPIKeyListEntries = 100
+
+func validAPIKeyLimits(l APIKeyLimits) bool {
+	for _, v := range []*int64{l.QuotaMicro, l.Window5hMicro, l.Window1dMicro, l.Window7dMicro} {
+		if v != nil && (*v <= 0 || *v > maxCreditFieldMicro) {
+			return false
+		}
+	}
+	if l.ConcurrencyLimit < 0 || l.ConcurrencyLimit > 1000 {
+		return false
+	}
+	for _, list := range [][]string{l.IPAllowlist, l.IPBlocklist, l.AllowedModels} {
+		if len(list) > maxAPIKeyListEntries {
+			return false
+		}
+		for _, item := range list {
+			if strings.TrimSpace(item) == "" || len(item) > 200 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func cloneAPIKeyLimits(l APIKeyLimits) APIKeyLimits {
+	cp := func(v *int64) *int64 {
+		if v == nil {
+			return nil
+		}
+		x := *v
+		return &x
+	}
+	l.QuotaMicro, l.Window5hMicro, l.Window1dMicro, l.Window7dMicro =
+		cp(l.QuotaMicro), cp(l.Window5hMicro), cp(l.Window1dMicro), cp(l.Window7dMicro)
+	l.IPAllowlist = append([]string{}, l.IPAllowlist...)
+	l.IPBlocklist = append([]string{}, l.IPBlocklist...)
+	l.AllowedModels = append([]string{}, l.AllowedModels...)
+	return l
 }
 
 func (r APIKeyRecord) ActiveAt(now time.Time) bool {
@@ -266,12 +329,14 @@ const TeamCreditDebtLimitMicro int64 = 10_000
 type ReserveResult string
 
 const (
-	ReserveReserved       ReserveResult = "reserved"
-	ReserveDenied         ReserveResult = "denied"
-	ReserveDeniedBudget   ReserveResult = "denied_budget"
-	ReserveDeniedInactive ReserveResult = "denied_inactive"
-	ReserveDeniedAPIKey   ReserveResult = "denied_api_key"
-	ReserveDuplicate      ReserveResult = "duplicate"
+	ReserveReserved        ReserveResult = "reserved"
+	ReserveDenied          ReserveResult = "denied"
+	ReserveDeniedBudget    ReserveResult = "denied_budget"
+	ReserveDeniedInactive  ReserveResult = "denied_inactive"
+	ReserveDeniedAPIKey    ReserveResult = "denied_api_key"
+	ReserveDeniedKeyQuota  ReserveResult = "denied_api_key_quota"
+	ReserveDeniedKeyWindow ReserveResult = "denied_api_key_window"
+	ReserveDuplicate       ReserveResult = "duplicate"
 )
 
 type ReserveQuotaInput struct {

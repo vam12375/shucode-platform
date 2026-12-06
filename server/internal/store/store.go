@@ -109,6 +109,8 @@ type PlatformStore interface {
 	FindAPIKeyForUser(ctx context.Context, userID, keyID string) (*APIKeyRecord, error)
 	ListAPIKeys(ctx context.Context, userID string) ([]APIKeyUsage, error)
 	RevokeAPIKey(ctx context.Context, userID, keyID string, at time.Time) (bool, error)
+	UpdateAPIKeyLimits(ctx context.Context, userID, keyID string, limits APIKeyLimits) (bool, error)
+	SumAPIKeyUsage(ctx context.Context, keyID string, now time.Time) (APIKeyUsageTotals, error)
 
 	// ---- login flows ----
 	CreateLoginFlow(ctx context.Context, record LoginFlowRecord) error

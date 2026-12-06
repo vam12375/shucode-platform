@@ -14,7 +14,14 @@ func validNewAPIKey(record APIKeyRecord) bool {
 	return canonicalUUID(record.ID) && canonicalUUID(record.UserID) && canonicalUUID(record.BillingAccountID) &&
 		strings.TrimSpace(record.Name) != "" && record.TokenHash != "" && record.TokenHint != "" &&
 		!record.CreatedAt.IsZero() && (record.ExpiresAt == nil || record.ExpiresAt.After(record.CreatedAt)) &&
-		record.RevokedAt == nil && record.LastUsedAt == nil
+		record.RevokedAt == nil && record.LastUsedAt == nil && validAPIKeyLimits(record.APIKeyLimits)
+}
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func (s *PostgresStore) CreateAPIKey(ctx context.Context, record APIKeyRecord) error {
@@ -34,12 +41,15 @@ func (s *PostgresStore) CreateAPIKey(ctx context.Context, record APIKeyRecord) e
 		return ErrPersonalAccountForbidden
 	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO personal_api_keys(id, user_id, billing_account_id, name, token_hash, token_hint, created_at, expires_at)
-		SELECT $1::uuid, a.user_id, a.team_id, $4, $5, $6, $7, $8
+		INSERT INTO personal_api_keys(id, user_id, billing_account_id, name, token_hash, token_hint, created_at, expires_at,
+			quota_micro, window_5h_micro, window_1d_micro, window_7d_micro, concurrency_limit, ip_allowlist, ip_blocklist, allowed_models)
+		SELECT $1::uuid, a.user_id, a.team_id, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
 		FROM personal_accounts a JOIN teams t ON t.id = a.team_id
 		WHERE a.user_id = $2::uuid AND a.team_id = $3::uuid AND t.disabled_at IS NULL`,
 		record.ID, record.UserID, record.BillingAccountID, record.Name, record.TokenHash, record.TokenHint,
-		record.CreatedAt, record.ExpiresAt)
+		record.CreatedAt, record.ExpiresAt,
+		record.QuotaMicro, record.Window5hMicro, record.Window1dMicro, record.Window7dMicro, record.ConcurrencyLimit,
+		nonNilStrings(record.IPAllowlist), nonNilStrings(record.IPBlocklist), nonNilStrings(record.AllowedModels))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -53,11 +63,81 @@ func (s *PostgresStore) CreateAPIKey(ctx context.Context, record APIKeyRecord) e
 	return tx.Commit(ctx)
 }
 
-const apiKeyMetadataCols = `k.id::text, k.user_id::text, k.billing_account_id::text, k.name, k.token_hint, k.created_at, k.expires_at, k.revoked_at, k.last_used_at`
+const apiKeyMetadataCols = `k.id::text, k.user_id::text, k.billing_account_id::text, k.name, k.token_hint, k.created_at, k.expires_at, k.revoked_at, k.last_used_at,
+	k.quota_micro, k.window_5h_micro, k.window_1d_micro, k.window_7d_micro, k.concurrency_limit::bigint, k.ip_allowlist, k.ip_blocklist, k.allowed_models`
 
 func apiKeyMetadataDest(record *APIKeyRecord) []any {
 	return []any{&record.ID, &record.UserID, &record.BillingAccountID, &record.Name, &record.TokenHint,
-		&record.CreatedAt, &record.ExpiresAt, &record.RevokedAt, &record.LastUsedAt}
+		&record.CreatedAt, &record.ExpiresAt, &record.RevokedAt, &record.LastUsedAt,
+		&record.QuotaMicro, &record.Window5hMicro, &record.Window1dMicro, &record.Window7dMicro, &record.ConcurrencyLimit,
+		&record.IPAllowlist, &record.IPBlocklist, &record.AllowedModels}
+}
+
+// UpdateAPIKeyLimits 覆盖密钥的全部限制字段；已吊销密钥不再可编辑。
+func (s *PostgresStore) UpdateAPIKeyLimits(ctx context.Context, userID, keyID string, limits APIKeyLimits) (bool, error) {
+	if !canonicalUUID(userID) || !canonicalUUID(keyID) || !validAPIKeyLimits(limits) {
+		return false, ErrInvalidInput
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE personal_api_keys SET quota_micro = $3, window_5h_micro = $4, window_1d_micro = $5, window_7d_micro = $6,
+			concurrency_limit = $7, ip_allowlist = $8, ip_blocklist = $9, allowed_models = $10
+		WHERE user_id = $1::uuid AND id = $2::uuid AND revoked_at IS NULL`,
+		userID, keyID, limits.QuotaMicro, limits.Window5hMicro, limits.Window1dMicro, limits.Window7dMicro,
+		limits.ConcurrencyLimit, nonNilStrings(limits.IPAllowlist), nonNilStrings(limits.IPBlocklist), nonNilStrings(limits.AllowedModels))
+	return tag.RowsAffected() != 0, err
+}
+
+// apiKeyLimitDecision 在准入事务内按已结算用量判断密钥额度与滑动窗口，不预留、不冻结。
+// 与团队准入同口径：已用 >= 上限即拒绝；窗口按准入时刻向前回溯。
+func apiKeyLimitDecision(ctx context.Context, tx pgx.Tx, key *APIKeyRecord, now time.Time) (ReserveResult, error) {
+	if key.QuotaMicro == nil && key.Window5hMicro == nil && key.Window1dMicro == nil && key.Window7dMicro == nil {
+		return ReserveReserved, nil
+	}
+	var total, w5h, w1d, w7d int64
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(sum(credits_micro), 0)::bigint,
+			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $2), 0)::bigint,
+			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $3), 0)::bigint,
+			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $4), 0)::bigint
+		FROM usage_records
+		WHERE api_key_id = $1::uuid AND ($5::boolean OR created_at >= $4)`,
+		key.ID, now.Add(-5*time.Hour), now.Add(-24*time.Hour), now.Add(-7*24*time.Hour), key.QuotaMicro != nil).
+		Scan(&total, &w5h, &w1d, &w7d)
+	if err != nil {
+		return "", err
+	}
+	return apiKeyLimitVerdict(key, total, w5h, w1d, w7d), nil
+}
+
+func (s *PostgresStore) SumAPIKeyUsage(ctx context.Context, keyID string, now time.Time) (APIKeyUsageTotals, error) {
+	var out APIKeyUsageTotals
+	if !canonicalUUID(keyID) {
+		return out, nil
+	}
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(sum(credits_micro), 0)::bigint,
+			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $2), 0)::bigint,
+			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $3), 0)::bigint,
+			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $4), 0)::bigint
+		FROM usage_records WHERE api_key_id = $1::uuid`,
+		keyID, now.Add(-5*time.Hour), now.Add(-24*time.Hour), now.Add(-7*24*time.Hour)).
+		Scan(&out.TotalMicro, &out.Window5hMicro, &out.Window1dMicro, &out.Window7dMicro)
+	return out, err
+}
+
+func apiKeyLimitVerdict(key *APIKeyRecord, total, w5h, w1d, w7d int64) ReserveResult {
+	if key.QuotaMicro != nil && total >= *key.QuotaMicro {
+		return ReserveDeniedKeyQuota
+	}
+	for _, w := range []struct {
+		limit *int64
+		used  int64
+	}{{key.Window5hMicro, w5h}, {key.Window1dMicro, w1d}, {key.Window7dMicro, w7d}} {
+		if w.limit != nil && w.used >= *w.limit {
+			return ReserveDeniedKeyWindow
+		}
+	}
+	return ReserveReserved
 }
 
 func (s *PostgresStore) FindAPIKeyByHash(ctx context.Context, hash string) (*APIKeyRecord, error) {

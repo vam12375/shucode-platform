@@ -108,7 +108,55 @@ func (s *memoryStore) revokeAPIKeysForUserLocked(userID string, at time.Time) {
 	}
 }
 
+func (s *memoryStore) UpdateAPIKeyLimits(_ context.Context, userID, keyID string, limits APIKeyLimits) (bool, error) {
+	if !validAPIKeyLimits(limits) {
+		return false, ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key, ok := s.apiKeys[keyID]
+	if !ok || key.UserID != userID || key.RevokedAt != nil {
+		return false, nil
+	}
+	key.APIKeyLimits = cloneAPIKeyLimits(limits)
+	s.apiKeys[keyID] = key
+	return true, nil
+}
+
+func (s *memoryStore) SumAPIKeyUsage(_ context.Context, keyID string, now time.Time) (APIKeyUsageTotals, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sumAPIKeyUsageLocked(keyID, now), nil
+}
+
+func (s *memoryStore) sumAPIKeyUsageLocked(keyID string, now time.Time) APIKeyUsageTotals {
+	var out APIKeyUsageTotals
+	for _, record := range s.usage {
+		if record.APIKeyID != keyID {
+			continue
+		}
+		out.TotalMicro += record.CreditsMicro
+		if !record.CreatedAt.Before(now.Add(-5 * time.Hour)) {
+			out.Window5hMicro += record.CreditsMicro
+		}
+		if !record.CreatedAt.Before(now.Add(-24 * time.Hour)) {
+			out.Window1dMicro += record.CreditsMicro
+		}
+		if !record.CreatedAt.Before(now.Add(-7 * 24 * time.Hour)) {
+			out.Window7dMicro += record.CreditsMicro
+		}
+	}
+	return out
+}
+
+// apiKeyLimitDecisionLocked 与 Postgres 的 apiKeyLimitDecision 同口径，调用方持有 s.mu。
+func (s *memoryStore) apiKeyLimitDecisionLocked(key APIKeyRecord, now time.Time) ReserveResult {
+	t := s.sumAPIKeyUsageLocked(key.ID, now)
+	return apiKeyLimitVerdict(&key, t.TotalMicro, t.Window5hMicro, t.Window1dMicro, t.Window7dMicro)
+}
+
 func cloneAPIKey(key APIKeyRecord) APIKeyRecord {
+	key.APIKeyLimits = cloneAPIKeyLimits(key.APIKeyLimits)
 	key.ExpiresAt = copyTime(key.ExpiresAt)
 	key.RevokedAt = copyTime(key.RevokedAt)
 	key.LastUsedAt = copyTime(key.LastUsedAt)

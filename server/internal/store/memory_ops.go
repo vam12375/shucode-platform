@@ -221,6 +221,11 @@ func (s *memoryStore) reserveQuota(_ context.Context, input ReserveQuotaInput) (
 		}
 		input.Micro = maxInt64(0, quota-used-reserved)
 	}
+	if input.APIKeyID != "" {
+		if keyDecision := s.apiKeyLimitDecisionLocked(apiKey, time.Now()); keyDecision != ReserveReserved {
+			return keyDecision, nil
+		}
+	}
 	decision, err := s.reservationBudgetAllowedLocked(input, createdAt)
 	if err != nil {
 		return "", err
