@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Activity, BookOpen, Boxes, ChartColumn, Clapperboard, HandCoins, KeyRound, LayoutDashboard, LayoutGrid, LayoutTemplate, PackageCheck, Palette, Plug, ScrollText, SlidersHorizontal, Smartphone, Tags, Users } from "lucide-react";
+import { Activity, BookOpen, Boxes, ChartColumn, Clapperboard, HandCoins, HeartPulse, KeyRound, LayoutDashboard, LayoutGrid, LayoutTemplate, PackageCheck, Palette, Plug, ScrollText, SlidersHorizontal, Smartphone, Tags, Users } from "lucide-react";
 import { Glyph } from "./components/Icon.js";
 import type { NavGroup } from "./navigation.js";
 import { ApiDocumentationPage } from "./pages/ApiDocs.js";
@@ -7,6 +7,7 @@ import { ConfigPage } from "./pages/ConfigPage.js";
 import { ModelsPage } from "./pages/Models.js";
 import { ModelDisplayPage } from "./pages/ModelDisplay.js";
 import { MediaModelsPage } from "./pages/MediaModels.js";
+import { ModelStatusPage } from "./pages/ModelStatus.js";
 import { OpsPage } from "./pages/Ops.js";
 import { OverviewPage } from "./pages/Overview.js";
 import { OrgPage } from "./pages/Org.js";
@@ -35,6 +36,7 @@ const NAV_GROUPS = [
       { path: "/payments", label: "充值与余额", icon: HandCoins },
       { path: "/credit-packages", label: "充值套餐", icon: PackageCheck },
       { path: "/ops", label: "运维大盘", icon: Activity },
+      { path: "/model-status", label: "模型状态", icon: HeartPulse },
     ],
   },
   {
@@ -78,6 +80,7 @@ export default function RootConsole({ section, param, userId, page, children }: 
     case "providers": page = <ProvidersPage />; break;
     case "config": page = <ConfigPage />; break;
     case "ops": page = <OpsPage />; break;
+    case "model-status": page = <ModelStatusPage />; break;
     case "template-library": page = <TemplateLibraryPage />; break;
     case "ui": page = <UiLibraryPage />; break;
     case "api-docs": page = <ApiDocumentationPage endpointId={param} />; break;

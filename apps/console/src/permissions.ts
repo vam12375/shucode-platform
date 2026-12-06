@@ -64,7 +64,9 @@ export function routeAllowed(
 ): boolean {
   if (section === "model-display") return canManagePlatform;
   if (section === "credit-packages") return canManagePlatform;
-  if (["usage", "devices", "api-keys", "profile", "invite", "catalog", "payments"].includes(section))
+  if (
+    ["usage", "devices", "api-keys", "profile", "invite", "catalog", "payments", "model-status"].includes(section)
+  )
     return true;
   if (
     [
@@ -83,7 +85,7 @@ export function routeAllowed(
 export function scopedPath(path: string, teamId: string): string {
   if (
     !teamId ||
-    !/^\/(usage(?:\/|\?|$)|audit(?:\?|$)|users(?:\?|$)|models(?:\?|$)|devices(?:\?|$)|quota-requests(?:\?|$))/u.test(
+    !/^\/(usage(?:\/|\?|$)|audit(?:\?|$)|users(?:\?|$)|models(?:\?|$)|model-status(?:\?|$)|devices(?:\?|$)|quota-requests(?:\?|$))/u.test(
       path,
     )
   )

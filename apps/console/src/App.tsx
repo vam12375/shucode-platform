@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, lazy, Suspense, type ReactNode } from "react";
-import { Boxes, Building2, ChartColumn, HandCoins, KeyRound, ScrollText, Settings2, ShieldCheck, Smartphone, UserCog, Users } from "lucide-react";
+import { Boxes, Building2, ChartColumn, HandCoins, HeartPulse, KeyRound, ScrollText, Settings2, ShieldCheck, Smartphone, UserCog, Users } from "lucide-react";
 import { api, navigate, setApiTeamScope } from "./api.js";
 import { AuthProvider } from "./auth.js";
 import {
@@ -21,6 +21,7 @@ import { ApiKeysPage } from "./pages/ApiKeys.js";
 import { AuditPage } from "./pages/Audit.js";
 import { DevicesPage } from "./pages/Devices.js";
 import { InvitePage } from "./pages/Invite.js";
+import { ModelStatusPage } from "./pages/ModelStatus.js";
 import type { NavGroup } from "./navigation.js";
 
 import { PaymentsPage } from "./pages/Payments.js";
@@ -204,6 +205,7 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
               icon: ChartColumn,
             },
             { path: "/catalog", label: "可用模型", icon: Boxes },
+            { path: "/model-status", label: "模型状态", icon: HeartPulse },
             { path: "/api-keys", label: "API 密钥", icon: KeyRound },
             { path: "/payments", label: "充值与余额", icon: HandCoins },
             { path: "/devices", label: "本人设备", icon: Smartphone },
@@ -230,6 +232,9 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
       break;
     case "catalog":
       page = <CatalogPage />;
+      break;
+    case "model-status":
+      page = <ModelStatusPage />;
       break;
     case "profile":
       page = <ProfilePage />;

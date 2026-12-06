@@ -67,7 +67,7 @@ test("direct navigation cannot expose platform management to team admins", () =>
     assert.equal(routeAllowed(section, false, false), false, section);
     assert.equal(routeAllowed(section, false, true), true, section);
   }
-  for (const section of ["usage", "devices", "profile", "catalog", "invite", "payments"])
+  for (const section of ["usage", "devices", "profile", "catalog", "invite", "payments", "model-status"])
     assert.equal(routeAllowed(section, false, false), true);
   assert.equal(routeAllowed("credit-packages", false, false), false);
   assert.equal(routeAllowed("credit-packages", false, true), false);
@@ -82,9 +82,15 @@ test("scope covers usage, charts, CSV, audit and member lists without affecting 
     "/audit",
     "/users",
     "/models",
+    "/model-status",
     "/devices",
   ])
     assert.equal(scopedPath(path, "team-a"), `${path}?teamId=team-a`);
+  // 模型状态与「可用模型」共用团队模型白名单；缺 teamId 时多团队成员会 409 或看到默认团队的目录。
+  assert.equal(
+    scopedPath("/model-status?window=24h", "team-a"),
+    "/model-status?window=24h&teamId=team-a",
+  );
   assert.equal(
     scopedPath("/usage?from=2026-10-01", "team a"),
     "/usage?from=2026-10-01&teamId=team+a",
