@@ -7,6 +7,17 @@ import { Chip, Notice } from "../components/StatusChip.js";
 import { formatShanghaiTime } from "../time.js";
 import "./api-keys.css";
 
+interface KeyLimits {
+  quotaCredits: string | null;
+  window5hCredits: string | null;
+  window1dCredits: string | null;
+  window7dCredits: string | null;
+  concurrencyLimit: number;
+  ipAllowlist: string[];
+  ipBlocklist: string[];
+  allowedModels: string[];
+}
+
 interface KeySummary {
   id: string;
   name: string;
@@ -17,6 +28,7 @@ interface KeySummary {
   lastUsedAt: string | null;
   requestCount: number;
   usedCredits: string;
+  limits: KeyLimits;
 }
 
 interface KeysData {
@@ -55,6 +67,91 @@ function creditsLabel(value: string) {
   const [integer, fraction = ""] = value.split(".");
   const decimal = fraction.replace(/0+$/u, "");
   return numberFormat.format(BigInt(integer)) + (decimal ? "." + decimal : "");
+}
+
+// 限制表单的草稿值全部是字符串，提交前统一校验并转换，避免半截输入污染请求体。
+interface LimitsDraft {
+  quota: string;
+  window5h: string;
+  window1d: string;
+  window7d: string;
+  concurrency: string;
+  ipAllow: string;
+  ipBlock: string;
+  models: string;
+}
+
+const emptyLimitsDraft: LimitsDraft = {
+  quota: "", window5h: "", window1d: "", window7d: "", concurrency: "", ipAllow: "", ipBlock: "", models: "",
+};
+const creditInputPattern = /^\d{1,10}(?:\.\d{1,6})?$/u;
+const maxListItems = 100;
+
+function creditInput(value: string | null) {
+  if (value === null) return "";
+  return value.includes(".") ? value.replace(/\.?0+$/u, "") : value;
+}
+
+function draftFromLimits(limits: KeyLimits): LimitsDraft {
+  return {
+    quota: creditInput(limits.quotaCredits),
+    window5h: creditInput(limits.window5hCredits),
+    window1d: creditInput(limits.window1dCredits),
+    window7d: creditInput(limits.window7dCredits),
+    concurrency: limits.concurrencyLimit > 0 ? String(limits.concurrencyLimit) : "",
+    ipAllow: limits.ipAllowlist.join("\n"),
+    ipBlock: limits.ipBlocklist.join("\n"),
+    models: limits.allowedModels.join("\n"),
+  };
+}
+
+function parseListInput(raw: string) {
+  return Array.from(new Set(raw.split(/[\s,;]+/u).filter(Boolean)));
+}
+
+function limitsPayload(draft: LimitsDraft): { payload: Record<string, unknown> } | { error: string } {
+  const amounts: [keyof LimitsDraft, string, string][] = [
+    ["quota", "quotaCredits", "累计额度"], ["window5h", "window5hCredits", "5 小时额度"],
+    ["window1d", "window1dCredits", "单日额度"], ["window7d", "window7dCredits", "7 日额度"],
+  ];
+  const payload: Record<string, unknown> = {};
+  for (const [field, key, label] of amounts) {
+    const raw = draft[field].trim();
+    if (!raw) {
+      payload[key] = null;
+      continue;
+    }
+    if (!creditInputPattern.test(raw) || Number(raw) <= 0) {
+      return { error: label + "须为大于 0 的数值，最多 6 位小数；留空表示不限。" };
+    }
+    payload[key] = raw;
+  }
+  const concurrency = draft.concurrency.trim();
+  if (concurrency && (!/^\d{1,4}$/u.test(concurrency) || Number(concurrency) > 1000)) {
+    return { error: "并发上限须为 0–1000 的整数；留空或 0 表示不限。" };
+  }
+  payload.concurrencyLimit = concurrency ? Number(concurrency) : 0;
+  for (const [field, key, label] of [
+    ["ipAllow", "ipAllowlist", "IP 白名单"], ["ipBlock", "ipBlocklist", "IP 黑名单"], ["models", "allowedModels", "模型白名单"],
+  ] as const) {
+    const items = parseListInput(draft[field]);
+    if (items.length > maxListItems) return { error: label + "最多 " + maxListItems + " 项。" };
+    payload[key] = items;
+  }
+  return { payload };
+}
+
+function limitSummary(limits: KeyLimits) {
+  const parts: string[] = [];
+  if (limits.quotaCredits !== null) parts.push("累计 " + creditsLabel(limits.quotaCredits));
+  if (limits.window5hCredits !== null) parts.push("5 小时 " + creditsLabel(limits.window5hCredits));
+  if (limits.window1dCredits !== null) parts.push("单日 " + creditsLabel(limits.window1dCredits));
+  if (limits.window7dCredits !== null) parts.push("7 日 " + creditsLabel(limits.window7dCredits));
+  if (limits.concurrencyLimit > 0) parts.push("并发 " + limits.concurrencyLimit);
+  if (limits.ipAllowlist.length) parts.push("IP 白名单 " + limits.ipAllowlist.length);
+  if (limits.ipBlocklist.length) parts.push("IP 黑名单 " + limits.ipBlocklist.length);
+  if (limits.allowedModels.length) parts.push("模型 " + limits.allowedModels.length);
+  return parts.length ? parts.join(" · ") : "无限制";
 }
 
 function keyStatus(key: KeySummary, now: number): "revoked" | "expired" | "active" {
@@ -113,12 +210,110 @@ function KeyDialog({ title, children, onDismiss, busy = false, wide = false }: {
   );
 }
 
+function LimitsFields({ draft, onChange, disabled }: {
+  draft: LimitsDraft;
+  onChange: (next: LimitsDraft) => void;
+  disabled: boolean;
+}) {
+  const bind = (key: keyof LimitsDraft) => ({
+    value: draft[key],
+    disabled,
+    onChange: (event: { currentTarget: { value: string } }) => onChange({ ...draft, [key]: event.currentTarget.value }),
+  });
+  return (
+    <div className="key-limits-grid">
+      <label className="field">
+        <span className="field-label">累计额度（credit）</span>
+        <input className="input" inputMode="decimal" placeholder="不限" autoComplete="off" {...bind("quota")} />
+      </label>
+      <label className="field">
+        <span className="field-label">并发上限</span>
+        <input className="input" inputMode="numeric" placeholder="不限" autoComplete="off" {...bind("concurrency")} />
+      </label>
+      <label className="field">
+        <span className="field-label">5 小时额度（credit）</span>
+        <input className="input" inputMode="decimal" placeholder="不限" autoComplete="off" {...bind("window5h")} />
+      </label>
+      <label className="field">
+        <span className="field-label">单日额度（credit）</span>
+        <input className="input" inputMode="decimal" placeholder="不限" autoComplete="off" {...bind("window1d")} />
+      </label>
+      <label className="field">
+        <span className="field-label">7 日额度（credit）</span>
+        <input className="input" inputMode="decimal" placeholder="不限" autoComplete="off" {...bind("window7d")} />
+      </label>
+      <label className="field key-limits-wide">
+        <span className="field-label">模型白名单</span>
+        <textarea className="input key-limits-text" rows={2} placeholder={"每行一个模型 ID；留空表示不限"} spellCheck={false} {...bind("models")} />
+      </label>
+      <label className="field">
+        <span className="field-label">IP 白名单</span>
+        <textarea className="input key-limits-text" rows={3} placeholder={"每行一个 IP 或 CIDR；留空表示不限"} spellCheck={false} {...bind("ipAllow")} />
+      </label>
+      <label className="field">
+        <span className="field-label">IP 黑名单</span>
+        <textarea className="input key-limits-text" rows={3} placeholder={"每行一个 IP 或 CIDR"} spellCheck={false} {...bind("ipBlock")} />
+      </label>
+      <p className="key-dialog-copy key-limits-wide">额度按已结算用量判断，不预留；5 小时、单日、7 日为滑动窗口。黑名单优先于白名单。</p>
+    </div>
+  );
+}
+
+function LimitsDialog({ item, onSaved, onDismiss }: {
+  item: KeySummary;
+  onSaved: (id: string, limits: KeyLimits) => void;
+  onDismiss: () => void;
+}) {
+  const [draft, setDraft] = useState<LimitsDraft>(() => draftFromLimits(item.limits));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const parsed = limitsPayload(draft);
+    if ("error" in parsed) {
+      setError(parsed.error);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ limits: KeyLimits }>(`${apiKeysPath}/${encodeURIComponent(item.id)}/limits`, {
+        method: "PATCH",
+        body: JSON.stringify(parsed.payload),
+      });
+      onSaved(item.id, result.limits);
+      toastOk("使用限制已保存");
+      onDismiss();
+    } catch (issue) {
+      setError(errorText(issue, "保存失败，请重试。"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <KeyDialog title={`${item.name} · 使用限制`} onDismiss={onDismiss} busy={busy} wide>
+      <form className="key-dialog-body key-form" onSubmit={(event) => void submit(event)}>
+        <LimitsFields draft={draft} onChange={setDraft} disabled={busy} />
+        {error ? <Notice tone="stop">{error}</Notice> : null}
+        <footer className="key-dialog-actions">
+          <button className="btn btn-ghost" type="button" onClick={onDismiss} disabled={busy}>取消</button>
+          <button className="btn" type="submit" disabled={busy}>{busy ? "保存中…" : "保存限制"}</button>
+        </footer>
+      </form>
+    </KeyDialog>
+  );
+}
+
 function CreateKeyDialog({ onCreated, onDismiss }: {
   onCreated: (key: KeySummary) => void;
   onDismiss: () => void;
 }) {
   const [name, setName] = useState("");
   const [expiry, setExpiry] = useState("90");
+  const [limitsDraft, setLimitsDraft] = useState<LimitsDraft>(emptyLimitsDraft);
   const [created, setCreated] = useState<CreatedKey | null>(null);
   const [copyMessage, setCopyMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -150,12 +345,17 @@ function CreateKeyDialog({ onCreated, onDismiss }: {
       setError(`请输入 1–${keyNameLimit} 个字符作为名称。`);
       return;
     }
+    const limits = limitsPayload(limitsDraft);
+    if ("error" in limits) {
+      setError(limits.error);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const result = await api<CreatedKey>(apiKeysPath, {
         method: "POST",
-        body: JSON.stringify({ name: trimmedName, expiresInDays: expiry ? Number(expiry) : null }),
+        body: JSON.stringify({ name: trimmedName, expiresInDays: expiry ? Number(expiry) : null, ...limits.payload }),
       });
       onCreated(result.key);
       setCreated(result);
@@ -206,6 +406,10 @@ function CreateKeyDialog({ onCreated, onDismiss }: {
               <option value="">永不过期</option>
             </select>
           </label>
+          <details className="key-limits">
+            <summary>使用限制（可选）</summary>
+            <LimitsFields draft={limitsDraft} onChange={setLimitsDraft} disabled={busy} />
+          </details>
           <p className="key-dialog-copy">此密钥的模型调用从你的个人余额结算。</p>
           {error ? <Notice tone="stop">{error}</Notice> : null}
           <footer className="key-dialog-actions">
@@ -311,7 +515,23 @@ const gatewayExamples = [
     label: "Responses", method: "POST", path: "/responses",
     body: { model: "MODEL_ID", input: "你好" },
   },
+  { label: "余额与限制", method: "GET", path: "/account" },
 ];
+
+// Codex 通过 Responses 协议接入；个人密钥不开放 Anthropic Messages 与 Gemini 协议，故这里不提供 Claude Code / Gemini CLI 配置。
+function codexConfig(baseUrl: string) {
+  return [
+    "# ~/.codex/config.toml",
+    'model_provider = "mendao"',
+    'model = "MODEL_ID"',
+    "",
+    "[model_providers.mendao]",
+    'name = "Mendao"',
+    'base_url = "' + (baseUrl || "https://YOUR_GATEWAY_HOST/v1") + '"',
+    'env_key = "MENDAO_API_KEY"',
+    'wire_api = "responses"',
+  ].join("\n");
+}
 
 function Quickstart({ baseUrl }: { baseUrl: string }) {
   const [example, setExample] = useState(gatewayExamples[0]);
@@ -364,7 +584,17 @@ function Quickstart({ baseUrl }: { baseUrl: string }) {
           <pre tabIndex={0} aria-label={example.label + "的 cURL 命令"}><code>{command}</code></pre>
         </div>
         <p className="key-connect-note">先查询可用模型，用返回的 <code>id</code> 替换 <code>MODEL_ID</code>，再按 <code>supported_endpoints</code> 选择接口。</p>
-        <p className="key-connect-note">使用 OpenAI SDK 时，将同一地址传给 <code>base_url</code>。</p>
+        <p className="key-connect-note">使用 OpenAI SDK 时，将同一地址传给 <code>base_url</code>。<code>GET /account</code> 返回密钥的余额、用量与限制。</p>
+        <div className="key-command">
+          <div className="key-command-head">
+            <span>Codex 配置</span>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={() => void copy(codexConfig(baseUrl), "Codex 配置")}>
+              <Glyph icon={Clipboard} size={14} />复制
+            </button>
+          </div>
+          <pre tabIndex={0} aria-label="Codex 配置文件"><code>{codexConfig(baseUrl)}</code></pre>
+        </div>
+        <p className="key-connect-note">将 <code>MENDAO_API_KEY</code> 设为密钥后启动 Codex。Claude Code 与 Gemini CLI 使用的协议暂不对个人密钥开放。</p>
       </div>
     </aside>
   );
@@ -377,6 +607,7 @@ export function ApiKeysPage() {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [selected, setSelected] = useState<KeySummary | null>(null);
+  const [limiting, setLimiting] = useState<KeySummary | null>(null);
   const [revoking, setRevoking] = useState(false);
   const now = Date.now();
 
@@ -488,8 +719,12 @@ export function ApiKeysPage() {
                       <div><dt>有效期至</dt><dd>{item.expiresAt ? <time dateTime={item.expiresAt}>{timeLabel(item.expiresAt)}</time> : "永不过期"}</dd></div>
                       <div><dt>请求次数</dt><dd>{numberFormat.format(item.requestCount)}</dd></div>
                       <div><dt>实扣积分</dt><dd>{creditsLabel(item.usedCredits)}</dd></div>
+                      <div className="key-row-limits"><dt>使用限制</dt><dd>{limitSummary(item.limits)}</dd></div>
                     </dl>
                     <div className="key-row-actions">
+                      {state === "active" ? (
+                        <button className="btn btn-ghost btn-sm" type="button" aria-label={`编辑 ${item.name} 的使用限制`} onClick={() => setLimiting(item)} disabled={loading || revoking}>限制</button>
+                      ) : null}
                       {state === "active" ? (
                         <button className="btn btn-ghost btn-sm key-revoke" type="button" aria-label={`吊销 ${item.name}`} onClick={() => void revoke(item)} disabled={loading || revoking}>吊销</button>
                       ) : null}
@@ -510,6 +745,16 @@ export function ApiKeysPage() {
         />
       ) : null}
       {selected ? <UsageDialog item={selected} onDismiss={() => setSelected(null)} /> : null}
+      {limiting ? (
+        <LimitsDialog
+          item={limiting}
+          onSaved={(id, limits) => setData((previous) => previous && ({
+            ...previous,
+            keys: previous.keys.map((key) => key.id === id ? { ...key, limits } : key),
+          }))}
+          onDismiss={() => setLimiting(null)}
+        />
+      ) : null}
     </div>
   );
 }
