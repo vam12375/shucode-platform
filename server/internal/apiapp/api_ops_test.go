@@ -49,7 +49,7 @@ func TestUsageExportRequestIDAndOps(t *testing.T) {
 		t.Fatalf("演示团队不存在: %v", err)
 	}
 	team := teams[0].Team
-	requestID := "api-ops-" + time.Now().UTC().Format("150405.000000")
+	requestID := "api-ops-" + time.Now().UTC().Format("150405.00000000")
 	latency := int64(123)
 	budget := int64(8192)
 	if err := f.store.InsertUsage(ctx, store.UsageRecord{

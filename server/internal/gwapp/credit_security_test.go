@@ -29,7 +29,7 @@ func TestMediaAndHostedToolsAdmitWithoutBalanceHold(t *testing.T) {
 			f := newGatewayFixture(t, nil)
 			f.setHandler(func(w http.ResponseWriter, r *http.Request) {
 				team := f.team()
-				if team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000000" {
+				if team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00000000" {
 					t.Errorf("发送上游前余额不能占用或实扣: %+v", team)
 				}
 				records, err := f.store.ListOpenReservations(context.Background(), 10)
@@ -43,7 +43,7 @@ func TestMediaAndHostedToolsAdmitWithoutBalanceHold(t *testing.T) {
 				t.Fatalf("媒体/托管工具必须兼容: %d %s", rec.Code, rec.Body.String())
 			}
 			team := f.team()
-			if team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000600" {
+			if team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00060000" {
 				t.Fatalf("按真实用量结算: %+v", team)
 			}
 		})
@@ -76,7 +76,7 @@ func TestFunctionToolSchemaAdmitsWithoutHold(t *testing.T) {
 func TestPositiveBalanceKeepsOutputLimitAndSettledExhaustionStopsNewRequests(t *testing.T) {
 	f := newGatewayFixture(t, nil)
 	ctx := context.Background()
-	_, err := f.store.UpdateTeam(ctx, f.teamID, store.UpdateTeamPatch{QuotaCredits: ptr("0.003000")})
+	_, err := f.store.UpdateTeam(ctx, f.teamID, store.UpdateTeamPatch{QuotaCredits: ptr("0.00300000")})
 	if err != nil {
 		t.Fatal(err)
 	}

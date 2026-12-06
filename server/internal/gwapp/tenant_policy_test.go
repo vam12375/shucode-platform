@@ -134,7 +134,7 @@ func TestGatewayEnforcesStoredBudgetsBeforeUpstream(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			f := newGatewayFixture(t, nil)
 			ctx := context.Background()
-			budget := "0.000000"
+			budget := "0.00000000"
 			if kind == "member monthly" {
 				if _, err := f.store.UpdateTeamMember(ctx, f.teamID, f.userID, store.TeamMemberPatch{MonthlyBudgetCredits: &budget}); err != nil {
 					t.Fatal(err)
@@ -151,7 +151,7 @@ func TestGatewayEnforcesStoredBudgetsBeforeUpstream(t *testing.T) {
 				}
 			}
 			assertOpenAIError(t, f.do("POST", "/v1/chat/completions", f.token, `{"model":"claude-sonnet-4-5"}`), 429, "rate_limit_error")
-			if req, _ := f.upstreamRequest(); req != nil || len(f.usageRecords()) != 0 || f.team().ReservedCredits != "0.000000" {
+			if req, _ := f.upstreamRequest(); req != nil || len(f.usageRecords()) != 0 || f.team().ReservedCredits != "0.00000000" {
 				t.Fatal("预算准入失败不得触达上游、记录消费或留下预留")
 			}
 		})

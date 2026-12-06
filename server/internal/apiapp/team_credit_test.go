@@ -25,10 +25,10 @@ func TestRootAddsTeamCreditIdempotently(t *testing.T) {
 	}
 	updated, _ := f.store.GetTeam(context.Background(), team.ID)
 	flows, _ := f.store.ListQuotaAdjustments(context.Background(), team.ID, 10)
-	if updated.QuotaCredits != "12.500000" || updated.UsedCredits != "0.000000" || len(flows) != 1 || flows[0].Action != "add_credit" {
+	if updated.QuotaCredits != "12.50000000" || updated.UsedCredits != "0.00000000" || len(flows) != 1 || flows[0].Action != "add_credit" {
 		t.Fatalf("重复提交不能重复增加: %+v %+v", updated, flows)
 	}
-	for _, amount := range []string{"0", "-1", "0.0000001", "NaN", "1000000000000"} {
+	for _, amount := range []string{"0", "-1", "0.000000001", "NaN", "1000000000000"} {
 		body := fmt.Sprintf(`{"amountCredits":%q,"requestId":%q}`, amount, uuid.NewString())
 		if rec := f.do("POST", path, cookie, body); rec.Code != 400 {
 			t.Errorf("invalid %s: %d %s", amount, rec.Code, rec.Body.String())

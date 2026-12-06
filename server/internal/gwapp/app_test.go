@@ -73,7 +73,7 @@ func newGatewayFixture(t *testing.T, patch func(env *Env, f *gatewayFixture)) *g
 	if err != nil {
 		t.Fatal(err)
 	}
-	team, err := mem.CreateTeam(ctx, store.CreateTeamInput{Name: "网关团队", QuotaCredits: "100.000000"})
+	team, err := mem.CreateTeam(ctx, store.CreateTeamInput{Name: "网关团队", QuotaCredits: "100.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestModelValidation(t *testing.T) {
 
 func TestQuotaExhausted(t *testing.T) {
 	f := newGatewayFixture(t, nil)
-	zero := "0.000000"
+	zero := "0.00000000"
 	if _, err := f.store.UpdateTeam(context.Background(), f.teamID, store.UpdateTeamPatch{QuotaCredits: &zero}); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestNonStreamSuccess(t *testing.T) {
 	if sentBody["model"] != "claude-sonnet-4-5" {
 		t.Fatalf("上游 model 不符: %v", sentBody["model"])
 	}
-	// 结算:100*3 + 50*15 + 20*0.3 + 5*3.75 = 300+750+6+18.75 = 1074.75 micro → 1075
+	// 结算:100*3 + 50*15 + 20*0.3 + 5*3.75 = 1074.75（单位 1e-6 积）；8 位精度下取整为 107475 micro
 	records := f.usageRecords()
 	if len(records) != 1 {
 		t.Fatalf("应有一条 usage: %d", len(records))
@@ -362,11 +362,11 @@ func TestNonStreamSuccess(t *testing.T) {
 	if record.RequestID != "req-abc" || record.Status != store.UsageStatusOk ||
 		record.InputTokens != 100 || record.OutputTokens != 50 ||
 		record.CacheReadTokens != 20 || record.CacheCreationTokens != 5 ||
-		record.CreditsMicro != 1075 || record.ClientIP != "203.0.113.9" ||
+		record.CreditsMicro != 107475 || record.ClientIP != "203.0.113.9" ||
 		record.LatencyMs == nil {
 		t.Fatalf("usage 记录不符: %+v", record)
 	}
-	if team := f.team(); team.UsedCredits != "0.001075" || team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.UsedCredits != "0.00107475" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("额度结算不符: used=%s reserved=%s", team.UsedCredits, team.ReservedCredits)
 	}
 }
@@ -454,7 +454,7 @@ func TestStreamingUsageBeyondEstimateCompletesAndChargesActual(t *testing.T) {
 		t.Fatalf("已准入请求不能按估算费用截断: %s", rec.Body.String())
 	}
 	records := f.usageRecords()
-	if len(records) != 1 || records[0].Status != store.UsageStatusOk || records[0].CreditsMicro != 1560 {
+	if len(records) != 1 || records[0].Status != store.UsageStatusOk || records[0].CreditsMicro != 156000 {
 		t.Fatalf("完整真实费用必须进入用量账本: %+v", records)
 	}
 }
@@ -491,7 +491,7 @@ func TestUpstreamErrorProjectionAndRelease(t *testing.T) {
 	if len(records) != 1 || records[0].Status != store.UsageStatusError || records[0].ErrorType != "upstream_500" {
 		t.Fatalf("失败 usage 不符: %+v", records)
 	}
-	if team := f.team(); team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000000" {
+	if team := f.team(); team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00000000" {
 		t.Fatalf("失败应释放预留: reserved=%s used=%s", team.ReservedCredits, team.UsedCredits)
 	}
 }
@@ -512,7 +512,7 @@ func TestUpstreamTimeout(t *testing.T) {
 	if len(records) != 1 || records[0].ErrorType != "upstream_timeout" {
 		t.Fatalf("超时 usage 不符: %+v", records)
 	}
-	if team := f.team(); team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.ReservedCredits != "0.00000000" {
 		t.Fatal("超时应释放预留")
 	}
 }
@@ -779,7 +779,7 @@ func TestStreamingClientAbortSettlement(t *testing.T) {
 		wantOutput       int64
 		wantCreditsMicro int64
 	}{
-		{name: "settles observed usage without a terminal frame", usageEvent: "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40}}\n\n", wantInput: 100, wantOutput: 40, wantCreditsMicro: 900},
+		{name: "settles observed usage without a terminal frame", usageEvent: "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40}}\n\n", wantInput: 100, wantOutput: 40, wantCreditsMicro: 90000},
 		{name: "closes without usage", wantCreditsMicro: 0},
 	}
 	for _, tc := range tests {
@@ -845,7 +845,7 @@ func TestStreamingClientAbortSettlement(t *testing.T) {
 					if record.CreditsMicro != tc.wantCreditsMicro {
 						t.Fatalf("中断实扣与已观察 usage 不符: %+v", record)
 					}
-					if team := f.team(); team.ReservedCredits != "0.000000" {
+					if team := f.team(); team.ReservedCredits != "0.00000000" {
 						t.Fatalf("中断后没有冻结，不能终结其他并发请求: %s", team.ReservedCredits)
 					}
 					otherReservation, err := f.store.GetQuotaReservation(context.Background(), otherReservationID)
@@ -926,7 +926,7 @@ func TestClientAbortWhileWaitingForUpstreamHeaders(t *testing.T) {
 			if records[0].Status != store.UsageStatusAborted || records[0].ErrorType != "client_aborted" || records[0].CreditsMicro != 0 {
 				t.Fatalf("等待上游响应头时取消应记录零实扣的 aborted 终态: %+v", records[0])
 			}
-			if team := f.team(); team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000000" {
+			if team := f.team(); team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00000000" {
 				t.Fatalf("取消不能占用余额或虚扣: %+v", team)
 			}
 			otherReservation, err := f.store.GetQuotaReservation(context.Background(), otherReservationID)
@@ -971,7 +971,7 @@ func TestStreamingIdleTimeout(t *testing.T) {
 			if records[0].CreditsMicro != 0 {
 				t.Fatalf("空闲超时无 usage 应零计费: %+v", records[0])
 			}
-			if team := f.team(); team.ReservedCredits != "0.000000" {
+			if team := f.team(); team.ReservedCredits != "0.00000000" {
 				t.Fatalf("空闲超时应释放预留: %s", team.ReservedCredits)
 			}
 			return
@@ -1110,7 +1110,7 @@ func TestStreamingFailureKeepsObservedUsage(t *testing.T) {
 				t.Fatalf("状态不符: %+v", record)
 			}
 			// 断流仅按合法已观察 usage 入账，不估算未知尾部。
-			if record.InputTokens != 100 || record.OutputTokens != 40 || record.CreditsMicro != 900 || record.PriceSnapshot == nil || record.PriceSnapshot.Cost.UsageEstimated {
+			if record.InputTokens != 100 || record.OutputTokens != 40 || record.CreditsMicro != 90000 || record.PriceSnapshot == nil || record.PriceSnapshot.Cost.UsageEstimated {
 				t.Fatalf("异常流式请求应保留已采集 usage: %+v", record)
 			}
 			return

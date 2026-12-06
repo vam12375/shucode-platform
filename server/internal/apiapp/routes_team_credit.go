@@ -11,7 +11,7 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
-var addedCreditAmountPattern = regexp.MustCompile(`^\d{1,12}(\.\d{1,6})?$`)
+var addedCreditAmountPattern = regexp.MustCompile(`^\d{1,10}(\.\d{1,8})?$`)
 
 func registerTeamCreditRoutes(router *gin.Engine, deps *Deps) {
 	router.POST("/console/api/teams/:id/credits", func(c *gin.Context) {
@@ -31,7 +31,7 @@ func registerTeamCreditRoutes(router *gin.Engine, deps *Deps) {
 		amount, ok := body["amountCredits"].(string)
 		micro, err := credits.ParseCreditsToMicro(amount)
 		if !ok || !addedCreditAmountPattern.MatchString(amount) || err != nil || micro <= 0 || micro > 999_999_999_999_999_999 {
-			c.JSON(400, fail(400, "添加金额必须为正数 credit，最多 6 位小数且不得超出额度上限"))
+			c.JSON(400, fail(400, "添加金额必须为正数 credit，最多 8 位小数且不得超出额度上限"))
 			return
 		}
 		requestID, _ := body["requestId"].(string)

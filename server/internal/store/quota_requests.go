@@ -31,10 +31,10 @@ var (
 
 const maxQuotaRequestMicro int64 = 999_999_999_999_999_999
 
-// 金额不能借用浮点解析：舍入和整数乘法溢出会破坏审批金额与 numeric(18,6) 上限。
+// 金额不能借用浮点解析：舍入和整数乘法溢出会破坏审批金额与 numeric(18,8) 上限。
 func parseQuotaRequestMicro(value string) (int64, error) {
 	parts := strings.Split(strings.TrimSpace(value), ".")
-	if len(parts) > 2 || len(parts[0]) < 1 || len(parts[0]) > 12 {
+	if len(parts) > 2 || len(parts[0]) < 1 || len(parts[0]) > 10 {
 		return 0, ErrQuotaRequestInvalid
 	}
 	for _, part := range parts {
@@ -44,7 +44,7 @@ func parseQuotaRequestMicro(value string) (int64, error) {
 			}
 		}
 	}
-	if len(parts) == 2 && (len(parts[1]) < 1 || len(parts[1]) > 6) {
+	if len(parts) == 2 && (len(parts[1]) < 1 || len(parts[1]) > credits.CreditDecimals) {
 		return 0, ErrQuotaRequestInvalid
 	}
 	whole, err := strconv.ParseInt(parts[0], 10, 64)
@@ -53,12 +53,12 @@ func parseQuotaRequestMicro(value string) (int64, error) {
 	}
 	fraction := int64(0)
 	if len(parts) == 2 {
-		fraction, err = strconv.ParseInt(parts[1]+strings.Repeat("0", 6-len(parts[1])), 10, 64)
+		fraction, err = strconv.ParseInt(parts[1]+strings.Repeat("0", credits.CreditDecimals-len(parts[1])), 10, 64)
 		if err != nil {
 			return 0, ErrQuotaRequestInvalid
 		}
 	}
-	return whole*1_000_000 + fraction, nil
+	return whole*credits.MicroCreditsPerCredit + fraction, nil
 }
 
 func NormalizeQuotaRequestAmount(value string) (string, error) {

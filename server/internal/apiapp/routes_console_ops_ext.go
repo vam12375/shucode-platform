@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/events"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
@@ -664,7 +665,7 @@ func opsAlertMetricValue(metric string, overview *store.OpsOverview) (float64, s
 	case "audit_outbox":
 		return float64(overview.PendingAuditLogs), "待入库审计数"
 	case "daily_credits":
-		return float64(overview.CreditsMicro) / 1_000_000, "窗口内消费(CR)"
+		return float64(overview.CreditsMicro) / credits.MicroCreditsPerCredit, "窗口内消费(CR)"
 	case "provider_failures":
 		total := int64(0)
 		for _, stat := range overview.ProviderStats {

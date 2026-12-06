@@ -17,7 +17,7 @@ func fixtureVideoModel() Model {
 		Resolutions:   []string{"720p"},
 		MinDuration:   4,
 		MaxDuration:   15,
-		PriceMicro:    498_000,
+		PriceMicro:    49_800_000,
 		PriceVersion:  "v1",
 	}
 }
@@ -25,7 +25,7 @@ func fixtureVideoModel() Model {
 func TestValidateModelsAcceptsSeedanceMini(t *testing.T) {
 	m := fixtureVideoModel()
 	m.Resolutions = []string{"480p", "720p"}
-	m.CostMicro = 232_000
+	m.CostMicro = 23_200_000
 	m.GenerateAudio = true
 	if err := ValidateModels([]Model{m}); err != nil {
 		t.Fatalf("ValidateModels() = %v, want nil", err)
@@ -63,7 +63,7 @@ func TestValidateModelsArkSeedance25ReferenceAndResolutionLimits(t *testing.T) {
 
 func TestAutoMultimodalBuildShotsUsesGlobalImagesWithoutFirstFrame(t *testing.T) {
 	m := fixtureVideoModel()
-	b := Brief{Mode: "auto", ReferenceMode: "multimodal", Product: "产品", AssetIDs: []string{"asset-a", "asset-a", "asset-b"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 5, MaxCreditsMicro: 10_000_000}
+	b := Brief{Mode: "auto", ReferenceMode: "multimodal", Product: "产品", AssetIDs: []string{"asset-a", "asset-a", "asset-b"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 5, MaxCreditsMicro: 1_000_000_000}
 	plan := Plan{References: []Reference{{URL: "https://example.test/reference", Title: "参考", Evidence: "事实", SelectionReason: "相关", CapturedAt: time.Now()}}, Shots: []ShotPlan{{SourceURL: "https://example.test/reference", SourceStart: 0, SourceEnd: 5, Duration: 5, Framing: "中景", Camera: "推进", Action: "展示", Purpose: "转化", Prompt: "展示产品"}}}
 	shots, _, err := BuildShots(b, plan, []Model{m})
 	if err != nil || len(shots) != 1 || shots[0].Plan.AssetID != "" || shots[0].Plan.ImagePrompt != "" {
@@ -167,7 +167,7 @@ func TestValidateModelsRejectsInvalidDurationRange(t *testing.T) {
 
 func TestValidateBriefDurationBounds(t *testing.T) {
 	m := fixtureVideoModel()
-	base := Brief{Mode: "auto", ReferenceMode: "multimodal", Product: "产品", AssetIDs: []string{"asset-a"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 10_000_000}
+	base := Brief{Mode: "auto", ReferenceMode: "multimodal", Product: "产品", AssetIDs: []string{"asset-a"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 1_000_000_000}
 	assets := []Asset{{ID: "asset-a", Kind: "image"}}
 	// 以 15 秒为基线：范围内的时长结论必须与基线一致，范围外必须是 ErrInvalid。
 	baseline := ValidateBrief(base, []Model{m}, assets)
@@ -190,7 +190,7 @@ func TestValidateBriefDurationBounds(t *testing.T) {
 func TestValidateBriefLegacyNativeAudioDoesNotRequireModelCapability(t *testing.T) {
 	m := fixtureVideoModel()
 	assets := []Asset{{ID: "asset-a", Kind: "image"}}
-	base := Brief{Mode: "auto", ReferenceMode: "multimodal", Product: "产品", AssetIDs: []string{"asset-a"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 10_000_000, Finishing: &FinishingOptions{Subtitles: "none", NativeAudio: true}}
+	base := Brief{Mode: "auto", ReferenceMode: "multimodal", Product: "产品", AssetIDs: []string{"asset-a"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 1_000_000_000, Finishing: &FinishingOptions{Subtitles: "none", NativeAudio: true}}
 	baseline := base
 	baseline.Finishing = &FinishingOptions{Subtitles: "none"}
 	want := ValidateBrief(baseline, []Model{m}, assets)
@@ -209,10 +209,10 @@ func seedance25ExtModel() Model {
 		ID: "toapis-seedance-2.5-ext-720p", Name: "ToAPIs Seedance 2.5 Ext 720p", Kind: "video",
 		ProviderID: "toapis", UpstreamModel: "seedance-2.5-ext", Adapter: "toapis",
 		Resolutions: []string{"720p"}, MinDuration: 4, MaxDuration: 30,
-		BillingUnit: BillingUnitRequest, PriceMicro: 8_750_000, CostMicro: 8_750_000, PriceVersion: "v1",
+		BillingUnit: BillingUnitRequest, PriceMicro: 875_000_000, CostMicro: 875_000_000, PriceVersion: "v1",
 		RequestPriceTiers: []RequestPriceTier{
-			{MinDuration: 4, MaxDuration: 14, PriceMicro: 8_750_000, CostMicro: 8_750_000},
-			{MinDuration: 15, MaxDuration: 30, PriceMicro: 17_500_000, CostMicro: 17_500_000},
+			{MinDuration: 4, MaxDuration: 14, PriceMicro: 875_000_000, CostMicro: 875_000_000},
+			{MinDuration: 15, MaxDuration: 30, PriceMicro: 1_750_000_000, CostMicro: 1_750_000_000},
 		},
 	}
 }
@@ -233,7 +233,7 @@ func TestValidateRequestPriceTiers(t *testing.T) {
 		{"zero-price", func(m *Model) { m.RequestPriceTiers[1].PriceMicro = 0 }},
 		{"token-unit", func(m *Model) {
 			m.BillingUnit = BillingUnitToken
-			m.TokenPriceMicroPerMillion = 70_000_000
+			m.TokenPriceMicroPerMillion = 7_000_000_000
 			m.PriceMicro = 0
 		}},
 		{"above-capability", func(m *Model) {

@@ -40,7 +40,7 @@ func TestClientPaymentOrderResponses(t *testing.T) {
 		ID: "00000000-0000-4000-8000-000000000001", OutTradeNo: "contractOrder001",
 		Provider: store.PaymentProviderAlipay, ConfigurationID: uuid.NewString(),
 		TargetType: store.PaymentTargetPersonal, TargetID: user.ID, UserID: user.ID, TeamID: account.ID,
-		AppID: "fixtureApp", SellerID: "fixtureSeller", AmountFen: 100, CreditMicro: 1_000_000,
+		AppID: "fixtureApp", SellerID: "fixtureSeller", AmountFen: 100, CreditMicro: 100_000_000,
 		Subject: "充值契约样本", CreatedAt: start, ExpiresAt: start.Add(15 * time.Minute),
 	})
 	if err != nil {
@@ -76,7 +76,7 @@ func TestClientPaymentOrderResponses(t *testing.T) {
 	check("POST", "/reconcile", "paid")
 	check("POST", "/reconcile", "paid")
 	account, err = f.store.GetPersonalAccount(ctx, user.ID)
-	if err != nil || account == nil || account.QuotaCredits != "1.000000" {
+	if err != nil || account == nil || account.QuotaCredits != "1.00000000" {
 		t.Fatalf("重复核对改变了余额: %+v %v", account, err)
 	}
 }

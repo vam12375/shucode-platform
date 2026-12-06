@@ -11,8 +11,8 @@ import (
 
 func replicaFixture() (Brief, []Model, []Asset, Plan) {
 	v := fixtureVideoModel()
-	im := Model{ID: "im", Kind: "image", PriceMicro: 10_000}
-	b := Brief{Mode: "replicate", Product: "人物舞蹈", AssetIDs: []string{}, ReferenceURLs: []string{}, ReferenceAssetID: "source", ReferenceDurationSeconds: 1.3, VideoModel: v.ID, ImageModel: "im", Resolution: "720p", AspectRatio: "9:16", Duration: 2, MaxCreditsMicro: 100_000_000, ReviewPlan: true}
+	im := Model{ID: "im", Kind: "image", PriceMicro: 1_000_000}
+	b := Brief{Mode: "replicate", Product: "人物舞蹈", AssetIDs: []string{}, ReferenceURLs: []string{}, ReferenceAssetID: "source", ReferenceDurationSeconds: 1.3, VideoModel: v.ID, ImageModel: "im", Resolution: "720p", AspectRatio: "9:16", Duration: 2, MaxCreditsMicro: 10_000_000_000, ReviewPlan: true}
 	assets := []Asset{{ID: "source", Kind: "video", DurationSeconds: 1.3}}
 	ref := Reference{URL: "", Title: "原片", CapturedAt: time.Now(), Evidence: "Read原片", SelectionReason: "用户导入"}
 	shot := ShotPlan{SourceURL: "", SourceStart: 0, SourceEnd: 1.3, Duration: 4, Framing: "全景", Camera: "推进", Action: "舞蹈", Purpose: "开场", Prompt: "舞蹈", ImagePrompt: "人物首帧", Transition: "cut"}
@@ -25,7 +25,7 @@ func TestReplicaSupportsFractionalSourceClockAndOptionalReplacement(t *testing.T
 		t.Fatal(err)
 	}
 	shots, quote, err := BuildShots(b, plan, models)
-	if err != nil || len(shots) != 1 || quote != models[0].PriceMicro*4+10_000 {
+	if err != nil || len(shots) != 1 || quote != models[0].PriceMicro*4+1_000_000 {
 		t.Fatalf("provider seconds must determine quote: %d %v", quote, err)
 	}
 	b.ImageModel = ""

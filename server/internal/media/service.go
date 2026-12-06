@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/routepool"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 	"reflect"
@@ -563,7 +564,7 @@ func (s *Service) storeOutput(ctx context.Context, team, rawURL string, kind str
 	return a, e
 }
 func tokenRateString(microPerMillion int64) string {
-	return strconv.FormatFloat(float64(microPerMillion)/1_000_000, 'f', 6, 64)
+	return strconv.FormatFloat(float64(microPerMillion)/credits.MicroCreditsPerCredit, 'f', 6, 64)
 }
 
 func (s *Service) usage(p *Project, shot Shot, m Model) store.UsageRecord {

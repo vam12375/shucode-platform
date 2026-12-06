@@ -44,7 +44,7 @@ func testPaymentPackages(t *testing.T, ctx context.Context, s PlatformStore) {
 			CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute)}
 	}
 	order, err := s.CreatePlanPaymentOrder(ctx, orderInput("one"), firstSaved.Revision, "personal-standard")
-	if err != nil || order.AmountFen != 9900 || order.CreditMicro != 99*1_000_000 || order.PackageSnapshot == nil || order.PackageSnapshot.Name != "常用包 v1" {
+	if err != nil || order.AmountFen != 9900 || order.CreditMicro != 9900*MicroCreditsPerFen || order.PackageSnapshot == nil || order.PackageSnapshot.Name != "常用包 v1" {
 		t.Fatalf("frozen plan order: %+v %v", order, err)
 	}
 

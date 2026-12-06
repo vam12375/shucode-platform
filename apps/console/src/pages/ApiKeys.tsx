@@ -84,7 +84,7 @@ interface LimitsDraft {
 const emptyLimitsDraft: LimitsDraft = {
   quota: "", window5h: "", window1d: "", window7d: "", concurrency: "", ipAllow: "", ipBlock: "", models: "",
 };
-const creditInputPattern = /^\d{1,10}(?:\.\d{1,6})?$/u;
+const creditInputPattern = /^\d{1,10}(?:\.\d{1,8})?$/u;
 const maxListItems = 100;
 
 function creditInput(value: string | null) {
@@ -122,7 +122,7 @@ function limitsPayload(draft: LimitsDraft): { payload: Record<string, unknown> }
       continue;
     }
     if (!creditInputPattern.test(raw) || Number(raw) <= 0) {
-      return { error: label + "须为大于 0 的数值，最多 6 位小数；留空表示不限。" };
+      return { error: label + "须为大于 0 的数值，最多 8 位小数；留空表示不限。" };
     }
     payload[key] = raw;
   }

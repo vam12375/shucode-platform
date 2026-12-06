@@ -63,7 +63,7 @@ func TestQuotaRequestAPITenantIsolationAndApproval(t *testing.T) {
 	f := fixture.f
 	create := func(team, cookie string) string {
 		t.Helper()
-		response := f.do("POST", "/console/api/teams/"+team+"/quota-requests", cookie, `{"amountCredits":"2.500000","reason":"项目扩容申请人工授信"}`)
+		response := f.do("POST", "/console/api/teams/"+team+"/quota-requests", cookie, `{"amountCredits":"2.50000000","reason":"项目扩容申请人工授信"}`)
 		if response.Code != 200 {
 			t.Fatalf("申请失败: %d %s", response.Code, response.Body.String())
 		}
@@ -121,11 +121,11 @@ func TestQuotaRequestAPITenantIsolationAndApproval(t *testing.T) {
 	}
 	team, _ := f.store.GetTeam(context.Background(), fixture.teamID)
 	flows, _ := f.store.ListQuotaAdjustments(context.Background(), fixture.teamID, 10)
-	if team.QuotaCredits != "7.500000" || len(flows) != 1 {
+	if team.QuotaCredits != "7.50000000" || len(flows) != 1 {
 		t.Fatalf("批准不能重复加款: team=%+v flows=%+v", team, flows)
 	}
 	other, _ := f.store.GetTeam(context.Background(), fixture.otherTeamID)
-	if other.QuotaCredits != "7.000000" {
+	if other.QuotaCredits != "7.00000000" {
 		t.Fatalf("不能影响其他团队: %+v", other)
 	}
 }
@@ -133,7 +133,7 @@ func TestQuotaRequestAPIValidatesAmountAndReason(t *testing.T) {
 	fixture := newQuotaRequestAPIFixture(t)
 	f := fixture.f
 	path := "/console/api/teams/" + fixture.teamID + "/quota-requests"
-	for _, body := range []string{`{"amountCredits":"0","reason":"金额为零"}`, `{"amountCredits":"1000000000000","reason":"超出上限"}`, `{"amountCredits":"1.0000001","reason":"超精度"}`, `{"amountCredits":"1","reason":" "}`, `{"amountCredits":"1","reason":"正常","status":"approved"}`} {
+	for _, body := range []string{`{"amountCredits":"0","reason":"金额为零"}`, `{"amountCredits":"1000000000000","reason":"超出上限"}`, `{"amountCredits":"1.000000001","reason":"超精度"}`, `{"amountCredits":"1","reason":" "}`, `{"amountCredits":"1","reason":"正常","status":"approved"}`} {
 		response := f.do("POST", path, fixture.adminCookie, body)
 		if response.Code != 400 {
 			t.Fatalf("非法参数必须400: body=%s got=%d %s", body, response.Code, response.Body.String())

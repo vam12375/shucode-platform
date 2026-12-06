@@ -18,7 +18,7 @@ func TestPersonalBillingAccountAndPublicCreditProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quota := "3.000000"
+	quota := "3.00000000"
 	if _, err = f.store.UpdateTeam(ctx, personal.ID, store.UpdateTeamPatch{QuotaCredits: &quota}); err != nil {
 		t.Fatal(err)
 	}

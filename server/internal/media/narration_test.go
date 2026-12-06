@@ -76,12 +76,12 @@ func TestFrozenFinishingDesktopWireContract(t *testing.T) {
 	if err = json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	model := Model{ID: "fixture-video", Kind: "video", Resolutions: []string{"720p"}, MinDuration: 4, MaxDuration: 15, PriceMicro: 100_000}
+	model := Model{ID: "fixture-video", Kind: "video", Resolutions: []string{"720p"}, MinDuration: 4, MaxDuration: 15, PriceMicro: 10_000_000}
 	if err = ValidateBrief(fixture.Brief, []Model{model}, []Asset{{ID: "fixture-product", Kind: "image"}}); err != nil {
 		t.Fatal(err)
 	}
 	shots, quote, err := BuildShots(fixture.Brief, fixture.Plan, []Model{model})
-	if err != nil || len(shots) != 2 || quote != 1_000_000 || narrationText(fixture.Brief, fixture.Plan.Shots) != fixture.Brief.Script {
+	if err != nil || len(shots) != 2 || quote != 100_000_000 || narrationText(fixture.Brief, fixture.Plan.Shots) != fixture.Brief.Script {
 		t.Fatalf("wire=%d/%d %v", len(shots), quote, err)
 	}
 	fixture.Brief.Finishing.Subtitles = "unknown"

@@ -77,7 +77,7 @@ func testBillingSessionBindings(t *testing.T, ctx context.Context, s PlatformSto
 		t.Fatalf("bound personal: %+v %v", account, err)
 	}
 	reservationID, requestID := uuid.NewString(), uuid.NewString()
-	personalQuota := "1.000000"
+	personalQuota := "1.00000000"
 	if _, err := s.UpdateTeam(ctx, personal.ID, UpdateTeamPatch{QuotaCredits: &personalQuota}); err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,7 @@ import (
 
 func TestConcurrentStreamsKeepBalanceUntilFullSettlement(t *testing.T) {
 	f := newGatewayFixture(t, nil)
-	if _, err := f.store.UpdateTeam(context.Background(), f.teamID, store.UpdateTeamPatch{QuotaCredits: ptr("0.001000")}); err != nil {
+	if _, err := f.store.UpdateTeam(context.Background(), f.teamID, store.UpdateTeamPatch{QuotaCredits: ptr("0.00100000")}); err != nil {
 		t.Fatal(err)
 	}
 	started := make(chan struct{}, 2)
@@ -44,7 +44,7 @@ func TestConcurrentStreamsKeepBalanceUntilFullSettlement(t *testing.T) {
 			t.Fatal("两笔请求必须均能在正余额时准入，不能按最大输出预占余额")
 		}
 	}
-	if team := f.team(); team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("两笔流式请求执行中余额必须保持不变: %+v", team)
 	}
 	release.Do(func() { close(finish) })
@@ -58,10 +58,10 @@ func TestConcurrentStreamsKeepBalanceUntilFullSettlement(t *testing.T) {
 			t.Fatal("请求未完成结算")
 		}
 	}
-	if team := f.team(); team.UsedCredits != "0.003120" || team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.UsedCredits != "0.00312000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("两笔实际费用必须完整入账，不受余额或估算封顶: %+v", team)
 	}
-	if rows := f.usageRecords(); len(rows) != 2 || rows[0].CreditsMicro != 1560 || rows[1].CreditsMicro != 1560 {
+	if rows := f.usageRecords(); len(rows) != 2 || rows[0].CreditsMicro != 156000 || rows[1].CreditsMicro != 156000 {
 		t.Fatalf("每笔完整 SSE 只结算一次: %+v", rows)
 	}
 	assertOpenAIError(t, f.do("POST", "/v1/chat/completions", f.token, `{"model":"claude-sonnet-4-5"}`), 429, "rate_limit_error")
@@ -89,7 +89,7 @@ func TestUnknownBackgroundSubmissionPersistsReviewWithoutDebitOrRetry(t *testing
 	if record.ErrorType != "background_submission_unknown" || record.TeamID != f.teamID || record.UserID != f.userID || record.UpstreamModel == "" || record.PriceSnapshot == nil || record.PriceSnapshot.Sale.InputPerMtok != "3.000000" || record.CreditsMicro != 0 {
 		t.Fatalf("核对保留归属、路由及锁价，不伪造用量: %+v", record)
 	}
-	if team := f.team(); team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000000" || len(f.usageRecords()) != 0 {
+	if team := f.team(); team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00000000" || len(f.usageRecords()) != 0 {
 		t.Fatalf("未知受理不占余额、不先结算: %+v", team)
 	}
 }
@@ -115,7 +115,7 @@ func TestBackgroundPersistenceFailureKeepsKnownResponseIdentityForReview(t *test
 	if err != nil || len(pending) != 1 || pending[0].Record.BackgroundResponseID != "resp_keep_for_review" || pending[0].Record.ErrorType != "background_submission_unknown" {
 		t.Fatalf("不能丢失已取得的供应商任务 ID: %+v %v", pending, err)
 	}
-	if team := f.team(); team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("待核对不占余额或扣费: %+v", team)
 	}
 }

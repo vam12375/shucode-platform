@@ -76,11 +76,11 @@ func TestCrossImplParity(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	team, err := pg.CreateTeam(ctx, CreateTeamInput{Name: "parity-team", QuotaCredits: "100.000000"})
+	team, err := pg.CreateTeam(ctx, CreateTeamInput{Name: "parity-team", QuotaCredits: "100.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mem.CreateTeam(ctx, CreateTeamInput{Name: "parity-team", QuotaCredits: "100.000000"}); err != nil {
+	if _, err := mem.CreateTeam(ctx, CreateTeamInput{Name: "parity-team", QuotaCredits: "100.00000000"}); err != nil {
 		t.Fatal(err)
 	}
 	// 关键时间点:跨上海墙钟日界(15:59:59Z→17 日 / 16:00:00Z→18 日)与整点边界;

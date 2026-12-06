@@ -15,7 +15,7 @@ func wanFixtureModel(upstream string) Model {
 	m.MinDuration, m.MaxDuration = 2, 30
 	m.Resolutions = []string{"480p", "720p", "1080p"}
 	m.GenerateAudio = true
-	m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 10, MaxAudioSeconds: 15, CostMicro: 100_000, PriceMicro: 200_000}
+	m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 10, MaxAudioSeconds: 15, CostMicro: 10_000_000, PriceMicro: 20_000_000}
 	return m
 }
 
@@ -42,7 +42,7 @@ func TestWanCatalogAndLimits(t *testing.T) {
 		"resolution":       func(m *Model) { m.Resolutions = []string{"4k"} },
 		"duration":         func(m *Model) { m.MinDuration = 1 },
 		"long-reference":   func(m *Model) { m.VideoReference.MaxDurationSeconds = 16 },
-		"token-billing":    func(m *Model) { m.BillingUnit = BillingUnitToken; m.TokenPriceMicroPerMillion = 200_000 },
+		"token-billing":    func(m *Model) { m.BillingUnit = BillingUnitToken; m.TokenPriceMicroPerMillion = 20_000_000 },
 		"request-billing":  func(m *Model) { m.BillingUnit = BillingUnitRequest },
 		"reference-images": func(m *Model) { m.VideoReference.MaxImages = 11 },
 	} {

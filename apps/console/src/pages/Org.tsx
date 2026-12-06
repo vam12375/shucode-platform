@@ -1215,7 +1215,7 @@ function UserDrawer({
                       style={{ width: 120 }}
                       type="number"
                       min="0"
-                      step="0.000001"
+                      step="0.00000001"
                       placeholder="不限"
                       aria-label="成员月预算"
                       value={budget}

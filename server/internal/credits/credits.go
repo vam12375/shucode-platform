@@ -1,5 +1,6 @@
 // Package credits:packages/contracts/src/credits.ts 的镜像。
-// 内部一律整数 micro-credits(1 credit = 1_000_000 micro);价格按「每 1M token
+// 内部一律整数 micro-credits(1 credit = 100_000_000 单位,即 8 位小数;v0.126 起由 6 位扩到 8 位,
+// 沿用 "micro" 命名只为保持跨端字段名不变,单位已是 1e-8 credit);价格按「每 1M token
 // 的 credit 数」,计价乘积由 float64 承载后四舍五入——必须与 TS 的 Number 语义
 // 逐位一致,否则同一请求在两套后端下结算出的费用会漂移。
 package credits
@@ -12,7 +13,14 @@ import (
 	"strings"
 )
 
-const MicroCreditsPerCredit = 1_000_000
+const MicroCreditsPerCredit = 100_000_000
+
+// CreditDecimals 是 credit 定点字符串的小数位数，必须与 MicroCreditsPerCredit 的 10 的幂一致。
+const CreditDecimals = 8
+
+// pricePerMtokScale：价格按「每 1M token 的 credit 数」，token×价格 得到 credit×1e6，
+// 换成 1e-8 单位后须再乘 MicroCreditsPerCredit/1e6。
+const pricePerMtokScale = float64(MicroCreditsPerCredit) / 1_000_000
 const maxInt64Value = int64(1<<63 - 1)
 const minInt64Value = int64(-1 << 63)
 
@@ -37,10 +45,10 @@ func ComputeUsageMicroCredits(usage UsageTokenCounts, rates ModelPriceRates) (in
 	if !validRates(rates) {
 		return 0, fmt.Errorf("模型单价无效")
 	}
-	raw := float64(usage.InputTokens)*rates.InputPerMtok +
+	raw := (float64(usage.InputTokens)*rates.InputPerMtok +
 		float64(usage.OutputTokens)*rates.OutputPerMtok +
 		float64(usage.CacheReadTokens)*rates.CacheReadPerMtok +
-		float64(usage.CacheCreationTokens)*rates.CacheWritePerMtok
+		float64(usage.CacheCreationTokens)*rates.CacheWritePerMtok) * pricePerMtokScale
 	if math.IsNaN(raw) || math.IsInf(raw, 0) || raw < 0 {
 		return 0, fmt.Errorf("非法用量计价输入: %v", raw)
 	}
@@ -52,7 +60,7 @@ func EstimateMaxMicroCredits(maxOutputTokens int64, outputPerMtok float64) int64
 	if math.IsNaN(outputPerMtok) || math.IsInf(outputPerMtok, 0) || outputPerMtok < 0 {
 		return maxInt64Value
 	}
-	raw := math.Max(0, math.Floor(float64(maxOutputTokens))) * outputPerMtok
+	raw := math.Max(0, math.Floor(float64(maxOutputTokens))) * outputPerMtok * pricePerMtokScale
 	return round(raw)
 }
 
@@ -63,8 +71,8 @@ func EstimateReservationMicroCredits(inputTokens, outputTokens int64, rates Mode
 		return maxInt64Value
 	}
 	inputRate := math.Max(rates.InputPerMtok, math.Max(rates.CacheReadPerMtok, rates.CacheWritePerMtok))
-	raw := math.Max(0, math.Floor(float64(inputTokens)))*inputRate +
-		math.Max(0, math.Floor(float64(outputTokens)))*rates.OutputPerMtok
+	raw := (math.Max(0, math.Floor(float64(inputTokens)))*inputRate +
+		math.Max(0, math.Floor(float64(outputTokens)))*rates.OutputPerMtok) * pricePerMtokScale
 	if math.IsNaN(raw) || math.IsInf(raw, 0) || raw < 0 {
 		return maxInt64Value
 	}
@@ -80,8 +88,8 @@ func validRates(rates ModelPriceRates) bool {
 	return true
 }
 
-// FormatMicroCredits:micro → 定点 credit 字符串(numeric(18,6) 口径)。
-// 与 TS (micro/1e6).toFixed(6) 等价的整型实现(无浮点误差)。
+// FormatMicroCredits:micro → 定点 credit 字符串(numeric(18,8) 口径,8 位小数)。
+// 与 TS 的整型拆分实现等价(无浮点误差)。
 func FormatMicroCredits(micro int64) string {
 	negative := micro < 0
 	if negative {
@@ -89,7 +97,7 @@ func FormatMicroCredits(micro int64) string {
 	}
 	whole := micro / MicroCreditsPerCredit
 	frac := micro % MicroCreditsPerCredit
-	s := fmt.Sprintf("%d.%06d", whole, frac)
+	s := fmt.Sprintf("%d.%0*d", whole, CreditDecimals, frac)
 	if negative {
 		return "-" + s
 	}

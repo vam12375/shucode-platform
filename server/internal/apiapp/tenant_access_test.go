@@ -347,7 +347,7 @@ func TestTenantInvitationsAndProfile(t *testing.T) {
 		t.Fatalf("旧版本写策略: %d %s", rec.Code, rec.Body.String())
 	}
 	savedPolicy := dataOf(t, f.do("PUT", path, f.adminCookie, `{"expectedRevision":1,"rpmLimit":25}`))
-	if savedPolicy["dailyBudgetCredits"] != "5.000000" || savedPolicy["monthlyBudgetCredits"] != "30.000000" || savedPolicy["revision"] != float64(2) {
+	if savedPolicy["dailyBudgetCredits"] != "5.00000000" || savedPolicy["monthlyBudgetCredits"] != "30.00000000" || savedPolicy["revision"] != float64(2) {
 		t.Fatalf("局部更新必须保留现有预算并推进版本: %v", savedPolicy)
 	}
 	if rec := f.do("PUT", "/console/api/teams/"+f.otherTeam.ID+"/policy", f.adminCookie, policy); rec.Code != 403 {

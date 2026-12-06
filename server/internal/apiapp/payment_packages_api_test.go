@@ -125,7 +125,7 @@ func TestPaymentPackagesCatalogCASAndClientFrozenOrders(t *testing.T) {
 		t.Fatalf("account mode and team resolution: %v", account)
 	}
 	personal := account["personal"].(map[string]any)
-	if personal["balanceCredits"] != "0.000000" {
+	if personal["balanceCredits"] != "0.00000000" {
 		t.Fatalf("personal account projection: %v", personal)
 	}
 	team := account["team"].(map[string]any)
@@ -151,7 +151,7 @@ func TestPaymentPackagesCatalogCASAndClientFrozenOrders(t *testing.T) {
 		t.Fatalf("plan order: %d %s", created.Code, created.Body.String())
 	}
 	createdOrder := dataOf(t, created)["order"].(map[string]any)
-	if createdOrder["purchaseKind"] != "plan" || createdOrder["amountYuan"] != "99.00" || createdOrder["creditAmount"] != "99.000000" {
+	if createdOrder["purchaseKind"] != "plan" || createdOrder["amountYuan"] != "99.00" || createdOrder["creditAmount"] != "99.00000000" {
 		t.Fatalf("plan order amounts: %v", createdOrder)
 	}
 	snapshot := createdOrder["package"].(map[string]any)
@@ -165,7 +165,7 @@ func TestPaymentPackagesCatalogCASAndClientFrozenOrders(t *testing.T) {
 	plans := packageRows(t, current)
 	for i := range plans {
 		if plans[i].SKU == "personal-standard" {
-			plans[i].Name, plans[i].AmountYuan, plans[i].CreditAmount = "常用包升级", "109.00", "109.000000"
+			plans[i].Name, plans[i].AmountYuan, plans[i].CreditAmount = "常用包升级", "109.00", "109.00000000"
 		}
 	}
 	newCatalog := savePackages(t, f, rootCookie, packageRevision(t, current), plans)
@@ -198,7 +198,7 @@ func TestPaymentPackagesCatalogCASAndClientFrozenOrders(t *testing.T) {
 		t.Fatalf("custom order: %d %s", custom.Code, custom.Body.String())
 	}
 	customOrder := dataOf(t, custom)["order"].(map[string]any)
-	if customOrder["purchaseKind"] != "custom" || customOrder["creditAmount"] != "1.000000" {
+	if customOrder["purchaseKind"] != "custom" || customOrder["creditAmount"] != "1.00000000" {
 		t.Fatalf("custom credit amount: %v", customOrder)
 	}
 	customBody["amountYuan"] = "2.00"

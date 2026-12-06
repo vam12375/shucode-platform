@@ -32,7 +32,7 @@ func TestEveryRegularTemplateAcceptsAndFreezesOneSubjectImage(t *testing.T) {
 				t.Fatal("execution, category or explicit fidelity boundary was lost")
 			}
 			for _, expansion := range expansions {
-				brief := Brief{Mode: "auto", ResearchPolicy: "disabled", Product: "fixture", AssetIDs: []string{"a"}, Platforms: []string{}, ReferenceURLs: []string{}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 10_000_000, ReviewPlan: true, CreativeExpansion: expansion, TemplateID: recipe.ID, TemplateVersion: recipe.Version}
+				brief := Brief{Mode: "auto", ResearchPolicy: "disabled", Product: "fixture", AssetIDs: []string{"a"}, Platforms: []string{}, ReferenceURLs: []string{}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 1_000_000_000, ReviewPlan: true, CreativeExpansion: expansion, TemplateID: recipe.ID, TemplateVersion: recipe.Version}
 				if expansion != "" {
 					brief.Finishing = &FinishingOptions{Subtitles: "none"}
 				}

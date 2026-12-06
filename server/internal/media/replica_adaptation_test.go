@@ -172,7 +172,7 @@ func TestReplicaBlockedReconfigurePreservesSourceTaskAndFee(t *testing.T) {
 		t.Fatal("reanalysis replaced settled source fee", err)
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if team.UsedCredits != "1.000000" || f.submits.Load() != 0 {
+	if team.UsedCredits != "1.00000000" || f.submits.Load() != 0 {
 		t.Fatal("reconfiguration charged twice or generated")
 	}
 }
@@ -393,7 +393,7 @@ func TestReplicaFirstFramePromptCannotReferenceUnavailableVideo(t *testing.T) {
 	b, models, plan := wholeReferenceFixture()
 	b = replicaPurposeBrief(t, b, "motion")
 	b.ImageModel = "im"
-	models = append(models, Model{ID: "im", Kind: "image", PriceMicro: 10_000})
+	models = append(models, Model{ID: "im", Kind: "image", PriceMicro: 1_000_000})
 	plan = readyReplicaPlan(t, plan)
 	plan.Shots[0].ImagePrompt = "按@视频1原片制作首帧"
 	if _, _, err := BuildShots(b, plan, models); err == nil || err.Error() != "video_replica_reference_mapping_invalid" {

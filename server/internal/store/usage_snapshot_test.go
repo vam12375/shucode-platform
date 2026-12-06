@@ -21,7 +21,7 @@ func runUsageSnapshotSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 				t.Fatal(err)
 			}
 			at := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
-			micro := int64(17)
+			micro := int64(1700)
 			budget := int64(8192)
 			snapshot := &UsagePricingSnapshot{
 				SchemaVersion: 1, CapturedAt: at,
@@ -34,12 +34,12 @@ func runUsageSnapshotSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 			record := UsageRecord{
 				ID: uuid.NewString(), RequestID: "snapshot-" + mode, UserID: user.ID, TeamID: team.ID,
 				Model: "snapshot-model", UpstreamModel: "upstream-snapshot-model", InputTokens: 3, OutputTokens: 2,
-				CreditsMicro: 31, Status: UsageStatusOk, CreatedAt: at, PriceSnapshot: snapshot,
+				CreditsMicro: 3100, Status: UsageStatusOk, CreatedAt: at, PriceSnapshot: snapshot,
 				ReasoningEffort: "high", ReasoningBudgetTokens: &budget,
 			}
 			if mode == "settle" {
 				reservationID := uuid.NewString()
-				result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: reservationID, TeamID: team.ID, UserID: user.ID, RequestID: record.RequestID, Micro: 100, CreatedAt: at})
+				result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: reservationID, TeamID: team.ID, UserID: user.ID, RequestID: record.RequestID, Micro: 10000, CreatedAt: at})
 				if err != nil || result != ReserveReserved {
 					t.Fatalf("预留失败: %s %v", result, err)
 				}
@@ -52,7 +52,7 @@ func runUsageSnapshotSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 					t.Fatal(err)
 				}
 				gotTeam, err := s.GetTeam(ctx, team.ID)
-				if err != nil || gotTeam.UsedCredits != "0.000031" || gotTeam.ReservedCredits != "0.000000" {
+				if err != nil || gotTeam.UsedCredits != "0.00003100" || gotTeam.ReservedCredits != "0.00000000" {
 					t.Fatalf("快照不得改变额度结算与幂等: %+v %v", gotTeam, err)
 				}
 			} else if err := s.InsertUsage(ctx, record); err != nil {
@@ -62,7 +62,7 @@ func runUsageSnapshotSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 			snapshot.Sale.InputPerMtok = "999"
 			snapshot.Sale.PerRequest = "999"
 			snapshot.Cost.Rates.Currency = "CNY"
-			*snapshot.Cost.EstimatedMicro = 999
+			*snapshot.Cost.EstimatedMicro = 99900
 			budget = 1
 			assertStored := func(records []UsageRecord, err error) {
 				t.Helper()
@@ -73,7 +73,7 @@ func runUsageSnapshotSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 				if records[0].ReasoningEffort != "high" || records[0].ReasoningBudgetTokens == nil || *records[0].ReasoningBudgetTokens != 8192 {
 					t.Fatalf("request reasoning was lost or aliased: %+v", records[0])
 				}
-				if got.Sale.InputPerMtok != "3" || got.Sale.Unit != "request" || got.Sale.PerRequest != "0.005000" || got.Cost.Rates.Currency != "USD" || got.Cost.EstimatedMicro == nil || *got.Cost.EstimatedMicro != 17 || got.Cost.PricingVersion != "prc_frozen" || !got.CapturedAt.Equal(at) {
+				if got.Sale.InputPerMtok != "3" || got.Sale.Unit != "request" || got.Sale.PerRequest != "0.005000" || got.Cost.Rates.Currency != "USD" || got.Cost.EstimatedMicro == nil || *got.Cost.EstimatedMicro != 1700 || got.Cost.PricingVersion != "prc_frozen" || !got.CapturedAt.Equal(at) {
 					t.Fatalf("历史价格快照被篡改: %+v", got)
 				}
 			}
@@ -82,7 +82,7 @@ func runUsageSnapshotSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 			assertStored(records, err)
 			records[0].PriceSnapshot.Sale.InputPerMtok = "888"
 			records[0].PriceSnapshot.Cost.Rates.Currency = "CNY"
-			*records[0].PriceSnapshot.Cost.EstimatedMicro = 888
+			*records[0].PriceSnapshot.Cost.EstimatedMicro = 88800
 			*records[0].ReasoningBudgetTokens = 2
 			assertStored(s.ListUsage(ctx, filter))
 			exported, err := s.ListUsageForExport(ctx, filter, 10)

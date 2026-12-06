@@ -56,10 +56,10 @@ func TestGatewayFreezesSaleAndReferenceCostBeforeUpstream(t *testing.T) {
 		t.Fatalf("用量必须保留价格快照: %+v", records)
 	}
 	snapshot := records[0].PriceSnapshot
-	if records[0].CreditsMicro != 942 || snapshot.Sale.InputPerMtok != "3.000000" || snapshot.Sale.OutputPerMtok != "15.000000" || snapshot.Sale.Currency != "CNY" {
+	if records[0].CreditsMicro != 94200 || snapshot.Sale.InputPerMtok != "3.000000" || snapshot.Sale.OutputPerMtok != "15.000000" || snapshot.Sale.Currency != "CNY" {
 		t.Fatalf("成交价及实际扣费不能随上游期间改价而漂移: %+v %+v", records[0], snapshot)
 	}
-	if snapshot.Cost.Status != "estimated" || snapshot.Cost.PricingVersion != doc.Version || snapshot.Cost.Rates.InputPerMtok != "1" || snapshot.Cost.EstimatedMicro == nil || *snapshot.Cost.EstimatedMicro != 164 {
+	if snapshot.Cost.Status != "estimated" || snapshot.Cost.PricingVersion != doc.Version || snapshot.Cost.Rates.InputPerMtok != "1" || snapshot.Cost.EstimatedMicro == nil || *snapshot.Cost.EstimatedMicro != 16400 {
 		t.Fatalf("参考成本必须使用请求前的冻结版本: %+v", snapshot.Cost)
 	}
 }
@@ -81,7 +81,7 @@ func TestGatewayMissingCostIsUnknownAndDoesNotChangeBilling(t *testing.T) {
 				t.Fatalf("缺少参考成本不得阻断正常计费: %d %s", rec.Code, rec.Body.String())
 			}
 			record := f.usageRecords()[0]
-			if record.CreditsMicro != 18 || record.PriceSnapshot == nil || record.PriceSnapshot.Cost.Status != "unknown" || record.PriceSnapshot.Cost.EstimatedMicro != nil {
+			if record.CreditsMicro != 1800 || record.PriceSnapshot == nil || record.PriceSnapshot.Cost.Status != "unknown" || record.PriceSnapshot.Cost.EstimatedMicro != nil {
 				t.Fatalf("未知采购成本不能记零或改变扣费: %+v", record)
 			}
 		})
@@ -104,7 +104,7 @@ func TestUsagePricingSnapshotUsesAppliedMultipliersAndCurrency(t *testing.T) {
 	at := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC) // 周日空闲时段。
 	capture := captureUsagePricing(ctx, Deps{Store: f.store, Env: f.env, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, model, at)
 	snapshot := capture.snapshot(upstreamTarget{UpstreamModel: "vendor-model"}, UsageCounts{InputTokens: 100, OutputTokens: 50}, store.UsageStatusOk, "")
-	if snapshot.Sale.Multiplier != "0.5" || snapshot.Cost.Rates.Multiplier != "0.25" || snapshot.Cost.Rates.Currency != "USD" || snapshot.Cost.ModelID != "vendor-model" || *snapshot.Cost.EstimatedMicro != 50 {
+	if snapshot.Sale.Multiplier != "0.5" || snapshot.Cost.Rates.Multiplier != "0.25" || snapshot.Cost.Rates.Currency != "USD" || snapshot.Cost.ModelID != "vendor-model" || *snapshot.Cost.EstimatedMicro != 5000 {
 		t.Fatalf("必须冻结实际倍率、采购币种与真实上游模型: %+v", snapshot)
 	}
 	unknown := capture.snapshot(upstreamTarget{UpstreamModel: "vendor-model"}, UsageCounts{}, store.UsageStatusAborted, "client_aborted")

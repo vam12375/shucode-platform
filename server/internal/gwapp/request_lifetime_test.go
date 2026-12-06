@@ -55,7 +55,7 @@ func assertLifetimeSettlement(t *testing.T, f *gatewayFixture, checked *lifetime
 	if len(records) != 1 || records[0].Status != store.UsageStatusError || records[0].ErrorType != "request_lifetime_timeout" || records[0].CreditsMicro != 0 || records[0].PriceSnapshot == nil || records[0].PriceSnapshot.Cost.UsageEstimated {
 		t.Fatalf("总时限无 usage 应只记一次零费用终态: %+v", records)
 	}
-	if team := f.team(); team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.ReservedCredits != "0.00000000" {
 		t.Fatalf("结算后不应残留预留: %+v", team)
 	}
 }

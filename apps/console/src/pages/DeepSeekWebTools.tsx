@@ -1,3 +1,4 @@
+import { CREDIT_DECIMALS, MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Globe, Play, RefreshCw, Save, Trash2 } from "lucide-react";
 import { api } from "../api.js";
@@ -27,18 +28,19 @@ interface Provider { id: string; name: string; enabled: boolean; hasKey: boolean
 interface ToolDraft { enabled: boolean; providerId: string; searchEnabled: boolean; fetchEnabled: boolean; searchSale: string; searchCost: string; fetchSale: string; fetchCost: string }
 type PriceField = "searchSale" | "searchCost" | "fetchSale" | "fetchCost";
 
+const MICRO_PER_CREDIT = BigInt(MICRO_CREDITS_PER_CREDIT);
 const priceText = (micro: number): string => {
   // 浮点除法会在安全整数上界丢失 micro，金额按定点整数回显。
   const exact = BigInt(micro);
   const absolute = exact < 0n ? -exact : exact;
-  const fraction = (absolute % 1_000_000n).toString().padStart(6, "0").replace(/0+$/u, "");
-  return `${exact < 0n ? "-" : ""}${absolute / 1_000_000n}${fraction ? `.${fraction}` : ""}`;
+  const fraction = (absolute % MICRO_PER_CREDIT).toString().padStart(CREDIT_DECIMALS, "0").replace(/0+$/u, "");
+  return `${exact < 0n ? "-" : ""}${absolute / MICRO_PER_CREDIT}${fraction ? `.${fraction}` : ""}`;
 };
 function parsePrice(value: string): number | undefined {
   const normalized = value.trim();
-  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,6})?$/u.test(normalized)) return undefined;
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/u.test(normalized)) return undefined;
   const [whole, fraction = ""] = normalized.split(".");
-  const micro = BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+  const micro = BigInt(whole) * MICRO_PER_CREDIT + BigInt(fraction.padEnd(CREDIT_DECIMALS, "0"));
   return micro <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(micro) : undefined;
 }
 function makeDraft(state: ToolState): ToolDraft {
@@ -71,7 +73,7 @@ export function DeepSeekWebToolsPanel({ providers }: { providers: readonly Provi
     event.preventDefault();
     if (!state || !draft || pending.current) return;
     const prices = [draft.searchSale, draft.searchCost, draft.fetchSale, draft.fetchCost].map(parsePrice);
-    if (prices.some((price) => price === undefined)) { setError("价格须为非负金额，最多六位小数。"); return; }
+    if (prices.some((price) => price === undefined)) { setError("价格须为非负金额，最多八位小数。"); return; }
     pending.current = true; setBusy("save"); setError("");
     try {
       apply(await api<ToolState>("/deepseek-web-tools", { method: "PUT", body: JSON.stringify({ expectedVersion: state.version, enabled: draft.enabled, providerId: draft.providerId, searchEnabled: draft.searchEnabled, fetchEnabled: draft.fetchEnabled, searchSaleMicro: prices[0], searchCostMicro: prices[1], fetchSaleMicro: prices[2], fetchCostMicro: prices[3] }) }));

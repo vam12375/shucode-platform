@@ -1028,7 +1028,7 @@ export function UsagePage() {
                     <p className="stat-value">
                       {primaryCostTotal
                         ? money(
-                            primaryCostTotal.costMicro / 1_000_000,
+                            primaryCostTotal.costMicro / MICRO_CREDITS_PER_CREDIT,
                             primaryCostTotal.currency,
                           )
                         : "—"}
@@ -1055,7 +1055,7 @@ export function UsagePage() {
                     <p className="stat-label">估算差额</p>
                     <p className="stat-value">
                       {primaryCostTotal?.currency === "CNY"
-                        ? money(costDifferenceMicro / 1_000_000, "CNY")
+                        ? money(costDifferenceMicro / MICRO_CREDITS_PER_CREDIT, "CNY")
                         : "—"}
                     </p>
                     <p className="stat-sub">实扣 − 成本 · 仅 CNY</p>
@@ -1093,13 +1093,13 @@ export function UsagePage() {
                       <td className="num">{row.requests}</td>
                       <td className="num">{row.estimatedUsageRequests}</td>
                       <td className="num">
-                        {money(row.costMicro / 1_000_000, row.currency)}
+                        {money(row.costMicro / MICRO_CREDITS_PER_CREDIT, row.currency)}
                       </td>
                       <td className="num">{credits(row.chargedMicro)}</td>
                       <td className="num">
                         {row.currency === "CNY"
                           ? money(
-                              (row.chargedMicro - row.costMicro) / 1_000_000,
+                              (row.chargedMicro - row.costMicro) / MICRO_CREDITS_PER_CREDIT,
                               "CNY",
                             )
                           : "—"}
@@ -1122,13 +1122,13 @@ export function UsagePage() {
                       <td className="num">{total.requests}</td>
                       <td className="num">{total.estimatedUsageRequests}</td>
                       <td className="num">
-                        {money(total.costMicro / 1_000_000, total.currency)}
+                        {money(total.costMicro / MICRO_CREDITS_PER_CREDIT, total.currency)}
                       </td>
                       <td className="num">{credits(total.chargedMicro)}</td>
                       <td className="num">
                         {total.currency === "CNY"
                           ? money(
-                              (total.chargedMicro - total.costMicro) / 1_000_000,
+                              (total.chargedMicro - total.costMicro) / MICRO_CREDITS_PER_CREDIT,
                               "CNY",
                             )
                           : "—"}

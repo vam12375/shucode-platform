@@ -7,6 +7,13 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/credits"
 )
 
+// Canvas 媒体限制上限。报价以 1e-8 credit 为单位，100 万 credit = 1e14；
+// 次数与并发是纯计数，不随 credit 精度缩放。数据库列约束（0038/0045）与此保持一致。
+const (
+	CanvasMaxQuoteMicro int64 = 100_000_000_000_000
+	CanvasMaxCountLimit int64 = 1_000_000_000_000
+)
+
 func copyTime(value *time.Time) *time.Time {
 	if value == nil {
 		return nil
@@ -94,13 +101,18 @@ func normalizeCanvasToolPolicy(record CanvasToolPolicyRecord) (CanvasToolPolicyR
 		}
 		seen[operation] = struct{}{}
 	}
-	for _, limit := range []*int64{
-		record.MaxMediaQuoteMicroPerOperation,
-		record.MaxMediaOperationsPerDay,
-		record.MaxConcurrentMediaOperations,
+	// 根因：credit 精度扩到 8 位后报价上限的单位缩小为 1e-8 credit，同一 100 万 credit 对应 1e14；
+	// 次数/并发是纯计数，不随精度缩放，仍保持 1e12 上限，与 0038/0045 的列约束一致。
+	for _, limit := range []struct {
+		value *int64
+		max   int64
+	}{
+		{record.MaxMediaQuoteMicroPerOperation, CanvasMaxQuoteMicro},
+		{record.MaxMediaOperationsPerDay, CanvasMaxCountLimit},
+		{record.MaxConcurrentMediaOperations, CanvasMaxCountLimit},
 	} {
-		if limit != nil && (*limit < 0 || *limit > 1_000_000_000_000) {
-			return record, fmt.Errorf("Canvas 媒体限制必须在 0 到 1000000000000 之间")
+		if limit.value != nil && (*limit.value < 0 || *limit.value > limit.max) {
+			return record, fmt.Errorf("Canvas 媒体限制超出允许范围（报价 0 到 %d，次数与并发 0 到 %d）", CanvasMaxQuoteMicro, CanvasMaxCountLimit)
 		}
 	}
 	record = cloneCanvasToolPolicy(record)

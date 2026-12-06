@@ -54,7 +54,7 @@ func testTeamPolicyLimits(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatalf("同版本并发写入的冲突次数: %d", conflicts)
 	}
 	loaded, err = s.GetTeamPolicy(ctx, team.ID)
-	if err != nil || loaded.Revision != 2 || loaded.DailyBudgetCredits != "3.000000" || loaded.RPMLimit != 0 || loaded.TPMLimit != 0 || loaded.ConcurrencyLimit != 0 {
+	if err != nil || loaded.Revision != 2 || loaded.DailyBudgetCredits != "3.00000000" || loaded.RPMLimit != 0 || loaded.TPMLimit != 0 || loaded.ConcurrencyLimit != 0 {
 		t.Fatalf("显式0必须恢复继承语义: %+v %v", loaded, err)
 	}
 }
@@ -90,7 +90,10 @@ func testCanvasToolPolicy(t *testing.T, ctx context.Context, s PlatformStore) {
 		{Enabled: true, AllowedOperations: []CanvasToolOperation{"unknown"}},
 		{Enabled: true, AllowedOperations: []CanvasToolOperation{CanvasToolOperationAddNode, CanvasToolOperationAddNode}},
 		{MaxConcurrentMediaOperations: ptr(int64(-1))},
-		{MaxMediaQuoteMicroPerOperation: ptr(int64(1_000_000_000_001))},
+		// 报价上限随 8 位精度提升到 1e14，次数/并发上限仍为 1e12。
+		{MaxMediaQuoteMicroPerOperation: ptr(CanvasMaxQuoteMicro + 1)},
+		{MaxMediaOperationsPerDay: ptr(CanvasMaxCountLimit + 1)},
+		{MaxConcurrentMediaOperations: ptr(CanvasMaxCountLimit + 1)},
 	} {
 		if _, err := s.SaveCanvasToolPolicy(ctx, team.ID, 1, invalid); err == nil {
 			t.Fatalf("非法 Canvas 策略必须拒绝: %+v", invalid)

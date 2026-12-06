@@ -24,7 +24,7 @@ func testAPIKeyLimits(t *testing.T, ctx context.Context, s PlatformStore) {
 	if _, err := s.EnsurePersonalAccount(ctx, other.ID); err != nil {
 		t.Fatal(err)
 	}
-	quota := "100.000000"
+	quota := "100.00000000"
 	if _, err := s.UpdateTeam(ctx, wallet.ID, UpdateTeamPatch{QuotaCredits: &quota}); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func testAPIKeyLimits(t *testing.T, ctx context.Context, s PlatformStore) {
 
 	// 编辑限制：只有持有人能改，已吊销的密钥不可改，非法值被拒绝，结果可读回。
 	limits := APIKeyLimits{
-		QuotaMicro: int64Ptr(5_000_000), ConcurrencyLimit: 3,
+		QuotaMicro: int64Ptr(500_000_000), ConcurrencyLimit: 3,
 		IPAllowlist: []string{"203.0.113.0/24"}, IPBlocklist: []string{"198.51.100.7"}, AllowedModels: []string{"chat-model"},
 	}
 	if found, err := s.UpdateAPIKeyLimits(ctx, other.ID, free.ID, limits); found || err != nil {
@@ -138,7 +138,7 @@ func testAPIKeyLimits(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatalf("owner update: %v %v", found, err)
 	}
 	read, err := s.FindAPIKeyByHash(ctx, free.TokenHash)
-	if err != nil || read == nil || read.QuotaMicro == nil || *read.QuotaMicro != 5_000_000 || read.ConcurrencyLimit != 3 ||
+	if err != nil || read == nil || read.QuotaMicro == nil || *read.QuotaMicro != 500_000_000 || read.ConcurrencyLimit != 3 ||
 		len(read.IPAllowlist) != 1 || read.IPAllowlist[0] != "203.0.113.0/24" ||
 		len(read.IPBlocklist) != 1 || len(read.AllowedModels) != 1 || read.AllowedModels[0] != "chat-model" {
 		t.Fatalf("limits did not round trip: %+v %v", read, err)
@@ -147,7 +147,7 @@ func testAPIKeyLimits(t *testing.T, ctx context.Context, s PlatformStore) {
 	read.AllowedModels[0] = "tampered"
 	*read.QuotaMicro = 1
 	again, err := s.FindAPIKeyByHash(ctx, free.TokenHash)
-	if err != nil || again.AllowedModels[0] != "chat-model" || *again.QuotaMicro != 5_000_000 {
+	if err != nil || again.AllowedModels[0] != "chat-model" || *again.QuotaMicro != 500_000_000 {
 		t.Fatalf("stored limits aliased the returned record: %+v %v", again, err)
 	}
 	// 清除限制：零值覆盖全部字段。

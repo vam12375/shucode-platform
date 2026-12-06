@@ -3,6 +3,7 @@ package apiapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -133,19 +134,20 @@ func parseCanvasToolPolicyBody(c *gin.Context, body map[string]any) (store.Canva
 	limitFields := []struct {
 		name   string
 		target **int64
+		max    int64
 	}{
-		{name: "maxMediaQuoteMicroPerOperation", target: &record.MaxMediaQuoteMicroPerOperation},
-		{name: "maxMediaOperationsPerDay", target: &record.MaxMediaOperationsPerDay},
-		{name: "maxConcurrentMediaOperations", target: &record.MaxConcurrentMediaOperations},
+		{name: "maxMediaQuoteMicroPerOperation", target: &record.MaxMediaQuoteMicroPerOperation, max: store.CanvasMaxQuoteMicro},
+		{name: "maxMediaOperationsPerDay", target: &record.MaxMediaOperationsPerDay, max: store.CanvasMaxCountLimit},
+		{name: "maxConcurrentMediaOperations", target: &record.MaxConcurrentMediaOperations, max: store.CanvasMaxCountLimit},
 	}
 	for _, field := range limitFields {
 		raw := body[field.name]
 		if raw == nil {
 			continue
 		}
-		value, valid := intInRange(raw, 0, 1_000_000_000_000)
+		value, valid := intInRange(raw, 0, field.max)
 		if !valid {
-			c.JSON(400, fail(400, field.name+" 必须是 0 到 1000000000000 的整数或 null"))
+			c.JSON(400, fail(400, fmt.Sprintf("%s 必须是 0 到 %d 的整数或 null", field.name, field.max)))
 			return store.CanvasToolPolicyRecord{}, nil, false
 		}
 		*field.target = &value

@@ -1,7 +1,13 @@
 import {
+  CREDIT_DECIMALS,
   MICRO_CREDITS_PER_CREDIT,
   parseCreditsToMicro,
 } from "@shucode-platform/contracts/credits";
+
+// 价格上限以 credit 为口径，再按精度换算为 micro，与服务端 media/price_limits.go 保持一致。
+const MAX_UNIT_PRICE_MICRO = 100 * MICRO_CREDITS_PER_CREDIT;
+const MAX_TOKEN_RATE_MICRO = 1000 * MICRO_CREDITS_PER_CREDIT;
+
 import { useCallback, useEffect, useState } from "react";
 import { Clapperboard, FileJson, Plus } from "lucide-react";
 import { api, apiWithResponse, type ApiError } from "../api.js";
@@ -413,7 +419,7 @@ interface ImagePricingDraft {
 function imagePricingDraft(pricing: ImagePricing): ImagePricingDraft {
   if (!pricing || !Array.isArray(pricing.outputTiers)) throw new Error("图片像素计价必须包含输入价格和输出分档。");
   const rates = [pricing.inputPriceMicro, pricing.inputCostMicro, ...pricing.outputTiers.flatMap((tier) => [tier.priceMicro, tier.costMicro])];
-  if (rates.some((rate) => !Number.isSafeInteger(rate) || rate < 0 || rate > 100_000_000)) throw new Error("图片像素计价包含非法价格。");
+  if (rates.some((rate) => !Number.isSafeInteger(rate) || rate < 0 || rate > MAX_UNIT_PRICE_MICRO)) throw new Error("图片像素计价包含非法价格。");
   return { inputPriceCredits: priceInputValue(pricing.inputPriceMicro), inputCostCredits: priceInputValue(pricing.inputCostMicro), outputTiers: pricing.outputTiers.map((tier) => ({ maxPixels: tier.maxPixels, priceCredits: priceInputValue(tier.priceMicro), costCredits: priceInputValue(tier.costMicro) })) };
 }
 function imagePricingApi(pricing: ImagePricingDraft): ImagePricing {
@@ -423,10 +429,10 @@ function isSeedream55(draft: Pick<MediaModelDraft, "kind" | "upstreamModel" | "a
   return draft.kind === "image" && (draft.adapter ?? "ark") === "ark" && /^doubao-seedream-5-5-\d{6}$/.test(draft.upstreamModel.trim());
 }
 
-/** micro-credit → 紧凑的 credit 输入值（最多 6 位小数，去掉尾零）。 */
+/** micro-credit → 紧凑的 credit 输入值（最多 8 位小数，去掉尾零）。 */
 function priceInputValue(micro: number): string {
   return (micro / MICRO_CREDITS_PER_CREDIT)
-    .toFixed(6)
+    .toFixed(CREDIT_DECIMALS)
     .replace(/\.?0+$/, "");
 }
 
@@ -439,7 +445,7 @@ function previewMicro(value: string | undefined): number {
 }
 
 function trimNumber(value: number): string {
-  return String(Number(value.toFixed(6)));
+  return String(Number(value.toFixed(CREDIT_DECIMALS)));
 }
 
 let familySequence = 0;
@@ -870,7 +876,7 @@ function tierProblem(
     const pricing = draft.imagePricing;
     if (!pricing || pricing.outputTiers.length !== 2 || pricing.outputTiers.some((tier, i) => tier.maxPixels !== [2_610_000, 4_630_000][i])) return `「${label}」需配置输入图片价格和两个输出像素分档。`;
     for (const [price, cost] of [[pricing.inputPriceCredits, pricing.inputCostCredits], ...pricing.outputTiers.map((tier) => [tier.priceCredits, tier.costCredits])]) {
-      if (!/^\d+(\.\d{1,6})?$/.test(price) || !/^\d+(\.\d{1,6})?$/.test(cost) || parseCreditsToMicro(price) <= 0 || parseCreditsToMicro(price) > 100_000_000 || parseCreditsToMicro(cost) > 100_000_000) return `「${label}」输入和输出价格需为有效 credit（最多 6 位小数）。`;
+      if (!/^\d+(\.\d{1,8})?$/.test(price) || !/^\d+(\.\d{1,8})?$/.test(cost) || parseCreditsToMicro(price) <= 0 || parseCreditsToMicro(price) > MAX_UNIT_PRICE_MICRO || parseCreditsToMicro(cost) > MAX_UNIT_PRICE_MICRO) return `「${label}」输入和输出价格需为有效 credit（最多 8 位小数）。`;
     }
   } else if (draft.imagePricing) return `「${label}」当前模型不支持图片像素计费。`;
   if (adapter !== "ark" && adapter !== "toapis") return `「${label}」适配器不受支持。`;
@@ -924,30 +930,30 @@ function tierProblem(
     }
   }
   if (!draft.priceVersion.trim()) return `「${label}」缺少价格版本。`;
-  if (!/^\d+(\.\d{1,6})?$/.test(draft.costCredits.trim())) {
-    return `「${label}」成本价格式不正确（credit，最多 6 位小数）。`;
+  if (!/^\d+(\.\d{1,8})?$/.test(draft.costCredits.trim())) {
+    return `「${label}」成本价格式不正确（credit，最多 8 位小数）。`;
   }
   const costMicro = parseCreditsToMicro(draft.costCredits);
-  if (costMicro < 0 || costMicro > 100_000_000) {
+  if (costMicro < 0 || costMicro > MAX_UNIT_PRICE_MICRO) {
     return `「${label}」成本价需在 0–100 credit 之间。`;
   }
   if (draft.billingUnit === "token") {
     for (const [field, rawValue] of [["Token 成本", draft.tokenCostCredits], ["Token 售价", draft.tokenPriceCredits]] as const) {
       const value = rawValue ?? "";
-      if (!/^\d+(\.\d{1,6})?$/.test(value.trim())) {
-        return `「${label}」${field}格式不正确（credit/1M token，最多 6 位小数）。`;
+      if (!/^\d+(\.\d{1,8})?$/.test(value.trim())) {
+        return `「${label}」${field}格式不正确（credit/1M token，最多 8 位小数）。`;
       }
       const rate = parseCreditsToMicro(value);
-      if (rate < 0 || rate > 1_000_000_000 || field === "Token 售价" && rate <= 0) {
+      if (rate < 0 || rate > MAX_TOKEN_RATE_MICRO || field === "Token 售价" && rate <= 0) {
         return `「${label}」${field}需在${field === "Token 售价" ? "大于 0 且" : ""}0–1000 credit/1M token 之间。`;
       }
     }
   }
-  if (!/^\d+(\.\d{1,6})?$/.test(draft.priceCredits.trim()) && !(draft.billingUnit === "token" && draft.priceCredits.trim() === "")) {
-    return `「${label}」单价格式不正确（credit，最多 6 位小数）。`;
+  if (!/^\d+(\.\d{1,8})?$/.test(draft.priceCredits.trim()) && !(draft.billingUnit === "token" && draft.priceCredits.trim() === "")) {
+    return `「${label}」单价格式不正确（credit，最多 8 位小数）。`;
   }
   const micro = draft.priceCredits.trim() ? parseCreditsToMicro(draft.priceCredits) : 0;
-  if ((micro <= 0 && draft.billingUnit !== "token") || micro > 100_000_000) {
+  if ((micro <= 0 && draft.billingUnit !== "token") || micro > MAX_UNIT_PRICE_MICRO) {
     return `「${label}」单价需在 0–100 credit 之间。`;
   }
   if (draft.requestPriceTiers?.length && draft.billingUnit !== "request") {
@@ -983,12 +989,12 @@ function tierProblem(
         if (tierMin < 2 || tierMax > 30 || tierMin > tierMax || (previousMax > 0 && tierMin !== previousMax + 1)) {
           return `「${label}」按次分档需在 2–30 秒内、连续且不重叠。`;
         }
-        if (!/^\d+(\.\d{1,6})?$/.test(tier.costCredits.trim()) || !/^\d+(\.\d{1,6})?$/.test(tier.priceCredits.trim())) {
-          return `「${label}」第 ${row + 1} 个按次分档的价格格式不正确（credit，最多 6 位小数）。`;
+        if (!/^\d+(\.\d{1,8})?$/.test(tier.costCredits.trim()) || !/^\d+(\.\d{1,8})?$/.test(tier.priceCredits.trim())) {
+          return `「${label}」第 ${row + 1} 个按次分档的价格格式不正确（credit，最多 8 位小数）。`;
         }
         const tierCost = parseCreditsToMicro(tier.costCredits);
         const tierPrice = parseCreditsToMicro(tier.priceCredits);
-        if (tierCost < 0 || tierCost > 100_000_000 || tierPrice <= 0 || tierPrice > 100_000_000) {
+        if (tierCost < 0 || tierCost > MAX_UNIT_PRICE_MICRO || tierPrice <= 0 || tierPrice > MAX_UNIT_PRICE_MICRO) {
           return `「${label}」第 ${row + 1} 个按次分档的成本/售价需在 0–100 credit 之间，且售价大于 0。`;
         }
         previousMax = tierMax;
@@ -1047,11 +1053,11 @@ function tierProblem(
       ["token 售价", draft.videoReference.tokenPriceCredits || "0"],
     ] as const;
     for (const [field, value] of rates) {
-      if (!/^\d+(\.\d{1,6})?$/.test(value.trim())) {
-        return `「${label}」视频参考 ${field} 格式不正确（credit，最多 6 位小数）。`;
+      if (!/^\d+(\.\d{1,8})?$/.test(value.trim())) {
+        return `「${label}」视频参考 ${field} 格式不正确（credit，最多 8 位小数）。`;
       }
       const rate = parseCreditsToMicro(value);
-      if (rate < 0 || rate > 1_000_000_000) {
+      if (rate < 0 || rate > MAX_TOKEN_RATE_MICRO) {
         return `「${label}」视频参考 ${field} 超出允许范围。`;
       }
     }

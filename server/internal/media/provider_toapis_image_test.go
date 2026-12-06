@@ -16,7 +16,7 @@ import (
 )
 
 func toapisImageModel(upstream, resolution string) Model {
-	return Model{ID: "i", Name: upstream + " " + resolution, Kind: "image", Adapter: "toapis", ProviderID: "fixture", UpstreamModel: upstream, Resolutions: []string{resolution}, PriceMicro: 100_000, PriceVersion: "v1"}
+	return Model{ID: "i", Name: upstream + " " + resolution, Kind: "image", Adapter: "toapis", ProviderID: "fixture", UpstreamModel: upstream, Resolutions: []string{resolution}, PriceMicro: 10_000_000, PriceVersion: "v1"}
 }
 
 func TestToAPIsImageCapabilitiesUseExactModelsAndSingleResolutionSKUs(t *testing.T) {
@@ -296,7 +296,7 @@ func TestToAPIsImageWorkerPersistsPollingAndResumesDownloadAndSettlement(t *test
 	}
 	p = current(t, f.fixture, p)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if p.Status != "completed" || p.ChargedMicro != 200_000 || f.posts.Load() != 2 || f.queries.Load() != queries+1 || team.UsedCredits != "0.200000" {
+	if p.Status != "completed" || p.ChargedMicro != 20_000_000 || f.posts.Load() != 2 || f.queries.Load() != queries+1 || team.UsedCredits != "0.20000000" {
 		t.Fatalf("p=%+v posts=%d queries=%d ledger=%+v", p, f.posts.Load(), f.queries.Load(), team)
 	}
 }
@@ -387,7 +387,7 @@ func TestToAPIsImageCancellationWaitsForAcceptedTaskAndChargesOneImage(t *testin
 		f.s.Tick(ctx)
 	}
 	p = current(t, f.fixture, p)
-	if p.Status != "cancelled" || p.ChargedMicro != 100_000 || f.posts.Load() != 1 || f.queries.Load() != 1 || p.Shots[0].OutputAssetID == "" || p.Shots[1].Status != "pending" {
+	if p.Status != "cancelled" || p.ChargedMicro != 10_000_000 || f.posts.Load() != 1 || f.queries.Load() != 1 || p.Shots[0].OutputAssetID == "" || p.Shots[1].Status != "pending" {
 		t.Fatalf("cancel p=%+v posts=%d queries=%d", p, f.posts.Load(), f.queries.Load())
 	}
 }
@@ -420,7 +420,7 @@ func TestToAPIsImageTaskReconciliationUsesFrozenImageCapability(t *testing.T) {
 	}
 	var err error
 	p, err = f.s.Reconcile(ctx, f.team, p.ID, Reconciliation{Version: p.Version, Shot: 0, Outcome: "image_task", Value: "tsk_img_worker", Reason: "已核实上游任务编号"})
-	if err != nil || p.Shots[0].Status != "image_running" || p.Shots[0].ImageTaskID != "tsk_img_worker" || p.Shots[0].ReservationID != identity || p.Shots[0].PendingChargeMicro != 100_000 {
+	if err != nil || p.Shots[0].Status != "image_running" || p.Shots[0].ImageTaskID != "tsk_img_worker" || p.Shots[0].ReservationID != identity || p.Shots[0].PendingChargeMicro != 10_000_000 {
 		t.Fatalf("reconcile=%+v err=%v", p, err)
 	}
 	for range 10 {
@@ -428,7 +428,7 @@ func TestToAPIsImageTaskReconciliationUsesFrozenImageCapability(t *testing.T) {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f.fixture, p)
-	if p.Shots[0].OutputAssetID == "" || p.ChargedMicro != 100_000 || f.posts.Load() != 2 {
+	if p.Shots[0].OutputAssetID == "" || p.ChargedMicro != 10_000_000 || f.posts.Load() != 2 {
 		t.Fatalf("reconciled result=%+v posts=%d", p, f.posts.Load())
 	}
 }
@@ -481,7 +481,7 @@ func TestToAPIsImageFirstFrameUsesFrozenSKUAndExecutionEvidence(t *testing.T) {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if imagePosts.Load() != 1 || f.submits.Load() != 1 || p.Shots[0].Status != "video_running" || p.Shots[0].ChargedMicro != 100_000 {
+	if imagePosts.Load() != 1 || f.submits.Load() != 1 || p.Shots[0].Status != "video_running" || p.Shots[0].ChargedMicro != 10_000_000 {
 		t.Fatalf("pipeline=%+v posts=%d", p, imagePosts.Load())
 	}
 	if !referenceExecutionHasEvidence(Shot{ImageTaskID: "tsk_img_evidence"}) {
@@ -497,7 +497,7 @@ func TestToAPIsImageCanvasAdmissionAndLegacyBriefCompatibility(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	r := canvasRequest(t, f)
-	r.Count, r.ExpectedQuoteMicro = 1, 100_000
+	r.Count, r.ExpectedQuoteMicro = 1, 10_000_000
 	for _, upstream := range []string{"gpt-image-2", "gpt-image-2.5-flare"} {
 		m := toapisImageModel(upstream, "2K")
 		raw, _ := json.Marshal([]Model{m})
@@ -522,7 +522,7 @@ func TestToAPIsImageCanvasAdmissionAndLegacyBriefCompatibility(t *testing.T) {
 		}
 	}
 	models := []Model{fixtureVideoModel(), toapisImageModel("gpt-image-2", "4K")}
-	b := Brief{Mode: "auto", Product: "fixture", Platforms: []string{"douyin"}, AssetIDs: []string{"a"}, VideoModel: models[0].ID, ImageModel: "i", Duration: 10, Resolution: models[0].Resolutions[0], AspectRatio: "16:9", MaxCreditsMicro: 1_000_000}
+	b := Brief{Mode: "auto", Product: "fixture", Platforms: []string{"douyin"}, AssetIDs: []string{"a"}, VideoModel: models[0].ID, ImageModel: "i", Duration: 10, Resolution: models[0].Resolutions[0], AspectRatio: "16:9", MaxCreditsMicro: 100_000_000}
 	if err := ValidateBrief(b, models, []Asset{{ID: "a", Kind: "image"}}); err != nil {
 		t.Fatal(err)
 	}

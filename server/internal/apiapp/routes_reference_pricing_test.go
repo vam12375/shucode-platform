@@ -13,7 +13,7 @@ func TestReferencePricingRootUpdatesAndPublicProjection(t *testing.T) {
 	f := newAPIFixture(t)
 	cookie := f.loginAdmin()
 	const path = "/console/api/media/reference-pricing"
-	if data := dataOf(t, f.do("GET", path, cookie, "")); data["snapAnyImportMicro"] != float64(500000) || data["analysisMicro"] != float64(1000000) {
+	if data := dataOf(t, f.do("GET", path, cookie, "")); data["snapAnyImportMicro"] != float64(50_000_000) || data["analysisMicro"] != float64(100_000_000) {
 		t.Fatalf("invalid default prices: %v", data)
 	}
 	for _, body := range []string{`{}`, `{"snapAnyImportMicro":-1,"analysisMicro":0}`, `{"snapAnyImportMicro":0.5,"analysisMicro":0}`, `{"snapAnyImportMicro":0,"analysisMicro":1,"extra":1}`, `{"snapAnyImportMicro":9007199254740992,"analysisMicro":0}`} {
@@ -21,12 +21,12 @@ func TestReferencePricingRootUpdatesAndPublicProjection(t *testing.T) {
 			t.Fatalf("invalid price accepted: %d", rec.Code)
 		}
 	}
-	data := dataOf(t, f.do("PUT", path, cookie, `{"snapAnyImportMicro":0,"analysisMicro":2500000}`))
-	if data["snapAnyImportMicro"] != float64(0) || data["analysisMicro"] != float64(2500000) {
+	data := dataOf(t, f.do("PUT", path, cookie, `{"snapAnyImportMicro":0,"analysisMicro":250000000}`))
+	if data["snapAnyImportMicro"] != float64(0) || data["analysisMicro"] != float64(250_000_000) {
 		t.Fatalf("prices not updated: %v", data)
 	}
 	pricing, err := f.deps.Media.Repo.ReferencePricing(context.Background())
-	if err != nil || pricing.AnalysisMicro != 2500000 || pricing.SnapAnyImportMicro != 0 {
+	if err != nil || pricing.AnalysisMicro != 250_000_000 || pricing.SnapAnyImportMicro != 0 {
 		t.Fatalf("media not reading shared prices: %+v %v", pricing, err)
 	}
 	if rec := f.do("PUT", path, "", `{"snapAnyImportMicro":0,"analysisMicro":0}`); rec.Code != 401 {
@@ -70,7 +70,7 @@ func TestReferencePricingProjectsCurrentPricesWithoutGrantingDeviceManagement(t 
 			t.Fatalf("device gained pricing management access: %s %d", method, rec.Code)
 		}
 	}
-	for _, raw := range []string{`{"snapAnyImportMicro":750000,"analysisMicro":2000000}`, `{"snapAnyImportMicro":0,"analysisMicro":0}`} {
+	for _, raw := range []string{`{"snapAnyImportMicro":75000000,"analysisMicro":200000000}`, `{"snapAnyImportMicro":0,"analysisMicro":0}`} {
 		if err := f.store.SetConfigValue(ctx, media.ReferencePricingKey, []byte(raw)); err != nil {
 			t.Fatal(err)
 		}

@@ -160,7 +160,7 @@ WITH ledger AS (
 		AND ($4::timestamptz IS NULL OR u.created_at <= $4::timestamptz)
 	UNION ALL
 	SELECT 'quota'::text COLLATE "C", q.id::text, q.created_at,
-		((q.new_quota_credits-q.old_quota_credits)*1000000)::numeric,
+		((q.new_quota_credits-q.old_quota_credits)*100000000)::numeric,
 		q.action, actor.display_name, NULL::uuid
 	FROM team_quota_adjustments q
 	LEFT JOIN users actor ON actor.id=q.actor_user_id

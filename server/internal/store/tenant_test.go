@@ -69,7 +69,7 @@ func testTenantMembership(t *testing.T, ctx context.Context, s PlatformStore) {
 	at := time.Now()
 	budget := "0.8"
 	member, err := s.UpdateTeamMember(ctx, selected.Team.ID, user.ID, TeamMemberPatch{HasDisabled: true, DisabledAt: &at, MonthlyBudgetCredits: &budget})
-	if err != nil || member == nil || member.MonthlyBudgetCredits != "0.800000" {
+	if err != nil || member == nil || member.MonthlyBudgetCredits != "0.80000000" {
 		t.Fatalf("成员 patch: %+v %v", member, err)
 	}
 	if selected, err := ResolveUserTeam(ctx, s, user.ID); err != nil || selected != nil {
@@ -79,7 +79,7 @@ func testTenantMembership(t *testing.T, ctx context.Context, s PlatformStore) {
 	member.MemberDisabledAt = nil
 	member.MonthlyBudgetCredits = ""
 	persisted, _ := s.GetTeamMember(ctx, selected.Team.ID, user.ID)
-	if persisted == nil || persisted.MemberDisabledAt == nil || persisted.MonthlyBudgetCredits != "0.800000" {
+	if persisted == nil || persisted.MemberDisabledAt == nil || persisted.MonthlyBudgetCredits != "0.80000000" {
 		t.Fatalf("成员返回值发生别名写入: %+v", persisted)
 	}
 }
@@ -259,7 +259,7 @@ func testTenantBudget(t *testing.T, ctx context.Context, s PlatformStore, kind s
 		go func(i int) {
 			defer wg.Done()
 			id := uuid.NewString()
-			result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: fmt.Sprintf("budget-%s-%d", kind, i), Micro: 100000, CreatedAt: now})
+			result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: fmt.Sprintf("budget-%s-%d", kind, i), Micro: 10000000, CreatedAt: now})
 			if err != nil {
 				errs <- err
 				return
@@ -288,15 +288,15 @@ func testTenantBudget(t *testing.T, ctx context.Context, s PlatformStore, kind s
 	if err := s.ReleaseReservationByID(ctx, acceptedIDs[0], now); err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "after-release-" + kind, Micro: 100000, CreatedAt: now})
+	result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "after-release-" + kind, Micro: 10000000, CreatedAt: now})
 	if err != nil || result != ReserveReserved {
 		t.Fatalf("释放应归还周期预算: %s %v", result, err)
 	}
-	usage := UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "settled-" + kind, Model: "model-a", UpstreamModel: "model-a", CreditsMicro: 50000, Status: UsageStatusOk, CreatedAt: now}
+	usage := UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "settled-" + kind, Model: "model-a", UpstreamModel: "model-a", CreditsMicro: 5000000, Status: UsageStatusOk, CreatedAt: now}
 	if err := s.SettleReservation(ctx, acceptedIDs[1], usage); err != nil {
 		t.Fatal(err)
 	}
-	result, err = s.ReserveQuota(ctx, ReserveQuotaInput{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "after-settle-" + kind, Micro: 50000, CreatedAt: now})
+	result, err = s.ReserveQuota(ctx, ReserveQuotaInput{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "after-settle-" + kind, Micro: 5000000, CreatedAt: now})
 	if err != nil || result != ReserveReserved {
 		t.Fatalf("结算必须以实扣替代预留: %s %v", result, err)
 	}
@@ -323,7 +323,7 @@ func testTenantBudgetBoundary(t *testing.T, ctx context.Context, s PlatformStore
 	}
 	before := time.Date(2026, 10, 31, 15, 59, 59, 0, time.UTC)
 	after := before.Add(time.Second)
-	if err := s.InsertUsage(ctx, UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "previous-month", Model: "m", UpstreamModel: "m", Status: UsageStatusOk, CreditsMicro: 1000000, CreatedAt: before}); err != nil {
+	if err := s.InsertUsage(ctx, UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "previous-month", Model: "m", UpstreamModel: "m", Status: UsageStatusOk, CreditsMicro: 100000000, CreatedAt: before}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SaveTeamPolicy(ctx, TeamPolicyRecord{TeamID: team.ID, DailyBudgetCredits: "1", MonthlyBudgetCredits: "1"}); err != nil {
@@ -361,7 +361,7 @@ func testTenantCreditDebtFloor(t *testing.T, ctx context.Context, s PlatformStor
 		t.Fatal(err)
 	}
 
-	const reservationMicro = int64(10_000)
+	const reservationMicro = int64(1_000_000)
 	const attempts = 120
 	var allowed atomic.Int64
 	var denied atomic.Int64
@@ -420,7 +420,7 @@ func testTenantCreditDebtFloor(t *testing.T, ctx context.Context, s PlatformStor
 	usage := UsageRecord{
 		ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID,
 		RequestID: "credit-floor-settlement", Model: "model-a", UpstreamModel: "model-a",
-		CreditsMicro: 1_500_000, Status: UsageStatusOk, CreatedAt: time.Now(),
+		CreditsMicro: 150_000_000, Status: UsageStatusOk, CreatedAt: time.Now(),
 	}
 	invalidOwner := usage
 	invalidOwner.TeamID = uuid.NewString()
@@ -484,7 +484,7 @@ func testTenantCreditDebtFloor(t *testing.T, ctx context.Context, s PlatformStor
 		t.Fatal(err)
 	}
 	final, err := s.GetTeam(ctx, team.ID)
-	if err != nil || final.UsedCredits != "1.010000" || final.ReservedCredits != "0.000000" {
+	if err != nil || final.UsedCredits != "1.01000000" || final.ReservedCredits != "0.00000000" {
 		t.Fatalf("并发结算不能越过 -0.01: %+v %v", final, err)
 	}
 

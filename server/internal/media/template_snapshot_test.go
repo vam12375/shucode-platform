@@ -65,7 +65,7 @@ func updateProductionSkill(t *testing.T, f *fixture, change func(*templatelibrar
 func TestProductionSkillSnapshotIsolationAndReplay(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	b := Brief{Mode: "auto", ResearchPolicy: "disabled", Product: "fixture", AssetIDs: []string{"a"}, Platforms: []string{}, ReferenceURLs: []string{}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 10_000_000, ReviewPlan: true, TemplateID: "black-gold-reveal", TemplateVersion: currentTemplateVersion(t, "black-gold-reveal")}
+	b := Brief{Mode: "auto", ResearchPolicy: "disabled", Product: "fixture", AssetIDs: []string{"a"}, Platforms: []string{}, ReferenceURLs: []string{}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 15, MaxCreditsMicro: 1_000_000_000, ReviewPlan: true, TemplateID: "black-gold-reveal", TemplateVersion: currentTemplateVersion(t, "black-gold-reveal")}
 	p, err := f.s.Create(ctx, f.team, f.user, "", uuid.NewString(), b)
 	if err != nil {
 		t.Fatal(err)

@@ -16,7 +16,7 @@ const (
 	PaymentPaid           PaymentOrderStatus = "paid"
 	PaymentClosed         PaymentOrderStatus = "closed"
 	PaymentProviderAlipay                    = "alipay"
-	MicroCreditsPerFen    int64              = 10_000
+	MicroCreditsPerFen    int64              = 1_000_000
 	PaymentTargetPersonal PaymentTargetType  = "personal"
 	PaymentTargetTeam     PaymentTargetType  = "team"
 )

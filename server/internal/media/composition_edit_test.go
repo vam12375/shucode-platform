@@ -174,10 +174,10 @@ func editableProjectFixture(t *testing.T) (*fixture, *Project, VideoCompositionE
 		t.Fatal(err)
 	}
 	p, err = f.s.Mutate(context.Background(), f.team, p.ID, p.Version, func(v *Project) error {
-		v.Status, v.OutputAssetID, v.ChargedMicro = "completed", id, 1_000_000
+		v.Status, v.OutputAssetID, v.ChargedMicro = "completed", id, 100_000_000
 		v.Brief.Finishing = &FinishingOptions{Subtitles: "none"}
 		for i := range v.Shots {
-			v.Shots[i].Status, v.Shots[i].OutputAssetID, v.Shots[i].ChargedMicro = "succeeded", id, 500_000
+			v.Shots[i].Status, v.Shots[i].OutputAssetID, v.Shots[i].ChargedMicro = "succeeded", id, 50_000_000
 		}
 		return nil
 	})

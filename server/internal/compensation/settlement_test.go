@@ -44,7 +44,7 @@ func newMemoryFixture(t *testing.T) *memoryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	team, err := mem.CreateTeam(ctx, store.CreateTeamInput{Name: "结算团队", QuotaCredits: "10.000000"})
+	team, err := mem.CreateTeam(ctx, store.CreateTeamInput{Name: "结算团队", QuotaCredits: "10.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,14 +55,14 @@ func newMemoryFixture(t *testing.T) *memoryFixture {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	if result, err := mem.AdmitUsage(ctx, store.ReserveQuotaInput{
 		ID: reservationID, TeamID: team.ID, UserID: user.ID, RequestID: "settle-request",
-		Micro: 1_000, TTL: time.Hour, CreatedAt: now,
+		Micro: 100_000, TTL: time.Hour, CreatedAt: now,
 	}); err != nil || result != store.ReserveReserved {
 		t.Fatalf("准入失败: %s %v", result, err)
 	}
 	record := store.UsageRecord{
 		ID: "00000000-0000-4000-8000-000000000802", RequestID: "settle-request",
 		UserID: user.ID, TeamID: team.ID, Model: "m", UpstreamModel: "m",
-		InputTokens: 10, OutputTokens: 5, CreditsMicro: 500,
+		InputTokens: 10, OutputTokens: 5, CreditsMicro: 50_000,
 		Status: store.UsageStatusError, ErrorType: "upstream_idle_timeout",
 		CreatedAt: now.Add(time.Second),
 	}
@@ -124,8 +124,8 @@ func TestPersistFallsBackToSpoolAndReconcileSettles(t *testing.T) {
 		t.Fatalf("读取副本及幂等补偿不得改写首次思考参数: %+v %v", again, err)
 	}
 	team, err := f.store.PlatformStore.GetTeam(ctx, f.teamID)
-	if err != nil || team.UsedCredits != "0.000500" {
-		t.Fatalf("补偿后应实扣 0.000500: %+v %v", team, err)
+	if err != nil || team.UsedCredits != "0.00050000" {
+		t.Fatalf("补偿后应实扣 0.00050000: %+v %v", team, err)
 	}
 }
 
@@ -205,7 +205,7 @@ func TestLegacyEstimatedPendingAndSpoolRequireReviewWithoutDebit(t *testing.T) {
 					t.Fatalf("旧估算不得写 usage: %+v %v", usage, err)
 				}
 				team, err := f.store.PlatformStore.GetTeam(ctx, f.teamID)
-				if err != nil || team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+				if err != nil || team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 					t.Fatalf("旧估算不得改变账本: %+v %v", team, err)
 				}
 				if source == "spool" {
@@ -250,11 +250,11 @@ func TestObservedIncompleteUsageStillReplaysExactlyOnce(t *testing.T) {
 		t.Fatalf("合法观察值应完成补偿: %+v %v", applied, err)
 	}
 	usage, err := f.store.PlatformStore.ListUsage(ctx, store.UsageFilter{TeamID: f.teamID})
-	if err != nil || len(usage) != 1 || usage[0].CreditsMicro != 500 {
+	if err != nil || len(usage) != 1 || usage[0].CreditsMicro != 50_000 {
 		t.Fatalf("重放应只入账一次: %+v %v", usage, err)
 	}
 	team, err := f.store.PlatformStore.GetTeam(ctx, f.teamID)
-	if err != nil || team.UsedCredits != "0.000500" || team.ReservedCredits != "0.000000" {
+	if err != nil || team.UsedCredits != "0.00050000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("合法观察值应仅实扣一次: %+v %v", team, err)
 	}
 }

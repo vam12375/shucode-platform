@@ -50,13 +50,13 @@ func ValidateModels(models []Model) error {
 		unit := m.EffectiveBillingUnit()
 		ark25 := m.Adapter == "ark" && seedance25Model(m.UpstreamModel)
 		priceMissing := m.PriceMicro <= 0 && !(m.Kind == "video" && unit == BillingUnitToken && m.TokenPriceMicroPerMillion > 0)
-		if strings.TrimSpace(m.ID) == "" || strings.HasPrefix(m.ID, "mm_") || m.Name == "" || seen[m.ID] || m.ProviderID == "" || m.UpstreamModel == "" || (m.Adapter != "ark" && m.Adapter != "toapis") || m.PriceVersion == "" || m.PriceMicro < 0 || priceMissing || m.PriceMicro > 100_000_000 || m.CostMicro < 0 || m.CostMicro > 100_000_000 {
+		if strings.TrimSpace(m.ID) == "" || strings.HasPrefix(m.ID, "mm_") || m.Name == "" || seen[m.ID] || m.ProviderID == "" || m.UpstreamModel == "" || (m.Adapter != "ark" && m.Adapter != "toapis") || m.PriceVersion == "" || m.PriceMicro < 0 || priceMissing || m.PriceMicro > maxMediaUnitPriceMicro || m.CostMicro < 0 || m.CostMicro > maxMediaUnitPriceMicro {
 			return ErrInvalid
 		}
 		if m.Kind == "image" && unit != "image" || m.Kind == "video" && unit != BillingUnitSecond && unit != BillingUnitRequest && unit != BillingUnitToken {
 			return ErrInvalid
 		}
-		if m.TokenPriceMicroPerMillion < 0 || m.TokenPriceMicroPerMillion > 1_000_000_000 || m.TokenCostMicroPerMillion < 0 || m.TokenCostMicroPerMillion > 1_000_000_000 {
+		if m.TokenPriceMicroPerMillion < 0 || m.TokenPriceMicroPerMillion > maxMediaTokenRateMicro || m.TokenCostMicroPerMillion < 0 || m.TokenCostMicroPerMillion > maxMediaTokenRateMicro {
 			return ErrInvalid
 		}
 		if unit != BillingUnitToken && (m.TokenPriceMicroPerMillion != 0 || m.TokenCostMicroPerMillion != 0) {
@@ -71,7 +71,7 @@ func ValidateModels(models []Model) error {
 		previousMax := 0
 		for _, tier := range m.RequestPriceTiers {
 			if tier.MinDuration < 2 || tier.MaxDuration > 30 || tier.MinDuration > tier.MaxDuration ||
-				tier.PriceMicro <= 0 || tier.PriceMicro > 100_000_000 || tier.CostMicro < 0 || tier.CostMicro > 100_000_000 ||
+				tier.PriceMicro <= 0 || tier.PriceMicro > maxMediaUnitPriceMicro || tier.CostMicro < 0 || tier.CostMicro > maxMediaUnitPriceMicro ||
 				previousMax > 0 && tier.MinDuration != previousMax+1 {
 				return ErrInvalid
 			}
@@ -113,7 +113,7 @@ func ValidateModels(models []Model) error {
 			if m.Adapter == "toapis" && (m.UpstreamModel == "kling-4.0" || toapisWanModel(m.UpstreamModel)) {
 				maxReferenceImages = 10
 			}
-			if m.Kind != "video" || c.MaxDurationSeconds < 1 || c.MaxDurationSeconds > MaxReferenceSeconds || c.MaxImages < 1 || c.MaxImages > maxReferenceImages || c.MaxSegments < 0 || c.MaxSegments > 30 || c.PriceMicro < 0 || c.PriceMicro > 100_000_000 || c.CostMicro < 0 || c.CostMicro > 100_000_000 || c.TokenPriceMicroPerMillion < 0 || c.TokenPriceMicroPerMillion > 1_000_000_000 || c.TokenCostMicroPerMillion < 0 || c.TokenCostMicroPerMillion > 1_000_000_000 || (c.PriceMicro == 0 && c.TokenPriceMicroPerMillion == 0) {
+			if m.Kind != "video" || c.MaxDurationSeconds < 1 || c.MaxDurationSeconds > MaxReferenceSeconds || c.MaxImages < 1 || c.MaxImages > maxReferenceImages || c.MaxSegments < 0 || c.MaxSegments > 30 || c.PriceMicro < 0 || c.PriceMicro > maxMediaUnitPriceMicro || c.CostMicro < 0 || c.CostMicro > maxMediaUnitPriceMicro || c.TokenPriceMicroPerMillion < 0 || c.TokenPriceMicroPerMillion > maxMediaTokenRateMicro || c.TokenCostMicroPerMillion < 0 || c.TokenCostMicroPerMillion > maxMediaTokenRateMicro || (c.PriceMicro == 0 && c.TokenPriceMicroPerMillion == 0) {
 				return ErrInvalid
 			}
 			// MaxAudioSeconds 为 0 表示不发参考音频；非零时不小于 2 秒且不超过片段上限，

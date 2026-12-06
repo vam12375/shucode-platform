@@ -143,7 +143,7 @@ func TestReferencePreparationRetryReturnsSameFrozenProjectToReview(t *testing.T)
 			}
 			identity, _ := f.s.Repo.Store.GetQuotaReservation(ctx, p.AnalysisFee.ID)
 			team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-			if identity.Status != store.ReservationSettled || team.UsedCredits != "1.000000" || team.ReservedCredits != "0.000000" || f.submits.Load() != 0 {
+			if identity.Status != store.ReservationSettled || team.UsedCredits != "1.00000000" || team.ReservedCredits != "0.00000000" || f.submits.Load() != 0 {
 				t.Fatal("reference preparation recovery altered billing or submitted generation")
 			}
 			if _, err = f.s.Action(ctx, f.team, p.ID, p.Version, "retry"); !errors.Is(err, ErrConflict) {
@@ -204,7 +204,7 @@ func failedPartialReferencePreparation(t *testing.T) partialReferencePreparation
 	brief, models, plan := wholeReferenceFixture()
 	brief.ReferenceAssetID = sourceID
 	brief.ReferenceDurationSeconds, brief.Duration = 20.155, 20
-	brief.MaxCreditsMicro = 50_000_000
+	brief.MaxCreditsMicro = 5_000_000_000
 	models[0].VideoReference.MaxSegments = 2
 	boundaries := []float64{0, 4, 8, 12, 14, 16, 20.155}
 	plan.Shots = nil
@@ -227,7 +227,7 @@ func failedPartialReferencePreparation(t *testing.T) partialReferencePreparation
 		}
 	}
 	shots, quote, err := BuildShots(brief, plan, models)
-	if err != nil || len(shots) != 2 || quote != 14_000_000 {
+	if err != nil || len(shots) != 2 || quote != 1_400_000_000 {
 		t.Fatalf("unexpected partial-retry fixture plan: shots=%d quote=%d err=%v", len(shots), quote, err)
 	}
 	report := &SourceAnalysis{SourceChecksum: checksum, Summary: "20.155 秒原片事实", References: plan.References}
@@ -278,7 +278,7 @@ func TestPartialReferencePreparationRetryPreservesSuccessAndOnlyResubmitsFailedS
 	first := p.Shots[0]
 	firstCharge, firstProjectCharge := first.ChargedMicro, p.ChargedMicro
 	team, err := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if err != nil || team.UsedCredits == "0.000000" || p.QuoteMicro != 14_000_000 {
+	if err != nil || team.UsedCredits == "0.00000000" || p.QuoteMicro != 1_400_000_000 {
 		t.Fatalf("first segment was not settled before recovery: team=%+v quote=%d err=%v", team, p.QuoteMicro, err)
 	}
 
@@ -341,7 +341,7 @@ func TestPartialReferencePreparationRetryPreservesSuccessAndOnlyResubmitsFailedS
 		t.Fatalf("recovery resubmitted or recharged completed segment: status=%s shots=%+v charged=%d quote=%d submits=%d", revised.Status, revised.Shots, revised.ChargedMicro, revised.QuoteMicro, f.submits.Load())
 	}
 	team, err = f.s.Repo.Store.GetTeam(ctx, f.team)
-	if err != nil || team.UsedCredits != "15.000000" || team.ReservedCredits != "0.000000" || revised.Shots[0].ChargedMicro != firstCharge {
+	if err != nil || team.UsedCredits != "15.00000000" || team.ReservedCredits != "0.00000000" || revised.Shots[0].ChargedMicro != firstCharge {
 		t.Fatalf("recovery billing duplicated completed segment: team=%+v firstCharge=%d err=%v", team, firstCharge, err)
 	}
 }

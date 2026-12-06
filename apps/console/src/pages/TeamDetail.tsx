@@ -208,8 +208,8 @@ export function TeamDetailPage({ teamId, drawer = false, onUpdated }: { teamId: 
   const addCredit = async (): Promise<void> => {
     if (busy || creditInFlight.current) return;
     const amountCredits = creditAmount.trim();
-    if (!/^\d{1,12}(?:\.\d{1,6})?$/.test(amountCredits) || Number(amountCredits) <= 0) {
-      setCreditError("请输入大于 0 的 credit 金额，最多 6 位小数");
+    if (!/^\d{1,10}(?:\.\d{1,8})?$/.test(amountCredits) || Number(amountCredits) <= 0) {
+      setCreditError("请输入大于 0 的 credit 金额，最多 8 位小数");
       return;
     }
     // 网络结果不明时保留同一操作 ID，重试不能重复增加余额。

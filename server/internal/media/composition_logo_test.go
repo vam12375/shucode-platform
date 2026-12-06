@@ -17,7 +17,7 @@ func testVideoBrand(logo string) *VideoBrand {
 
 func TestBrandLogoCannotReplaceProductEvidenceOrFirstFrame(t *testing.T) {
 	m := fixtureVideoModel()
-	b := Brief{Mode: "auto", Product: "fixture", AssetIDs: []string{"logo"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 10000000, Finishing: &FinishingOptions{Subtitles: "none", Brand: testVideoBrand("logo")}}
+	b := Brief{Mode: "auto", Product: "fixture", AssetIDs: []string{"logo"}, Platforms: []string{"douyin"}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 1000000000, Finishing: &FinishingOptions{Subtitles: "none", Brand: testVideoBrand("logo")}}
 	assets := []Asset{{ID: "logo", Kind: "image"}, {ID: "product", Kind: "image"}}
 	if err := ValidateBrief(b, []Model{m}, assets); err == nil {
 		t.Fatal("logo-only project accepted as product evidence")

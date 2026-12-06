@@ -253,8 +253,8 @@ export function PaymentsPage() {
   };
 
   const mode = account?.mode ?? "personal";
-  // 账本返回六位定点值，余额与到账读数只在展示时格式化；支付提交仍使用原始金额。
-  const balance = mode === "personal" ? account?.personal?.balanceCredits ?? "0.000000" : account?.team?.balanceCredits;
+  // 账本返回八位定点值，余额与到账读数只在展示时格式化；支付提交仍使用原始金额。
+  const balance = mode === "personal" ? account?.personal?.balanceCredits ?? "0.00000000" : account?.team?.balanceCredits;
   const targetName = targetType === "personal" ? "本人个人账户" : manageableTeams.find((item) => item.id === targetTeamId)?.name ?? "请选择团队";
   const selectedTargetName = selectedOrder?.targetType === "personal" ? "本人个人账户" : teams.find((item) => item.id === selectedOrder?.teamId)?.name ?? "团队 " + (selectedOrder?.teamId ?? "");
   const locked = busy !== null;

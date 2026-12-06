@@ -27,7 +27,7 @@ func newConfiguredWebToolsFixture(t *testing.T) (*gatewayFixture, *crypto.Secret
 	f := newGatewayFixture(t, func(env *Env, f *gatewayFixture) {
 		// 旧环境仍可用时，后台配置必须保持唯一优先级。
 		env.DeepSeekToolsBaseURL, env.DeepSeekToolsAPIKey = f.upstream.URL, "legacy-key"
-		env.DeepSeekSearchFeeMicro, env.DeepSeekFetchFeeMicro = 999, 999
+		env.DeepSeekSearchFeeMicro, env.DeepSeekFetchFeeMicro = 99_900, 99_900
 	})
 	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -53,7 +53,7 @@ func newConfiguredWebToolsFixture(t *testing.T) (*gatewayFixture, *crypto.Secret
 	}
 	config, err := webtools.Save(context.Background(), f.store, webtools.MissingVersion, webtools.Config{
 		Enabled: true, ProviderID: provider.ID, SearchEnabled: true, FetchEnabled: true,
-		SearchSaleMicro: 7_000, SearchCostMicro: 3_000, FetchSaleMicro: 8_000, FetchCostMicro: 4_000,
+		SearchSaleMicro: 700_000, SearchCostMicro: 300_000, FetchSaleMicro: 800_000, FetchCostMicro: 400_000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestDeepSeekToolsCapabilitiesAreAuthenticatedAndNonSensitive(t *testing.T) 
 	}
 	r := f.do("GET", contracts.WebToolsCapabilitiesPath, f.token, "")
 	value, err := contracts.ParseWebToolsCapabilities(r.Body.Bytes())
-	if r.Code != 200 || err != nil || !value.Enabled || !value.SearchEnabled || !value.FetchEnabled || value.SearchSaleMicro == nil || *value.SearchSaleMicro != 7_000 {
+	if r.Code != 200 || err != nil || !value.Enabled || !value.SearchEnabled || !value.FetchEnabled || value.SearchSaleMicro == nil || *value.SearchSaleMicro != 700_000 {
 		t.Fatalf("capabilities: %d %s %v", r.Code, r.Body.String(), err)
 	}
 	for _, secret := range []string{"cost", "configured-key", "providerId", `"version"`, "baseUrl"} {
@@ -111,11 +111,11 @@ func TestDeepSeekToolsConfiguredFreeSaleKeepsSupplierCost(t *testing.T) {
 	})
 	r := f.do("POST", deepSeekSearchPath, f.token, `{"query":"free search","count":50}`)
 	rows := f.usageRecords()
-	if r.Code != 200 || len(rows) != 1 || rows[0].Status != store.UsageStatusOk || rows[0].CreditsMicro != 0 || rows[0].ProviderID != provider.ID || f.team().UsedCredits != "0.000000" {
+	if r.Code != 200 || len(rows) != 1 || rows[0].Status != store.UsageStatusOk || rows[0].CreditsMicro != 0 || rows[0].ProviderID != provider.ID || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("free sale usage: %d %+v", r.Code, rows)
 	}
 	s := rows[0].PriceSnapshot
-	if s == nil || s.Sale.PerRequest != "0.000000" || s.Cost.PricingVersion != config.Version || s.Cost.Rates.PerRequest != "0.003000" || s.Cost.EstimatedMicro == nil || *s.Cost.EstimatedMicro != 3_000 {
+	if s == nil || s.Sale.PerRequest != "0.00000000" || s.Cost.PricingVersion != config.Version || s.Cost.Rates.PerRequest != "0.00300000" || s.Cost.EstimatedMicro == nil || *s.Cost.EstimatedMicro != 300_000 {
 		t.Fatalf("free sale discarded cost: %+v", s)
 	}
 	if r.Header().Get("x-request-id") == "" {
@@ -143,7 +143,7 @@ func TestDeepSeekToolsConfiguredRequestIDsAreTeamScopedAcrossTools(t *testing.T)
 			t.Fatalf("duplicate code: %s", r.Body.String())
 		}
 	}
-	if calls.Load() != 1 || len(f.usageRecords()) != 1 || f.team().UsedCredits != "0.007000" {
+	if calls.Load() != 1 || len(f.usageRecords()) != 1 || f.team().UsedCredits != "0.00700000" {
 		t.Fatalf("team request identity changed: calls%d rows%d used%s", calls.Load(), len(f.usageRecords()), f.team().UsedCredits)
 	}
 }
@@ -227,14 +227,14 @@ func TestDeepSeekToolsFreezeProviderKeyBaseAndPricesWhileInFlight(t *testing.T) 
 	if _, err = f.store.UpdateUpstreamProvider(context.Background(), provider.ID, store.UpdateUpstreamProviderPatch{BaseURL: ptr("https://changed.example.test"), ProvideAPIKey: true, APIKeyCiphertext: ciphertext, Enabled: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	config.SearchSaleMicro, config.SearchCostMicro = 25_000, 15_000
+	config.SearchSaleMicro, config.SearchCostMicro = 2_500_000, 1_500_000
 	if _, err = webtools.Save(context.Background(), f.store, config.Version, config); err != nil {
 		t.Fatal(err)
 	}
 	releaseAll()
 	r := <-done
 	rows := f.usageRecords()
-	if r.Code != 200 || len(rows) != 1 || rows[0].CreditsMicro != 7_000 || rows[0].ProviderID != provider.ID || rows[0].PriceSnapshot.Cost.PricingVersion != config.Version || rows[0].PriceSnapshot.Sale.PerRequest != "0.007000" || rows[0].PriceSnapshot.Cost.EstimatedMicro == nil || *rows[0].PriceSnapshot.Cost.EstimatedMicro != 3_000 {
+	if r.Code != 200 || len(rows) != 1 || rows[0].CreditsMicro != 700_000 || rows[0].ProviderID != provider.ID || rows[0].PriceSnapshot.Cost.PricingVersion != config.Version || rows[0].PriceSnapshot.Sale.PerRequest != "0.00700000" || rows[0].PriceSnapshot.Cost.EstimatedMicro == nil || *rows[0].PriceSnapshot.Cost.EstimatedMicro != 300_000 {
 		t.Fatalf("in-flight snapshot changed: %d %+v", r.Code, rows)
 	}
 	if r = f.do("POST", deepSeekSearchPath, f.token, `{"query":"next request"}`); r.Code != 503 {
@@ -309,7 +309,7 @@ func TestDeepSeekToolsSettlementFallbackRetainsFrozenCost(t *testing.T) {
 	}
 	fallback.mu.Lock()
 	defer fallback.mu.Unlock()
-	if len(fallback.records) != 1 || fallback.records[0].CreditsMicro != 7_000 || fallback.records[0].PriceSnapshot.Cost.PricingVersion != config.Version || fallback.records[0].PriceSnapshot.Cost.EstimatedMicro == nil || *fallback.records[0].PriceSnapshot.Cost.EstimatedMicro != 3_000 {
+	if len(fallback.records) != 1 || fallback.records[0].CreditsMicro != 700_000 || fallback.records[0].PriceSnapshot.Cost.PricingVersion != config.Version || fallback.records[0].PriceSnapshot.Cost.EstimatedMicro == nil || *fallback.records[0].PriceSnapshot.Cost.EstimatedMicro != 300_000 {
 		t.Fatalf("fallback lost frozen record: %+v", fallback.records)
 	}
 }

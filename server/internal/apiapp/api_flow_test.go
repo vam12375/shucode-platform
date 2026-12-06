@@ -583,7 +583,7 @@ func TestConsoleAuditAndQuotaAdjustments(t *testing.T) {
 		t.Fatalf("应有 1 条调额流水: %v", adjustments)
 	}
 	adjustment := adjustments[0].(map[string]any)
-	if adjustment["oldQuotaCredits"] != "10.000000" || adjustment["newQuotaCredits"] != "20.000000" ||
+	if adjustment["oldQuotaCredits"] != "10.00000000" || adjustment["newQuotaCredits"] != "20.00000000" ||
 		adjustment["oldUnlimited"] != false || adjustment["newUnlimited"] != true ||
 		adjustment["actorEmail"] != "admin@mendao.chat" {
 		t.Fatalf("调额流水不符: %v", adjustment)

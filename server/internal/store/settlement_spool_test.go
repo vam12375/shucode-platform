@@ -26,7 +26,7 @@ func TestPendingSettlementSpoolToPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	team, err := st.CreateTeam(ctx, store.CreateTeamInput{Name: "spool", QuotaCredits: "1.000000"})
+	team, err := st.CreateTeam(ctx, store.CreateTeamInput{Name: "spool", QuotaCredits: "1.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestPendingSettlementSpoolToPostgres(t *testing.T) {
 		t.Fatalf("待核对请求不应产生用量: %+v %v", records, err)
 	}
 	wallet, err := st.GetTeam(ctx, team.ID)
-	if err != nil || wallet.UsedCredits != "0.000000" || wallet.ReservedCredits != "0.000000" {
+	if err != nil || wallet.UsedCredits != "0.00000000" || wallet.ReservedCredits != "0.00000000" {
 		t.Fatalf("待核对请求不应占款或扣款: %+v %v", wallet, err)
 	}
 }

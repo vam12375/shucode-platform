@@ -50,7 +50,7 @@ func TestCanvasVideoRatiosUseTheSelectedModel(t *testing.T) {
 	raw, _ := json.Marshal(models)
 	_ = f.s.Repo.Store.SetConfigValue(ctx, ConfigKey, raw)
 	r := canvasRequest(t, f)
-	r.Kind, r.ModelID, r.Resolution, r.Duration, r.Count, r.ExpectedQuoteMicro = "video", "v", "720p", 5, 1, 500_000
+	r.Kind, r.ModelID, r.Resolution, r.Duration, r.Count, r.ExpectedQuoteMicro = "video", "v", "720p", 5, 1, 50_000_000
 	for _, ratio := range []string{"auto", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"} {
 		r.AspectRatio = ratio
 		if _, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), r); err != nil {
@@ -100,7 +100,7 @@ func TestBriefUsesFixedRatiosOfSelectedModel(t *testing.T) {
 	f := setup(t)
 	models, _ := f.s.Repo.Models(context.Background())
 	models[0].UpstreamModel = "doubao-seedance-2-0-mini-260615"
-	b := Brief{Mode: "auto", Product: "fixture", AssetIDs: []string{"a"}, Platforms: []string{"douyin"}, VideoModel: "v", Resolution: "720p", Duration: 10, MaxCreditsMicro: 1_000_000}
+	b := Brief{Mode: "auto", Product: "fixture", AssetIDs: []string{"a"}, Platforms: []string{"douyin"}, VideoModel: "v", Resolution: "720p", Duration: 10, MaxCreditsMicro: 100_000_000}
 	for _, ratio := range []string{"16:9", "4:3", "1:1", "3:4", "9:16", "21:9"} {
 		b.AspectRatio = ratio
 		if err := ValidateBrief(b, models, []Asset{{ID: "a", Kind: "image"}}); err != nil {

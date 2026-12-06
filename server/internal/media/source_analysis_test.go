@@ -101,7 +101,7 @@ func TestSourceFirstAnalysisConfiguresAdaptationAndChargesOnce(t *testing.T) {
 		t.Fatalf("adaptation not ready: %+v", p)
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if team.UsedCredits != "1.000000" || f.submits.Load() != 0 {
+	if team.UsedCredits != "1.00000000" || f.submits.Load() != 0 {
 		t.Fatalf("analysis was charged twice or invoked generation: %+v", team)
 	}
 }
@@ -274,7 +274,7 @@ func TestSourceReportSettlementRecoversWithoutGenerationPlan(t *testing.T) {
 		t.Fatal("source report settlement not recovered", restored, err)
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if team.UsedCredits != "1.000000" {
+	if team.UsedCredits != "1.00000000" {
 		t.Fatal("source recovery charged incorrectly", team)
 	}
 }
@@ -309,7 +309,7 @@ func TestZeroPriceSourceAndAdaptationReuseSettledIdentity(t *testing.T) {
 	}
 	identity, _ := f.s.Repo.Store.GetQuotaReservation(ctx, feeID)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if identity.Status != store.ReservationSettled || p.AnalysisFee.ID != feeID || p.Status != "review" || team.UsedCredits != "0.000000" {
+	if identity.Status != store.ReservationSettled || p.AnalysisFee.ID != feeID || p.Status != "review" || team.UsedCredits != "0.00000000" {
 		t.Fatal("zero price changed settled identity", p, identity, team)
 	}
 }

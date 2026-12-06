@@ -397,7 +397,7 @@ export function TenantPage({ section }: { section: string }) {
                             className="input"
                             type="number"
                             min="0"
-                            step="0.000001"
+                            step="0.00000001"
                             aria-label={`${member.user.email}的月预算`}
                             value={budgets[member.user.id] ?? ""}
                             placeholder="不限"
@@ -656,7 +656,7 @@ export function TenantPage({ section }: { section: string }) {
                 className="input"
                 type="number"
                 min="0"
-                step="0.000001"
+                step="0.00000001"
                 placeholder="留空不限"
                 value={policy.dailyBudgetCredits ?? ""}
                 disabled={busy}
@@ -671,7 +671,7 @@ export function TenantPage({ section }: { section: string }) {
                 className="input"
                 type="number"
                 min="0"
-                step="0.000001"
+                step="0.00000001"
                 placeholder="留空不限"
                 value={policy.monthlyBudgetCredits ?? ""}
                 disabled={busy}

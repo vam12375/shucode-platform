@@ -301,37 +301,45 @@
     "format": [
       {
         "micro": 0,
-        "s": "0.000000"
+        "s": "0.00000000"
       },
       {
-        "micro": 1234567,
-        "s": "1.234567"
+        "micro": 123456700,
+        "s": "1.23456700"
       },
       {
-        "micro": -1500,
-        "s": "-0.001500"
+        "micro": -150000,
+        "s": "-0.00150000"
+      },
+      {
+        "micro": 12345678,
+        "s": "0.12345678"
       }
     ],
     "parse": [
       {
-        "v": "0.000000",
+        "v": "0.00000000",
         "micro": 0
       },
       {
-        "v": "1000.000000",
-        "micro": 1000000000
+        "v": "1000.00000000",
+        "micro": 100000000000
       },
       {
         "v": "0.1",
-        "micro": 100000
+        "micro": 10000000
       },
       {
         "v": "3.75",
-        "micro": 3750000
+        "micro": 375000000
       },
       {
         "v": "123.456789",
-        "micro": 123456789
+        "micro": 12345678900
+      },
+      {
+        "v": "0.12345678",
+        "micro": 12345678
       }
     ],
     "usage": [
@@ -348,7 +356,7 @@
           "cacheReadPerMtok": 0.3,
           "cacheWritePerMtok": 3.75
         },
-        "micro": 10860
+        "micro": 1086000
       },
       {
         "usage": {
@@ -358,8 +366,8 @@
           "cacheCreationTokens": 0
         },
         "rates": {
-          "inputPerMtok": 0.1,
-          "outputPerMtok": 0.1,
+          "inputPerMtok": 0.0001,
+          "outputPerMtok": 0.0001,
           "cacheReadPerMtok": 0,
           "cacheWritePerMtok": 0
         },
@@ -370,7 +378,7 @@
       {
         "maxTokens": 8192,
         "rate": 15,
-        "micro": 122880
+        "micro": 12288000
       },
       {
         "maxTokens": -5,
@@ -3194,7 +3202,7 @@
       "ok": false
     },
     {
-      "name": "invalid_credits_1.1234567",
+      "name": "invalid_credits_1.123456789",
       "input": {
         "range": "all",
         "entries": [
@@ -3205,7 +3213,7 @@
             "changeReason": "usage",
             "direction": "debit",
             "status": "settled",
-            "credits": "1.1234567",
+            "credits": "1.123456789",
             "modelName": "Model Display",
             "actorName": "Member",
             "sessionId": "session-fixture",
@@ -5411,7 +5419,7 @@
         "summary": {
           "totalCreditsIn": "10.000001",
           "totalCreditsOut": "11",
-          "netCredits": "0.1234567",
+          "netCredits": "0.123456789",
           "entryCount": 2
         }
       },

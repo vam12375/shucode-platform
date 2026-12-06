@@ -49,7 +49,7 @@ func setup(t *testing.T) *fixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	team, e := st.CreateTeam(ctx, store.CreateTeamInput{Name: "media", QuotaCredits: "100.000000"})
+	team, e := st.CreateTeam(ctx, store.CreateTeamInput{Name: "media", QuotaCredits: "100.00000000"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -112,7 +112,7 @@ func setup(t *testing.T) *fixture {
 	f.s.Provider = func(context.Context, Model) (Provider, error) {
 		return Provider{BaseURL: f.server.URL, Key: "fixture", Client: f.server.Client()}, nil
 	}
-	models := []Model{{ID: "v", Name: "fixture", Kind: "video", Adapter: "ark", ProviderID: uuid.NewString(), UpstreamModel: "fixture", Resolutions: []string{"720p"}, MinDuration: 4, MaxDuration: 15, PriceMicro: 100_000, PriceVersion: "v1"}}
+	models := []Model{{ID: "v", Name: "fixture", Kind: "video", Adapter: "ark", ProviderID: uuid.NewString(), UpstreamModel: "fixture", Resolutions: []string{"720p"}, MinDuration: 4, MaxDuration: 15, PriceMicro: 10_000_000, PriceVersion: "v1"}}
 	raw, _ := json.Marshal(models)
 	if e = st.SetConfigValue(ctx, ConfigKey, raw); e != nil {
 		t.Fatal(e)
@@ -129,7 +129,7 @@ func TestScriptOnlyFirstFrameIsGeneratedBeforeVideoAndSettledOnce(t *testing.T) 
 	f.video, _ = os.ReadFile("testdata/blue.mp4")
 	p := f.project(t)
 	p, err := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
-		v.Models = append(v.Models, Model{ID: "i", Kind: "image", PriceMicro: 200_000, ProviderID: "fixture", UpstreamModel: "image-model", Adapter: "ark", PriceVersion: "v1"})
+		v.Models = append(v.Models, Model{ID: "i", Kind: "image", PriceMicro: 20_000_000, ProviderID: "fixture", UpstreamModel: "image-model", Adapter: "ark", PriceVersion: "v1"})
 		v.Brief.ImageModel = "i"
 		v.Shots[0].Plan.AssetID = ""
 		v.Shots[0].Plan.ImagePrompt = "从脚本生成舞蹈人物首帧"
@@ -142,7 +142,7 @@ func TestScriptOnlyFirstFrameIsGeneratedBeforeVideoAndSettledOnce(t *testing.T) 
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if p.Shots[0].Status != "succeeded" || p.ChargedMicro != 700_000 || f.submits.Load() != 2 || f.imageDownloads.Load() != 2 {
+	if p.Shots[0].Status != "succeeded" || p.ChargedMicro != 70_000_000 || f.submits.Load() != 2 || f.imageDownloads.Load() != 2 {
 		t.Fatalf("unexpected script-only lifecycle: %+v submits=%d", p, f.submits.Load())
 	}
 	f.requestMu.Lock()
@@ -160,7 +160,7 @@ func TestScriptOnlyFirstFrameIsGeneratedBeforeVideoAndSettledOnce(t *testing.T) 
 		t.Fatal("video did not use a valid signed URL for the generated first frame")
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if team.UsedCredits != "0.700000" || team.ReservedCredits != "0.000000" {
+	if team.UsedCredits != "0.70000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("double or missing settlement: %+v", team)
 	}
 }
@@ -262,7 +262,7 @@ func TestWholeReferenceWorkerGeneratesOnlyOneReplacementImage(t *testing.T) {
 	p, clipID := wholeReferenceWorkerProject(t, f)
 	_, err := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
 		v.Brief.ImageModel = "i"
-		v.Models = append(v.Models, Model{ID: "i", Kind: "image", PriceMicro: 200_000, ProviderID: "fixture", UpstreamModel: "image-model", Adapter: "ark", PriceVersion: "v1"})
+		v.Models = append(v.Models, Model{ID: "i", Kind: "image", PriceMicro: 20_000_000, ProviderID: "fixture", UpstreamModel: "image-model", Adapter: "ark", PriceVersion: "v1"})
 		return nil
 	})
 	if err != nil {
@@ -272,7 +272,7 @@ func TestWholeReferenceWorkerGeneratesOnlyOneReplacementImage(t *testing.T) {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if p.Shots[0].Status != "video_running" || p.Shots[0].ImageAssetID == "" || f.submits.Load() != 2 || p.ChargedMicro != 200_000 {
+	if p.Shots[0].Status != "video_running" || p.Shots[0].ImageAssetID == "" || f.submits.Load() != 2 || p.ChargedMicro != 20_000_000 {
 		t.Fatalf("expected one image generation and one video submission: %+v submits=%d", p.Shots[0], f.submits.Load())
 	}
 	f.requestMu.Lock()
@@ -335,12 +335,12 @@ func TestRestoredImageStageRetainsRecordedStage(t *testing.T) {
 	ctx := context.Background()
 	p := f.project(t)
 	_, err := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
-		v.Models = append(v.Models, Model{ID: "i", Kind: "image", PriceMicro: 200_000, ProviderID: "fixture", UpstreamModel: "image-model", Adapter: "ark", PriceVersion: "v1"})
+		v.Models = append(v.Models, Model{ID: "i", Kind: "image", PriceMicro: 20_000_000, ProviderID: "fixture", UpstreamModel: "image-model", Adapter: "ark", PriceVersion: "v1"})
 		v.Brief.ImageModel = "i"
 		v.Shots[0].Plan.ImagePrompt = ""
 		v.Shots[0].Stage = "image"
 		v.Shots[0].ReservationID = uuid.NewString()
-		v.Shots[0].PendingChargeMicro = 200_000
+		v.Shots[0].PendingChargeMicro = 20_000_000
 		return nil
 	})
 	if err != nil {
@@ -413,7 +413,7 @@ func wholeReferenceWorkerProject(t *testing.T, f *fixture) (*Project, string) {
 		v.Brief.AssetIDs = []string{"a", "b", "c"}
 		v.SourceChecksum = checksum
 		v.SourceAnalysis = &SourceAnalysis{SourceChecksum: checksum}
-		v.Models[0].VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 5, MaxImages: 3, PriceMicro: 100_000}
+		v.Models[0].VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 5, MaxImages: 3, PriceMicro: 10_000_000}
 		shot := v.Shots[0]
 		shot.Plan.SourceStart, shot.Plan.SourceEnd = 0, 5
 		shot.Plan.AssetID = "b"
@@ -448,7 +448,7 @@ func TestRestoredShotWithoutFirstFrameFailsBeforeAdmission(t *testing.T) {
 func (f *fixture) project(t *testing.T) *Project {
 	t.Helper()
 	ctx := context.Background()
-	p, e := f.s.Create(ctx, f.team, f.user, "", uuid.NewString(), Brief{Mode: "auto", Product: "fixture product", AssetIDs: []string{"a"}, Platforms: []string{"douyin"}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 10_000_000})
+	p, e := f.s.Create(ctx, f.team, f.user, "", uuid.NewString(), Brief{Mode: "auto", Product: "fixture product", AssetIDs: []string{"a"}, Platforms: []string{"douyin"}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 1_000_000_000})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -509,14 +509,14 @@ func TestUnknownSubmissionNeverResubmitsOrChangesBalance(t *testing.T) {
 		t.Fatal(e)
 	}
 	team, _ := f.s.Repo.Store.GetTeam(context.Background(), f.team)
-	if team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000000" || p.Shots[0].PendingChargeMicro != 500000 || p.Shots[0].ReservationID == "" {
+	if team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00000000" || p.Shots[0].PendingChargeMicro != 50000000 || p.Shots[0].ReservationID == "" {
 		t.Fatalf("unknown task changed balance or lost recovery state: %+v %+v", team, p.Shots[0])
 	}
 }
 func TestInsufficientCreditsDoesNotSubmit(t *testing.T) {
 	f := setup(t)
 	p := f.project(t)
-	zero := "0.000000"
+	zero := "0.00000000"
 	if _, e := f.s.Repo.Store.UpdateTeam(context.Background(), f.team, store.UpdateTeamPatch{QuotaCredits: &zero}); e != nil {
 		t.Fatal(e)
 	}
@@ -551,14 +551,14 @@ func TestMultiClipGenerationCompositionAndExactlyOnceCharge(t *testing.T) {
 	if p.Status != "completed" {
 		t.Fatalf("status=%s error=%s shots=%+v", p.Status, p.Error, p.Shots)
 	}
-	if f.submits.Load() != 2 || p.ChargedMicro != 1_000_000 {
+	if f.submits.Load() != 2 || p.ChargedMicro != 100_000_000 {
 		t.Fatalf("submits=%d charged=%d", f.submits.Load(), p.ChargedMicro)
 	}
 	for range 3 {
 		f.s.Tick(context.Background())
 	}
 	team, _ := f.s.Repo.Store.GetTeam(context.Background(), f.team)
-	if team.UsedCredits != "1.000000" || team.ReservedCredits != "0.000000" {
+	if team.UsedCredits != "1.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("financial state %+v", team)
 	}
 	out, e := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", f.s.Blobs.Path(f.team, p.OutputAssetID)).Output()
@@ -609,7 +609,7 @@ func TestReplicaFractionalCompositionPreservesClockAndAppliesFade(t *testing.T) 
 					break
 				}
 			}
-			if p.Status != "completed" || p.ChargedMicro != 1_000_000 || f.submits.Load() != 2 {
+			if p.Status != "completed" || p.ChargedMicro != 100_000_000 || f.submits.Load() != 2 {
 				t.Fatalf("source trim changed supplier billing or failed: %+v submits=%d", p, f.submits.Load())
 			}
 			output := f.s.Blobs.Path(f.team, p.OutputAssetID)
@@ -647,12 +647,12 @@ func TestCancelBeforeSubmitClosesLegacyReservationIntent(t *testing.T) {
 	ctx := context.Background()
 	p := f.project(t)
 	id := uuid.NewString()
-	if result, e := f.s.Repo.Store.ReserveQuota(ctx, store.ReserveQuotaInput{ID: id, TeamID: f.team, UserID: f.user, RequestID: "media:" + id, Micro: 500_000, HeldByTask: true, TTL: time.Hour}); e != nil || result != store.ReserveReserved {
+	if result, e := f.s.Repo.Store.ReserveQuota(ctx, store.ReserveQuotaInput{ID: id, TeamID: f.team, UserID: f.user, RequestID: "media:" + id, Micro: 50_000_000, HeldByTask: true, TTL: time.Hour}); e != nil || result != store.ReserveReserved {
 		t.Fatal(e, result)
 	}
 	p, e := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
 		v.Shots[0].ReservationID = id
-		v.Shots[0].ReservedMicro = 500_000
+		v.Shots[0].ReservedMicro = 50_000_000
 		v.Shots[0].Stage = "video"
 		return nil
 	})
@@ -665,7 +665,7 @@ func TestCancelBeforeSubmitClosesLegacyReservationIntent(t *testing.T) {
 	f.s.Tick(ctx)
 	p = current(t, f, p)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if p.Status != "cancelled" || team.ReservedCredits != "0.000000" || f.submits.Load() != 0 {
+	if p.Status != "cancelled" || team.ReservedCredits != "0.00000000" || f.submits.Load() != 0 {
 		t.Fatalf("%s %+v", p.Status, team)
 	}
 }
@@ -684,7 +684,7 @@ func TestRootReconciliationClosesOnlyConfirmedUnacceptedSubmit(t *testing.T) {
 		t.Fatal(e)
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if p.Status != "failed" || team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000000" {
+	if p.Status != "failed" || team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00000000" {
 		t.Fatalf("%s %+v", p.Status, team)
 	}
 }
@@ -703,7 +703,7 @@ func TestCancelAfterAcceptedResultSettlesAndStopsNextShot(t *testing.T) {
 	}
 	p = current(t, f, p)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if p.Status != "cancelled" || f.submits.Load() != 1 || team.UsedCredits != "0.500000" || team.ReservedCredits != "0.000000" {
+	if p.Status != "cancelled" || f.submits.Load() != 1 || team.UsedCredits != "0.50000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("%s submits=%d %+v", p.Status, f.submits.Load(), team)
 	}
 }
@@ -756,7 +756,7 @@ func TestPartialRetryReusesSuccessfulShotAndOnlyChargesNewSuccess(t *testing.T) 
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if p.Status != "failed" || p.Shots[0].Status != "succeeded" || p.ChargedMicro != 500_000 {
+	if p.Status != "failed" || p.Shots[0].Status != "succeeded" || p.ChargedMicro != 50_000_000 {
 		t.Fatalf("before retry %+v", p)
 	}
 	f.failQueries.Store(false)
@@ -767,7 +767,7 @@ func TestPartialRetryReusesSuccessfulShotAndOnlyChargesNewSuccess(t *testing.T) 
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if f.submits.Load() != 3 || p.ChargedMicro != 1_000_000 || p.Shots[0].Attempt != 1 || p.Shots[1].Attempt != 2 {
+	if f.submits.Load() != 3 || p.ChargedMicro != 100_000_000 || p.Shots[0].Attempt != 1 || p.Shots[1].Attempt != 2 {
 		t.Fatalf("retry submits=%d %+v", f.submits.Load(), p)
 	}
 }
@@ -775,7 +775,7 @@ func TestImageDownloadRetryDoesNotRegenerateOrLoseIdentity(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	p := f.project(t)
-	image := Model{ID: "i", Name: "image", Kind: "image", PriceMicro: 200_000, ProviderID: "fixture", UpstreamModel: "fixture", Adapter: "ark", PriceVersion: "v1"}
+	image := Model{ID: "i", Name: "image", Kind: "image", PriceMicro: 20_000_000, ProviderID: "fixture", UpstreamModel: "fixture", Adapter: "ark", PriceVersion: "v1"}
 	p, e := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(p *Project) error {
 		p.Models = append(p.Models, image)
 		p.Brief.ImageModel = "i"
@@ -790,11 +790,11 @@ func TestImageDownloadRetryDoesNotRegenerateOrLoseIdentity(t *testing.T) {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if f.submits.Load() != 1 || f.imageDownloads.Load() != 2 || p.Shots[0].Status != "image_ready" || p.ChargedMicro != 200_000 || p.Shots[0].ImageAssetID == "" {
+	if f.submits.Load() != 1 || f.imageDownloads.Load() != 2 || p.Shots[0].Status != "image_ready" || p.ChargedMicro != 20_000_000 || p.Shots[0].ImageAssetID == "" {
 		t.Fatalf("image submits=%d downloads=%d %+v", f.submits.Load(), f.imageDownloads.Load(), p)
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if team.ReservedCredits != "0.000000" || team.UsedCredits != "0.200000" {
+	if team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.20000000" {
 		t.Fatalf("%+v", team)
 	}
 }
@@ -820,7 +820,7 @@ func TestVideoDownloadRetryUsesPersistedURLWithoutProviderQuery(t *testing.T) {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if p.Shots[0].Status != "succeeded" || p.ChargedMicro != 500_000 || f.queries.Load() != 1 || f.submits.Load() != 1 || f.videoDownloads.Load() != 2 {
+	if p.Shots[0].Status != "succeeded" || p.ChargedMicro != 50_000_000 || f.queries.Load() != 1 || f.submits.Load() != 1 || f.videoDownloads.Load() != 2 {
 		t.Fatalf("download recovery: queries=%d submits=%d downloads=%d %+v", f.queries.Load(), f.submits.Load(), f.videoDownloads.Load(), p.Shots[0])
 	}
 }

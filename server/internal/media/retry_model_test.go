@@ -96,13 +96,13 @@ func TestRetryModelLegacyThirtySecondsKeepsContractAndRequiresAtLeastTwoSegments
 }
 
 func TestRetryModelPreservesSuccessfulShotAndRejectsMutation(t *testing.T) {
-	success := Shot{Status: "succeeded", OutputAssetID: "saved", Attempt: 1, ChargedMicro: 100, QuoteMicro: 100, Plan: ShotPlan{Duration: 15, Prompt: "开场完整动作", Creative: &ShotCreative{InFrame: 0, OutFrame: 450}}}
+	success := Shot{Status: "succeeded", OutputAssetID: "saved", Attempt: 1, ChargedMicro: 10000, QuoteMicro: 10000, Plan: ShotPlan{Duration: 15, Prompt: "开场完整动作", Creative: &ShotCreative{InFrame: 0, OutFrame: 450}}}
 	pending := ShotPlan{Duration: 15, Prompt: "结尾回应开场", Creative: &ShotCreative{InFrame: 0, OutFrame: 450}}
 	p := &Project{RetryContext: &RetryContext{Plan: Plan{Shots: []ShotPlan{success.Plan, pending}}, SuccessfulShotIndices: []int{0}}, RetryState: &retryState{Shots: []Shot{success, {Plan: pending, Status: "failed", Attempt: 1}}}}
 	plans := []ShotPlan{success.Plan, pending}
-	shots := []Shot{{Plan: success.Plan, QuoteMicro: 200}, {Plan: pending, QuoteMicro: 200}}
+	shots := []Shot{{Plan: success.Plan, QuoteMicro: 20000}, {Plan: pending, QuoteMicro: 20000}}
 	reused, total, err := preserveRetrySuccesses(p, Plan{Shots: plans}, shots)
-	if err != nil || total != 300 || reused[0].OutputAssetID != "saved" || reused[0].ChargedMicro != 100 || reused[1].Attempt != 2 {
+	if err != nil || total != 30000 || reused[0].OutputAssetID != "saved" || reused[0].ChargedMicro != 10000 || reused[1].Attempt != 2 {
 		t.Fatalf("not preserved: %+v %d %v", reused, total, err)
 	}
 	changed := append([]ShotPlan(nil), plans...)
@@ -161,14 +161,14 @@ func TestRetryModelNewPlanningInputWaitsForReviewAndReusesPaidOutput(t *testing.
 			t.Fatal(err)
 		}
 	}
-	success := Shot{Plan: original.Shots[0], Status: "succeeded", Attempt: 1, OutputAssetID: "paid-output", ChargedMicro: 300, QuoteMicro: 300}
+	success := Shot{Plan: original.Shots[0], Status: "succeeded", Attempt: 1, OutputAssetID: "paid-output", ChargedMicro: 30000, QuoteMicro: 30000}
 	p, err := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
 		v.Status = "failed"
 		v.Brief = brief
 		v.Brief.VideoModel = "old-long"
 		v.Plan = &original
 		v.Shots = []Shot{success, {Plan: original.Shots[1], Status: "failed", Attempt: 1}}
-		v.ChargedMicro = 300
+		v.ChargedMicro = 30000
 		return nil
 	})
 	if err != nil {
@@ -197,7 +197,7 @@ func TestRetryModelNewPlanningInputWaitsForReviewAndReusesPaidOutput(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Status != "review" || next.Shots[0].OutputAssetID != "paid-output" || next.Shots[0].ChargedMicro != 300 || next.Shots[1].Attempt != 2 || next.ChargedMicro != 300 {
+	if next.Status != "review" || next.Shots[0].OutputAssetID != "paid-output" || next.Shots[0].ChargedMicro != 30000 || next.Shots[1].Attempt != 2 || next.ChargedMicro != 30000 {
 		t.Fatalf("retry lost settlement/review %+v", next)
 	}
 	// A repeated current input is read recovery and does not reset the saved success or attempt.

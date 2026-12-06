@@ -219,11 +219,11 @@ func TestAnalysisScopeGatewayZeroSaleRetainsUsageCostAndNormalChatPrice(t *testi
 	if len(rows) != 1 || rows[0].CreditsMicro != 0 || rows[0].InputTokens != 20 || rows[0].OutputTokens != 100 || rows[0].PriceSnapshot == nil || rows[0].PriceSnapshot.Sale.InputPerMtok != "0" || rows[0].PriceSnapshot.Sale.OutputPerMtok != "0" || rows[0].PriceSnapshot.Cost.Status != "estimated" || rows[0].PriceSnapshot.Cost.EstimatedMicro == nil || *rows[0].PriceSnapshot.Cost.EstimatedMicro <= 0 {
 		t.Fatalf("analysis must retain tokens/cost while zeroing sale: %+v", rows)
 	}
-	if team := f.team(); team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("analysis token call changed user balance: %+v", team)
 	}
 	response = f.do("POST", "/v1/chat/completions", f.token, body)
-	if response.Code != 200 || calls.Load() != 2 || f.team().UsedCredits != "0.001560" {
+	if response.Code != 200 || calls.Load() != 2 || f.team().UsedCredits != "0.00156000" {
 		t.Fatalf("normal chat price changed: %d team=%+v", response.Code, f.team())
 	}
 }
@@ -262,10 +262,10 @@ func TestAnalysisScopeStreamingZeroSaleRetainsFrozenCost(t *testing.T) {
 		row.PriceSnapshot == nil || row.PriceSnapshot.Sale.OutputPerMtok != "0" || row.PriceSnapshot.Cost.Status != "estimated" ||
 		row.PriceSnapshot.Cost.ModelID != "deepseek-flash" || row.PriceSnapshot.Cost.PricingVersion != doc.Version ||
 		row.PriceSnapshot.Cost.Rates == nil || row.PriceSnapshot.Cost.Rates.OutputPerMtok != "2" ||
-		row.PriceSnapshot.Cost.EstimatedMicro == nil || *row.PriceSnapshot.Cost.EstimatedMicro != 216 {
+		row.PriceSnapshot.Cost.EstimatedMicro == nil || *row.PriceSnapshot.Cost.EstimatedMicro != 21550 {
 		t.Fatalf("scoped stream must preserve frozen actual-token cost independently from zero sale: %+v", row)
 	}
-	if team := f.team(); team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+	if team := f.team(); team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("scoped stream changed user balance: %+v", team)
 	}
 }
@@ -320,7 +320,7 @@ func TestAnalysisScopeGatewayRejectsInvalidAuthorizationAndTeamBudgetBeforeUpstr
 			case "missing-auth":
 				token, expected = "", 401
 			case "team-budget":
-				_, err = f.store.SaveTeamPolicy(ctx, store.TeamPolicyRecord{TeamID: f.teamID, DailyBudgetCredits: "0.000000"})
+				_, err = f.store.SaveTeamPolicy(ctx, store.TeamPolicyRecord{TeamID: f.teamID, DailyBudgetCredits: "0.00000000"})
 				expected = 429
 			}
 			if err != nil {

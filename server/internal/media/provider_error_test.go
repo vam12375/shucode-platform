@@ -103,7 +103,7 @@ func TestProviderTerminalFailurePersistsSafeDiagnosticForReplicaAndCanvas(t *tes
 				}
 				var p *Project
 				if canvas {
-					r := CanvasRequest{Kind: "video", ModelID: "v", Prompt: "controlled test", Resolution: "720p", AspectRatio: "16:9", Duration: 5, Count: 1, ExpectedQuoteMicro: 500000, BoardID: "b", NodeID: "n", WorkspacePath: "/fixture"}
+					r := CanvasRequest{Kind: "video", ModelID: "v", Prompt: "controlled test", Resolution: "720p", AspectRatio: "16:9", Duration: 5, Count: 1, ExpectedQuoteMicro: 50000000, BoardID: "b", NodeID: "n", WorkspacePath: "/fixture"}
 					var err error
 					p, err = f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), r)
 					if err != nil {
@@ -125,7 +125,7 @@ func TestProviderTerminalFailurePersistsSafeDiagnosticForReplicaAndCanvas(t *tes
 					t.Fatalf("unsafe or missing public diagnostic: %s", public)
 				}
 				team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-				if p.ChargedMicro != 0 || shot.ReservationID != "" || team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+				if p.ChargedMicro != 0 || shot.ReservationID != "" || team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 					t.Fatalf("failed task charged or retained admission: %+v %+v", shot, team)
 				}
 				p, err := f.s.Action(ctx, f.team, p.ID, p.Version, "retry")
@@ -192,7 +192,7 @@ func TestProviderSubmissionDiagnosticDoesNotChangeUnknownAdmission(t *testing.T)
 				t.Fatalf("unknown submission was closed: %+v", shot)
 			}
 			team, err := f.s.Repo.Store.GetTeam(ctx, f.team)
-			if err != nil || team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+			if err != nil || team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 				t.Fatalf("submission diagnostic changed balance: %+v err=%v", team, err)
 			}
 		})

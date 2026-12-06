@@ -55,7 +55,7 @@ type Snapshot struct {
 }
 
 func Defaults() Config {
-	return Config{Version: MissingVersion, SearchEnabled: true, FetchEnabled: true, SearchSaleMicro: 5_000, SearchCostMicro: 5_000, FetchSaleMicro: 5_000, FetchCostMicro: 5_000}
+	return Config{Version: MissingVersion, SearchEnabled: true, FetchEnabled: true, SearchSaleMicro: 500_000, SearchCostMicro: 500_000, FetchSaleMicro: 500_000, FetchCostMicro: 500_000}
 }
 
 func Validate(c Config) error {

@@ -28,7 +28,7 @@ func testBillingSessionReauthentication(t *testing.T, ctx context.Context, s Pla
 	if err := s.SetBillingMode(ctx, user.ID, "personal"); err != nil {
 		t.Fatal(err)
 	}
-	quota := "10.000000"
+	quota := "10.00000000"
 	if _, err := s.UpdateTeam(ctx, personal.ID, UpdateTeamPatch{QuotaCredits: &quota}); err != nil {
 		t.Fatal(err)
 	}

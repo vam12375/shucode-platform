@@ -82,11 +82,11 @@ func LoadEnv() (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	searchFee, err := readPositiveIntEnv("DEEPSEEK_SEARCH_FEE_MICRO", 5_000)
+	searchFee, err := readPositiveIntEnv("DEEPSEEK_SEARCH_FEE_MICRO", 500_000)
 	if err != nil {
 		return nil, err
 	}
-	fetchFee, err := readPositiveIntEnv("DEEPSEEK_FETCH_FEE_MICRO", 5_000)
+	fetchFee, err := readPositiveIntEnv("DEEPSEEK_FETCH_FEE_MICRO", 500_000)
 	if err != nil {
 		return nil, err
 	}

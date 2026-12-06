@@ -20,8 +20,8 @@ func TestValidateModelsVideoReferenceCapability(t *testing.T) {
 	model.VideoReference = &VideoReferenceCapability{
 		MaxDurationSeconds: 30,
 		MaxImages:          3,
-		PriceMicro:         900_000,
-		CostMicro:          400_000,
+		PriceMicro:         90_000_000,
+		CostMicro:          40_000_000,
 	}
 	if err := ValidateModels([]Model{model}); err != nil {
 		t.Fatalf("valid capability rejected: %v", err)
@@ -36,8 +36,8 @@ func TestValidateModelsVideoReferenceCapability(t *testing.T) {
 	tokenOnly := model
 	tokenCapability := *model.VideoReference
 	tokenCapability.PriceMicro = 0
-	tokenCapability.TokenPriceMicroPerMillion = 40_000_000
-	tokenCapability.TokenCostMicroPerMillion = 28_000_000
+	tokenCapability.TokenPriceMicroPerMillion = 4_000_000_000
+	tokenCapability.TokenCostMicroPerMillion = 2_800_000_000
 	tokenOnly.VideoReference = &tokenCapability
 	if err := ValidateModels([]Model{tokenOnly}); err != nil {
 		t.Fatalf("token-only capability rejected: %v", err)
@@ -50,10 +50,10 @@ func TestValidateModelsVideoReferenceCapability(t *testing.T) {
 		"segments-over":        func(c *VideoReferenceCapability) { c.MaxSegments = 31 },
 		"price-zero":           func(c *VideoReferenceCapability) { c.PriceMicro = 0 },
 		"cost-negative":        func(c *VideoReferenceCapability) { c.CostMicro = -1 },
-		"cost-overflow":        func(c *VideoReferenceCapability) { c.CostMicro = 100_000_001 },
+		"cost-overflow":        func(c *VideoReferenceCapability) { c.CostMicro = 10_000_000_100 },
 		"token-price-negative": func(c *VideoReferenceCapability) { c.TokenPriceMicroPerMillion = -1 },
 		"token-cost-negative":  func(c *VideoReferenceCapability) { c.TokenCostMicroPerMillion = -1 },
-		"token-price-overflow": func(c *VideoReferenceCapability) { c.TokenPriceMicroPerMillion = 1_000_000_001 },
+		"token-price-overflow": func(c *VideoReferenceCapability) { c.TokenPriceMicroPerMillion = 100_000_000_100 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			invalid := model
@@ -79,18 +79,18 @@ func TestBuildShotsUsesIndependentVideoReferencePriceAndLimit(t *testing.T) {
 		Resolution:               "720p",
 		AspectRatio:              "9:16",
 		Duration:                 5,
-		MaxCreditsMicro:          10_000_000,
+		MaxCreditsMicro:          1_000_000_000,
 		ReviewPlan:               true,
 	}
 	model := fixtureVideoModel()
 	model.ID = "v"
-	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 5, MaxImages: 2, PriceMicro: 700_000, CostMicro: 350_000}
+	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 5, MaxImages: 2, PriceMicro: 70_000_000, CostMicro: 35_000_000}
 	plan := Plan{
 		References: []Reference{{URL: "", Title: "原片", CapturedAt: time.Now(), Evidence: "看过原片", SelectionReason: "用户指定"}},
 		Shots:      []ShotPlan{{SourceURL: "", SourceStart: 0, SourceEnd: 5, Duration: 5, Framing: "全景", Camera: "跟拍", Action: "舞蹈", Purpose: "展示", Prompt: "替换角色", AssetID: "replacement"}},
 	}
 	shots, quote, err := BuildShots(brief, plan, []Model{model})
-	if err != nil || len(shots) != 1 || quote != 3_500_000 {
+	if err != nil || len(shots) != 1 || quote != 350_000_000 {
 		t.Fatalf("quote=%d shots=%d err=%v", quote, len(shots), err)
 	}
 
@@ -107,7 +107,7 @@ func TestBuildShotsUsesIndependentVideoReferencePriceAndLimit(t *testing.T) {
 
 func TestVideoSubmitBodyUsesReferenceRoles(t *testing.T) {
 	model := fixtureVideoModel()
-	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 30, MaxImages: 2, PriceMicro: 700_000, CostMicro: 350_000}
+	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 30, MaxImages: 2, PriceMicro: 70_000_000, CostMicro: 35_000_000}
 	body := videoSubmitBody(model, Brief{Resolution: "720p", AspectRatio: "9:16"}, ShotPlan{Prompt: "保留动作并替换角色", Duration: 5}, "https://media.example.test/replacement.png", "https://media.example.test/clip.mp4")
 	content, ok := body["content"].([]any)
 	if !ok || len(content) != 3 {
@@ -169,7 +169,7 @@ func TestCanvasVideoReferenceUsesUploadedClipBeforeSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := models[0]
-	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 3, MaxImages: 2, PriceMicro: 600_000, CostMicro: 250_000}
+	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 3, MaxImages: 2, PriceMicro: 60_000_000, CostMicro: 25_000_000}
 	models[0] = model
 	raw, _ := json.Marshal(models)
 	if err = f.s.Repo.Store.SetConfigValue(ctx, ConfigKey, raw); err != nil {
@@ -179,7 +179,7 @@ func TestCanvasVideoReferenceUsesUploadedClipBeforeSubmission(t *testing.T) {
 		Kind: "video", ModelID: model.ID, Prompt: "复刻动作并替换人物", AssetIDs: []string{"a"},
 		VideoReferences: []CanvasVideoReference{{AssetID: sourceID, StartSeconds: float64Pointer(1), EndSeconds: float64Pointer(3), ReferenceClipAssetID: clip.ID}},
 		Resolution:      "720p", AspectRatio: "16:9", Duration: 5, Count: 1,
-		ExpectedQuoteMicro: 3_000_000, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture",
+		ExpectedQuoteMicro: 300_000_000, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture",
 	}
 	p, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), r)
 	if err != nil {
@@ -195,7 +195,7 @@ func TestCanvasVideoReferenceUsesUploadedClipBeforeSubmission(t *testing.T) {
 			break
 		}
 	}
-	if p.Status != "completed" || p.ChargedMicro != 3_000_000 || f.submits.Load() != 1 {
+	if p.Status != "completed" || p.ChargedMicro != 300_000_000 || f.submits.Load() != 1 {
 		t.Fatalf("status=%s charged=%d submits=%d error=%s", p.Status, p.ChargedMicro, f.submits.Load(), p.Error)
 	}
 	f.requestMu.Lock()
@@ -236,7 +236,7 @@ func TestCanvasRejectsUnreadyMultipleAndUnsupportedVideoReferences(t *testing.T)
 	f := setup(t)
 	r := canvasRequest(t, f)
 	r.Kind, r.ModelID, r.Duration, r.AspectRatio = "video", "v", 5, "16:9"
-	r.ExpectedQuoteMicro = 500_000
+	r.ExpectedQuoteMicro = 50_000_000
 	r.VideoReferences = []CanvasVideoReference{{AssetID: "not-in-team"}}
 	if _, err := f.s.CreateCanvas(context.Background(), f.team, f.user, "", uuid.NewString(), r); err == nil {
 		t.Fatal("foreign video reference accepted")
@@ -352,8 +352,8 @@ func TestReplicaReviseRequiresUploadedClipBoundToFrozenSourceRange(t *testing.T)
 		t.Fatal(err)
 	}
 	videoModel := fixtureVideoModel()
-	videoModel.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 5, MaxImages: 2, PriceMicro: 700_000, CostMicro: 350_000}
-	imageModel := Model{ID: "im", Kind: "image", PriceMicro: 10_000}
+	videoModel.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 5, MaxImages: 2, PriceMicro: 70_000_000, CostMicro: 35_000_000}
+	imageModel := Model{ID: "im", Kind: "image", PriceMicro: 1_000_000}
 	models := []Model{videoModel, imageModel}
 	raw, _ := json.Marshal(models)
 	if err = f.s.Repo.Store.SetConfigValue(ctx, ConfigKey, raw); err != nil {
@@ -384,7 +384,7 @@ func TestReplicaReviseRequiresUploadedClipBoundToFrozenSourceRange(t *testing.T)
 	brief.ImageModel = imageModel.ID
 	brief.Resolution = "720p"
 	brief.Duration = 4
-	brief.MaxCreditsMicro = 20_000_000
+	brief.MaxCreditsMicro = 2_000_000_000
 	p, err = f.s.ConfigureReference(ctx, f.team, p.ID, p.Version, brief)
 	if err != nil {
 		t.Fatal(err)

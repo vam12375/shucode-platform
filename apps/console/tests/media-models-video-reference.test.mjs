@@ -44,18 +44,18 @@ const model = {
   adapter: "ark",
   resolutions: ["720p"],
   durations: [4, 5],
-  costMicro: 200_000,
+  costMicro: 20_000_000,
   generateAudio: false,
-  priceMicro: 300_000,
+  priceMicro: 30_000_000,
   priceVersion: "v1",
 };
 const capability = {
   maxDurationSeconds: 15,
   maxImages: 3,
-  costMicro: 125_000,
-  priceMicro: 250_000,
-  tokenCostMicroPerMillion: 14_000_000,
-  tokenPriceMicroPerMillion: 20_000_000,
+  costMicro: 12_500_000,
+  priceMicro: 25_000_000,
+  tokenCostMicroPerMillion: 1_400_000_000,
+  tokenPriceMicroPerMillion: 2_000_000_000,
 };
 const validDraft = () => ({
   ...output.toDraft({ ...model, minDuration: 4, maxDuration: 5, videoReference: capability }),
@@ -152,10 +152,10 @@ test("video reference keeps shared token rates and mirrors legacy per-second pri
     maxDurationSeconds: 15,
     maxImages: 3,
     // 旧按秒口径跟随档位主价格，不再单独维护。
-    costMicro: 200_000,
-    priceMicro: 300_000,
-    tokenCostMicroPerMillion: 14_000_000,
-    tokenPriceMicroPerMillion: 20_000_000,
+    costMicro: 20_000_000,
+    priceMicro: 30_000_000,
+    tokenCostMicroPerMillion: 1_400_000_000,
+    tokenPriceMicroPerMillion: 2_000_000_000,
   });
 
   const draft = output.toDraft({ ...model, videoReference: capability });
@@ -184,7 +184,7 @@ test("duration range and token rates are validated before save", () => {
     [{ maxImages: "0" }, /1–8 张/],
     [{ maxImages: "9" }, /1–8 张/],
     [{ maxImages: "2.5" }, /1–8 张/],
-    [{ tokenCostCredits: "1.0000001" }, /token 成本 格式/],
+    [{ tokenCostCredits: "1.000000001" }, /token 成本 格式/],
     [{ tokenPriceCredits: "-1" }, /token 售价/],
   ]) {
     const draft = validDraft();
@@ -428,7 +428,7 @@ test("loading JSON or saving another field does not convert a legacy catalog", a
   const payload = JSON.parse(f.calls.find((call) => call.options).options.body)[0];
   assert.deepEqual(payload.durations, [4, 5, 10, 15]);
   assert.equal(payload.minDuration, undefined);
-  assert.equal(payload.priceMicro, 500_000);
+  assert.equal(payload.priceMicro, 50_000_000);
 });
 
 test("failed duration conversion save remains dirty and can be discarded", async () => {
@@ -463,7 +463,7 @@ test("a stale catalog keeps the local draft and blocks another whole-catalog wri
 test("mixed shared fields are named and explicitly repaired without changing tier identities or prices", async () => {
   const f = await mountModels([
     { ...model, durations: undefined, minDuration: 4, maxDuration: 15 },
-    { ...model, id: "video-model-480p", name: "Video model 480p", resolutions: ["480p"], durations: undefined, minDuration: 4, maxDuration: 15, priceVersion: "v2", generateAudio: true, costMicro: 400_000, priceMicro: 600_000 },
+    { ...model, id: "video-model-480p", name: "Video model 480p", resolutions: ["480p"], durations: undefined, minDuration: 4, maxDuration: 15, priceVersion: "v2", generateAudio: true, costMicro: 40_000_000, priceMicro: 60_000_000 },
   ]);
   let tree = f.render();
   assert.match(nodeText(tree), /共享配置冲突/);
@@ -484,8 +484,8 @@ test("mixed shared fields are named and explicitly repaired without changing tie
   await f.settle();
   const payload = JSON.parse(f.calls.find((call) => call.options).options.body);
   assert.deepEqual(payload.map((tier) => [tier.id, tier.resolutions, tier.costMicro, tier.priceMicro]), [
-    ["video-model-720p", ["720p"], 200_000, 300_000],
-    ["video-model-480p", ["480p"], 400_000, 600_000],
+    ["video-model-720p", ["720p"], 20_000_000, 30_000_000],
+    ["video-model-480p", ["480p"], 40_000_000, 60_000_000],
   ]);
   assert.ok(payload.every((tier) => tier.priceVersion === "v1" && tier.generateAudio === false && tier.minDuration === 4 && tier.maxDuration === 15));
 });
@@ -661,8 +661,8 @@ test("ToAPIs preset reference pricing edits every tier and saves the shared per-
   assert.equal(saved.length, 8);
   for (let index = 0; index < saved.length; index++) {
     const tier = saved[index];
-    assert.equal(tier.costMicro, (index + 1) * 100_000);
-    assert.equal(tier.priceMicro, index === 0 ? 2_000_000 : 1_000_000 + (index + 1) * 100_000);
+    assert.equal(tier.costMicro, (index + 1) * 10_000_000);
+    assert.equal(tier.priceMicro, index === 0 ? 200_000_000 : 100_000_000 + (index + 1) * 10_000_000);
     assert.equal(tier.videoReference.costMicro, tier.costMicro);
     assert.equal(tier.videoReference.priceMicro, tier.priceMicro);
     assert.equal(tier.videoReference.tokenCostMicroPerMillion, 0);
@@ -722,11 +722,11 @@ test("ToAPIs Seedance 2.5 preset keeps resolution-specific token prices through 
   const initial = JSON.parse(json.props.value);
   assert.equal(initial.length, 3);
   assert.deepEqual(initial.map((item) => [item.upstreamModel, item.resolutions[0], item.billingUnit, item.tokenPriceMicroPerMillion]), [
-    ["seedance-2-5", "480p", "token", 70_000_000],
-    ["seedance-2-5", "720p", "token", 70_000_000],
-    ["seedance-2-5", "1080p", "token", 77_000_000],
+    ["seedance-2-5", "480p", "token", 7_000_000_000],
+    ["seedance-2-5", "720p", "token", 7_000_000_000],
+    ["seedance-2-5", "1080p", "token", 7_700_000_000],
   ]);
-  assert.deepEqual(initial.map((item) => item.videoReference?.tokenPriceMicroPerMillion), [42_000_000, 42_000_000, 46_000_000]);
+  assert.deepEqual(initial.map((item) => item.videoReference?.tokenPriceMicroPerMillion), [4_200_000_000, 4_200_000_000, 4_600_000_000]);
 
   const save = nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0];
   assert.equal(save.props.disabled, false);
@@ -734,15 +734,15 @@ test("ToAPIs Seedance 2.5 preset keeps resolution-specific token prices through 
   tree = await f.settle();
   const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
   assert.deepEqual(saved.map((item) => [item.resolutions[0], item.billingUnit, item.priceMicro, item.tokenPriceMicroPerMillion]), [
-    ["480p", "token", 0, 70_000_000],
-    ["720p", "token", 0, 70_000_000],
-    ["1080p", "token", 0, 77_000_000],
+    ["480p", "token", 0, 7_000_000_000],
+    ["720p", "token", 0, 7_000_000_000],
+    ["1080p", "token", 0, 7_700_000_000],
   ]);
   assert.deepEqual(saved.map((item) => [item.tokenCostMicroPerMillion, item.tokenPriceMicroPerMillion]), [
-    [70_000_000, 70_000_000], [70_000_000, 70_000_000], [77_000_000, 77_000_000],
+    [7_000_000_000, 7_000_000_000], [7_000_000_000, 7_000_000_000], [7_700_000_000, 7_700_000_000],
   ]);
   assert.deepEqual(saved.map((item) => [item.videoReference.tokenCostMicroPerMillion, item.videoReference.tokenPriceMicroPerMillion]), [
-    [42_000_000, 42_000_000], [42_000_000, 42_000_000], [46_000_000, 46_000_000],
+    [4_200_000_000, 4_200_000_000], [4_200_000_000, 4_200_000_000], [4_600_000_000, 4_600_000_000],
   ]);
   const roundTripped = saved.map((item) => output.toApiModel(output.draftsFromJson(JSON.stringify([item]))[0]));
   assert.deepEqual(roundTripped.map((item) => [item.id, item.billingUnit, item.tokenPriceMicroPerMillion, item.videoReference?.tokenPriceMicroPerMillion]), saved.map((item) => [item.id, item.billingUnit, item.tokenPriceMicroPerMillion, item.videoReference?.tokenPriceMicroPerMillion]));
@@ -759,16 +759,16 @@ test("ToAPIs Seedance 2.5 Ext preset uses the exact request model ID and fixed p
   const json = nodes(tree, (node) => node.type === "textarea" && node.props["aria-label"] === "媒体模型 JSON")[0];
   const initial = JSON.parse(json.props.value);
   assert.deepEqual(initial.map((item) => [item.id, item.upstreamModel, item.billingUnit, item.priceMicro]), [
-    ["toapis-seedance-2.5-ext-720p", "seedance-2.5-ext", "request", 8_750_000],
+    ["toapis-seedance-2.5-ext-720p", "seedance-2.5-ext", "request", 875_000_000],
   ]);
   nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
   tree = await f.settle();
   const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
   assert.equal(saved[0].upstreamModel, "seedance-2.5-ext");
   assert.equal(saved[0].billingUnit, "request");
-  assert.equal(saved[0].costMicro, 8_750_000);
-  assert.equal(saved[0].priceMicro, 8_750_000);
-  assert.equal(saved[0].videoReference?.priceMicro, 8_750_000);
+  assert.equal(saved[0].costMicro, 875_000_000);
+  assert.equal(saved[0].priceMicro, 875_000_000);
+  assert.equal(saved[0].videoReference?.priceMicro, 875_000_000);
   assert.equal(output.toApiModel(output.draftsFromJson(JSON.stringify([saved[0]]))[0]).upstreamModel, "seedance-2.5-ext");
 });
 
@@ -1075,7 +1075,7 @@ test("Seedance 2.5 allows 30 seconds and the Ext preset carries request duration
     durations: undefined,
     billingUnit: "token",
     priceMicro: 0,
-    tokenPriceMicroPerMillion: 70_000_000,
+    tokenPriceMicroPerMillion: 7_000_000_000,
     generateAudio: true,
   });
   assert.equal(standard.maxDuration, "30");
@@ -1091,8 +1091,8 @@ test("Seedance 2.5 allows 30 seconds and the Ext preset carries request duration
   assert.equal(ext.maxDuration, 30);
   assert.equal(ext.billingUnit, "request");
   assert.deepEqual(ext.requestPriceTiers, [
-    { minDuration: 4, maxDuration: 14, costMicro: 8_750_000, priceMicro: 8_750_000 },
-    { minDuration: 15, maxDuration: 30, costMicro: 17_500_000, priceMicro: 17_500_000 },
+    { minDuration: 4, maxDuration: 14, costMicro: 875_000_000, priceMicro: 875_000_000 },
+    { minDuration: 15, maxDuration: 30, costMicro: 1_750_000_000, priceMicro: 1_750_000_000 },
   ]);
 });
 
@@ -1110,15 +1110,15 @@ test("Ext preset upgrades an existing fixed-price request SKU to duration tiers"
     maxDuration: 15,
     durations: undefined,
     billingUnit: "request",
-    priceMicro: 8_750_000,
-    costMicro: 8_750_000,
+    priceMicro: 875_000_000,
+    costMicro: 875_000_000,
     priceVersion: "v1",
     generateAudio: true,
     videoReference: {
       maxDurationSeconds: 15,
       maxImages: 8,
-      costMicro: 8_750_000,
-      priceMicro: 8_750_000,
+      costMicro: 875_000_000,
+      priceMicro: 875_000_000,
       tokenCostMicroPerMillion: 0,
       tokenPriceMicroPerMillion: 0,
     },
@@ -1131,8 +1131,8 @@ test("Ext preset upgrades an existing fixed-price request SKU to duration tiers"
   assert.equal(ext.minDuration, 4);
   assert.equal(ext.maxDuration, 30);
   assert.deepEqual(ext.requestPriceTiers, [
-    { minDuration: 4, maxDuration: 14, costMicro: 8_750_000, priceMicro: 8_750_000 },
-    { minDuration: 15, maxDuration: 30, costMicro: 17_500_000, priceMicro: 17_500_000 },
+    { minDuration: 4, maxDuration: 14, costMicro: 875_000_000, priceMicro: 875_000_000 },
+    { minDuration: 15, maxDuration: 30, costMicro: 1_750_000_000, priceMicro: 1_750_000_000 },
   ]);
 });
 
@@ -1171,7 +1171,7 @@ test("Ark Seedance 2.5 preset uses the official model and three explicitly price
     ["doubao-seedance-2-5-260628", "720p", 4, 30],
     ["doubao-seedance-2-5-260628", "1080p", 4, 30],
   ]);
-  assert.ok(saved.every((tier) => tier.billingUnit === "token" && tier.tokenPriceMicroPerMillion === 500_000));
+  assert.ok(saved.every((tier) => tier.billingUnit === "token" && tier.tokenPriceMicroPerMillion === 50_000_000));
   assert.ok(saved.every((tier) => tier.videoReference === undefined));
 });
 
@@ -1189,7 +1189,7 @@ test("enabling Ark Seedance 2.5 reference defaults to 30 seconds and saves the e
   await f.settle();
   const saved = JSON.parse(f.calls.find((call) => call.options).options.body)[0];
   assert.equal(saved.videoReference.maxDurationSeconds, 30);
-  assert.equal(saved.videoReference.tokenPriceMicroPerMillion, 2_000_000);
+  assert.equal(saved.videoReference.tokenPriceMicroPerMillion, 200_000_000);
 });
 
 test("Ark Seedance 2.5 preset explicitly repairs the previous invalid model without replacing existing prices", async () => {
@@ -1255,12 +1255,12 @@ test("Wan 3.0 presets save both models with exact resolution prices and referenc
   await f.settle();
   const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
   assert.deepEqual(saved.map((m) => [m.upstreamModel, m.resolutions[0], m.costMicro, m.priceMicro]), [
-    ["wan3.0-video", "480p", 230300, 350000],
-    ["wan3.0-video", "720p", 460600, 700000],
-    ["wan3.0-video", "1080p", 920500, 1400000],
-    ["wan3.0-video-prime", "480p", 359800, 476000],
-    ["wan3.0-video-prime", "720p", 720300, 980000],
-    ["wan3.0-video-prime", "1080p", 1440000, 1960000],
+    ["wan3.0-video", "480p", 23030000, 35000000],
+    ["wan3.0-video", "720p", 46060000, 70000000],
+    ["wan3.0-video", "1080p", 92050000, 140000000],
+    ["wan3.0-video-prime", "480p", 35980000, 47600000],
+    ["wan3.0-video-prime", "720p", 72030000, 98000000],
+    ["wan3.0-video-prime", "1080p", 144000000, 196000000],
   ]);
   assert.ok(saved.every((m) => m.minDuration === 2 && m.maxDuration === 30 && m.generateAudio));
   assert.ok(saved.every((m) => m.videoReference.maxDurationSeconds === 15 && m.videoReference.maxImages === 10));
@@ -1282,7 +1282,7 @@ test("Seedance Flash preset saves its token rates and distinct reference capacit
   assert.deepEqual(saved.map((m)=>[m.upstreamModel,m.resolutions[0],m.minDuration,m.maxDuration]),[
     ["doubao-seedance-2-5-flash-261115","480p",4,30], ["doubao-seedance-2-5-flash-261115","720p",4,30],
   ]);
-  assert.ok(saved.every((m)=>m.tokenCostMicroPerMillion===46_000_000 && m.tokenPriceMicroPerMillion===65_714_286 && m.videoReference.tokenCostMicroPerMillion===28_000_000 && m.videoReference.tokenPriceMicroPerMillion===40_000_000 && m.videoReference.maxDurationSeconds===30));
+  assert.ok(saved.every((m)=>m.tokenCostMicroPerMillion===4_600_000_000 && m.tokenPriceMicroPerMillion===6_571_428_600 && m.videoReference.tokenCostMicroPerMillion===2_800_000_000 && m.videoReference.tokenPriceMicroPerMillion===4_000_000_000 && m.videoReference.maxDurationSeconds===30));
   const draft=output.toDraft(saved[0]);
   assert.match(output.validateDrafts([{...draft,resolutions:["1080p"]}],[provider]),/Flash 仅支持 480p、720p/);
 });
@@ -1312,13 +1312,13 @@ test("both Tokon presets save seven token-priced tiers to the enabled video prov
     tier.upstreamModel, tier.resolutions[0], tier.tokenCostMicroPerMillion,
     tier.videoReference?.tokenCostMicroPerMillion,
   ]), [
-    [seedance20, "480p", 41_400_000, 25_200_000],
-    [seedance20, "720p", 41_400_000, 25_200_000],
-    [seedance20, "1080p", 45_900_000, 27_900_000],
-    [seedance20, "4k", 23_400_000, 14_400_000],
-    [seedance25, "480p", 63_000_000, 37_800_000],
-    [seedance25, "720p", 63_000_000, 37_800_000],
-    [seedance25, "1080p", 63_000_000, 37_800_000],
+    [seedance20, "480p", 4_140_000_000, 2_520_000_000],
+    [seedance20, "720p", 4_140_000_000, 2_520_000_000],
+    [seedance20, "1080p", 4_590_000_000, 2_790_000_000],
+    [seedance20, "4k", 2_340_000_000, 1_440_000_000],
+    [seedance25, "480p", 6_300_000_000, 3_780_000_000],
+    [seedance25, "720p", 6_300_000_000, 3_780_000_000],
+    [seedance25, "1080p", 6_300_000_000, 3_780_000_000],
   ]);
   for (const tier of saved) {
     assert.equal(tier.providerId, tokonProvider.id);
@@ -1376,7 +1376,7 @@ test("Seedream 5.5 saves and round trips input and pixel-tier prices", async()=>
   await f.settle();
   const saved=JSON.parse(f.calls.find((call)=>call.options).options.body);
   assert.equal(saved[0].upstreamModel,"doubao-seedream-5-5-261028");
-  assert.deepEqual(saved[0].imagePricing,{inputPriceMicro:71_429,inputCostMicro:50_000,outputTiers:[{maxPixels:2_610_000,priceMicro:185_715,costMicro:130_000},{maxPixels:4_630_000,priceMicro:328_572,costMicro:230_000}]});
+  assert.deepEqual(saved[0].imagePricing,{inputPriceMicro:7_142_900,inputCostMicro:5_000_000,outputTiers:[{maxPixels:2_610_000,priceMicro:18_571_500,costMicro:13_000_000},{maxPixels:4_630_000,priceMicro:32_857_200,costMicro:23_000_000}]});
   const imported=output.draftsFromJson(JSON.stringify(saved));
   assert.deepEqual(JSON.parse(JSON.stringify(output.toApiModel(imported[0]).imagePricing)),saved[0].imagePricing);
   assert.equal(output.validateDrafts(imported,[provider]),null);

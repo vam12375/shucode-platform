@@ -27,7 +27,7 @@ func TestToAPIsH3CatalogCapabilities(t *testing.T) {
 			m.Resolutions = []string{"2K", "768p"}
 		}
 		if upstream != "MiniMax-H3-Max-Turbo" {
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 		}
 		if err := ValidateModels([]Model{m}); err != nil {
 			t.Fatalf("%s rejected: %v", upstream, err)
@@ -58,13 +58,13 @@ func TestToAPIsH3CatalogCapabilities(t *testing.T) {
 		"turbo-reference": func(m *Model) {
 			m.UpstreamModel = "MiniMax-H3-Max-Turbo"
 			m.MinDuration = 4
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 		},
 		"too-long-reference": func(m *Model) {
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 16, MaxImages: 8, PriceMicro: 100_000}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 16, MaxImages: 8, PriceMicro: 10_000_000}
 		},
 		"reference-token-rate": func(m *Model) {
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000, TokenPriceMicroPerMillion: 5}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000, TokenPriceMicroPerMillion: 5}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestToAPIsH3DocumentedParametersAndInputModes(t *testing.T) {
 			}
 			t.Run(upstream+"/"+mode, func(t *testing.T) {
 				m := toapisH3FixtureModel(upstream)
-				m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+				m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 				if upstream == "MiniMax-H3-Max-Turbo" {
 					m.VideoReference = nil
 				}
@@ -169,7 +169,7 @@ func TestToAPIsH3InvalidInputsFailWithoutHTTP(t *testing.T) {
 	} {
 		m := toapisH3FixtureModel(tc.upstream)
 		m.GenerateAudio = tc.audio
-		m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+		m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 		var images []string
 		if tc.video != "" {
 			images = []string{"https://media.example.test/a.png"}
@@ -272,7 +272,7 @@ func TestToAPIsH3RestoredInvalidInputsFailBeforeAdmission(t *testing.T) {
 				case "turbo-reference":
 					v.Canvas.AssetIDs = []string{"a"}
 					v.Canvas.VideoReferences = []CanvasVideoReference{{AssetID: uuid.NewString(), ReferenceClipAssetID: uuid.NewString()}}
-					v.Models[0].VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+					v.Models[0].VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 				case "audio":
 					v.Models[0].GenerateAudio = true
 				}

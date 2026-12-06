@@ -58,7 +58,7 @@ func clientPaymentAccount(ctx context.Context, deps *Deps, user *store.UserRecor
 	}
 	personalView := clientAccountPublic(personal, user.ID, "个人余额")
 	if personalView == nil {
-		personalView = gin.H{"id": user.ID, "name": "个人余额", "quotaCredits": "0.000000", "usedCredits": "0.000000", "reservedCredits": "0.000000", "balanceCredits": "0.000000", "unlimited": false}
+		personalView = gin.H{"id": user.ID, "name": "个人余额", "quotaCredits": "0.00000000", "usedCredits": "0.00000000", "reservedCredits": "0.00000000", "balanceCredits": "0.00000000", "unlimited": false}
 	}
 	memberships, err := deps.Store.ListTeamsForUser(ctx, user.ID)
 	if err != nil {

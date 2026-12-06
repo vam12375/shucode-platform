@@ -1,3 +1,4 @@
+import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Minus, RefreshCw, TriangleAlert } from "lucide-react";
 import { api } from "../api.js";
@@ -168,7 +169,7 @@ const METRIC_DEFAULT_THRESHOLDS: Record<string, string> = {
 };
 
 function formatCredits(micro: number): string {
-  return (micro / 1_000_000).toLocaleString("en-US", {
+  return (micro / MICRO_CREDITS_PER_CREDIT).toLocaleString("en-US", {
     maximumFractionDigits: 4,
   });
 }
@@ -178,7 +179,7 @@ function formatCreditLabel(micro: number): string {
 }
 
 function formatMoney(micro: number, currency: string): string {
-  const value = micro / 1_000_000;
+  const value = micro / MICRO_CREDITS_PER_CREDIT;
   try {
     return new Intl.NumberFormat("en-US", {
       style: "currency",
@@ -288,7 +289,7 @@ export function OpsPage() {
   const latencySeries: ChartSeries[] = [{ key: "p95", label: "P95", color: "var(--accent)", kind: "line", format: (v) => `${v.toFixed(2)}s`, axisFormat: (v) => `${Math.round(v)}s` }, { key: "p50", label: "P50", color: "#3D93D6", kind: "line", format: (v) => `${v.toFixed(2)}s`, axisFormat: (v) => `${Math.round(v)}s` }];
 
   const creditsData: ChartDatum[] = useMemo(
-    () => series.map((row) => ({ label: row.bucketStart.slice(11, 16), credits: row.creditsMicro / 1_000_000 })),
+    () => series.map((row) => ({ label: row.bucketStart.slice(11, 16), credits: row.creditsMicro / MICRO_CREDITS_PER_CREDIT })),
     [series],
   );
   const creditsSeries: ChartSeries[] = useMemo(
@@ -430,7 +431,7 @@ export function OpsPage() {
         <div className="ops-live-metric"><p className="stat-label">请求 / 5 分钟</p><p className="stat-value">{latest?.requests.toLocaleString("en-US") ?? "—"}</p><div className="polar-ops-kpi-row">{change(latest?.requests, previousHour?.requests)}<PolarSparkline values={series.map((row) => row.requests)} width={120} area /></div></div>
         <div className="ops-live-metric"><p className="stat-label">错误数 / 5 分钟</p><p className="stat-value">{latest?.errors.toLocaleString("en-US") ?? "—"}</p><div className="polar-ops-kpi-row">{change(latest?.errors, previousHour?.errors, true)}<PolarSparkline values={series.map((row) => row.errors)} width={120} /></div></div>
         <div className="ops-live-metric"><p className="stat-label">P95 延迟</p><p className="stat-value">{latest?.p95LatencyMs == null ? "—" : (latest.p95LatencyMs / 1000).toFixed(2)}<small>s</small></p><div className="polar-ops-kpi-row">{change(latest?.p95LatencyMs, previousHour?.p95LatencyMs, true)}<PolarSparkline values={series.map((row) => row.p95LatencyMs === null ? null : row.p95LatencyMs / 1000)} width={120} /></div></div>
-        <div className="ops-live-metric"><p className="stat-label">窗口积分</p><p className="stat-value">{overview ? formatCredits(overview.creditsMicro) : "—"}<small>credit</small></p><div className="polar-ops-kpi-row"><span className="polar-ops-delta muted">实际结算</span><PolarSparkline values={series.map((row) => row.creditsMicro / 1_000_000)} width={120} /></div></div>
+        <div className="ops-live-metric"><p className="stat-label">窗口积分</p><p className="stat-value">{overview ? formatCredits(overview.creditsMicro) : "—"}<small>credit</small></p><div className="polar-ops-kpi-row"><span className="polar-ops-delta muted">实际结算</span><PolarSparkline values={series.map((row) => row.creditsMicro / MICRO_CREDITS_PER_CREDIT)} width={120} /></div></div>
       </section>
 
       <details className="polar-ops-window-summary"><summary>窗口汇总 <span>{overview ? `${overview.requests.toLocaleString("en-US")} 次请求 · ${successRate === null ? "—" : formatPct(successRate)} 成功 · ${overview.activeDevices} 台活跃设备` : "正在加载…"}</span></summary>

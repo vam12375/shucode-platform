@@ -37,14 +37,14 @@ func TestToAPIsModelCapabilitiesAndLimits(t *testing.T) {
 		}
 		if upstream == "seedance-2-5" {
 			m.Resolutions = []string{"480p", "720p", "1080p"}
-			m.BillingUnit, m.PriceMicro, m.TokenPriceMicroPerMillion = BillingUnitToken, 0, 70_000_000
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 0, TokenPriceMicroPerMillion: 42_000_000}
+			m.BillingUnit, m.PriceMicro, m.TokenPriceMicroPerMillion = BillingUnitToken, 0, 7_000_000_000
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 0, TokenPriceMicroPerMillion: 4_200_000_000}
 		}
 		if upstream == "kling-4.0" {
 			m.Resolutions = []string{"720p", "1080p"}
 		}
 		if upstream != "seedance-2-5" {
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 		}
 		if err := ValidateModels([]Model{m}); err != nil {
 			t.Fatalf("%s rejected: %v", upstream, err)
@@ -72,13 +72,13 @@ func TestToAPIsModelCapabilitiesAndLimits(t *testing.T) {
 		"automatic-duration": func(m *Model) { m.MinDuration, m.MaxDuration, m.Durations = 0, 0, []int{0} },
 		"short-enum":         func(m *Model) { m.MinDuration, m.MaxDuration, m.Durations = 0, 0, []int{2, 5} },
 		"long-reference": func(m *Model) {
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 16, MaxImages: 8, PriceMicro: 100_000}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 16, MaxImages: 8, PriceMicro: 10_000_000}
 		},
 		"reference-token-price": func(m *Model) {
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000, TokenPriceMicroPerMillion: 10}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000, TokenPriceMicroPerMillion: 10}
 		},
 		"reference-token-cost": func(m *Model) {
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000, TokenCostMicroPerMillion: 10}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000, TokenCostMicroPerMillion: 10}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -108,7 +108,7 @@ func TestToAPIsKlingCapabilitiesAndBody(t *testing.T) {
 	model.Resolutions = []string{"720p", "1080p"}
 	model.MinDuration, model.MaxDuration = 3, 30
 	model.GenerateAudio = false
-	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 10, PriceMicro: 1_320_000}
+	model.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 10, PriceMicro: 132_000_000}
 	if err := ValidateModels([]Model{model}); err != nil {
 		t.Fatalf("ValidateModels() = %v", err)
 	}
@@ -171,7 +171,7 @@ func TestToAPIsSubmitUsesDocumentedBodyAcrossInputs(t *testing.T) {
 			p := Provider{BaseURL: upstream.URL + "/v1/", Key: "fixture-key", Adapter: "toapis", Client: upstream.Client()}
 			m := toapisModel()
 			m.GenerateAudio = true
-			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+			m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 			id, err := p.CanvasVideo(context.Background(), m, CanvasRequest{Prompt: "fixture prompt", Resolution: "720p", AspectRatio: "auto", Duration: 5}, tc.images, tc.video)
 			if err != nil || id != "tsk_vid_fixture" {
 				t.Fatalf("submit id=%s err=%v", id, err)
@@ -402,7 +402,7 @@ func TestToAPIsWorkerReusesTaskAndSettlesOrRejectsWithoutResubmitting(t *testing
 			}
 			p = current(t, f, p)
 			if outcome == "completed" {
-				if posts != 2 || queries != 2 || p.ChargedMicro != 1_000_000 || p.Shots[0].OutputAssetID == "" || p.Shots[1].Status != "succeeded" {
+				if posts != 2 || queries != 2 || p.ChargedMicro != 100_000_000 || p.Shots[0].OutputAssetID == "" || p.Shots[1].Status != "succeeded" {
 					t.Fatalf("success p=%+v posts=%d queries=%d", p, posts, queries)
 				}
 			} else {
@@ -481,12 +481,12 @@ func testToAPIsOversizedReference(t *testing.T, upstream string) {
 		t.Fatal(err)
 	}
 	m.ID = "v"
-	m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 100_000}
+	m.VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 10_000_000}
 	raw, _ := json.Marshal([]Model{m})
 	if err = f.s.Repo.Store.SetConfigValue(ctx, ConfigKey, raw); err != nil {
 		t.Fatal(err)
 	}
-	p, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), CanvasRequest{Kind: "video", ModelID: "v", Prompt: "fixture", AssetIDs: []string{"a"}, VideoReferences: []CanvasVideoReference{{AssetID: sourceID, ReferenceClipAssetID: clipID}}, Resolution: m.Resolutions[0], AspectRatio: "16:9", Duration: 5, Count: 1, ExpectedQuoteMicro: 500_000, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture"})
+	p, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), CanvasRequest{Kind: "video", ModelID: "v", Prompt: "fixture", AssetIDs: []string{"a"}, VideoReferences: []CanvasVideoReference{{AssetID: sourceID, ReferenceClipAssetID: clipID}}, Resolution: m.Resolutions[0], AspectRatio: "16:9", Duration: 5, Count: 1, ExpectedQuoteMicro: 50_000_000, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}

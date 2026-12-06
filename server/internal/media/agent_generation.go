@@ -94,7 +94,7 @@ func (s *Service) ValidateAgentGeneration(ctx context.Context, team string, requ
 		unit = mediaVideoQuoteMicro(model, request.Resolution, request.AspectRatio, request.Duration)
 	}
 	total := unit * int64(request.Count)
-	if unit <= 0 || total <= 0 || total > 1_000_000_000 {
+	if unit <= 0 || total <= 0 || total > maxMediaQuoteMicro {
 		return Model{}, 0, ErrInvalid
 	}
 	if canvasPolicy != nil && canvasPolicy.MaxMediaQuoteMicroPerOperation != nil && total > *canvasPolicy.MaxMediaQuoteMicroPerOperation {

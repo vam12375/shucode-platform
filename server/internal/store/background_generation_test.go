@@ -13,7 +13,7 @@ import (
 
 func testFullPrechargeAndBackgroundJobs(t *testing.T, ctx context.Context, s PlatformStore) {
 	u := mustUser(t, ctx, s, "background@store.test")
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "background-precharge", QuotaCredits: "1.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "background-precharge", QuotaCredits: "1.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,12 +48,12 @@ func testFullPrechargeAndBackgroundJobs(t *testing.T, ctx context.Context, s Pla
 	}
 	id := <-ids
 	r, err := s.GetQuotaReservation(ctx, id)
-	if err != nil || r == nil || r.ReservedMicro != 1_000_000 {
+	if err != nil || r == nil || r.ReservedMicro != 100_000_000 {
 		t.Fatalf("锁内冻结全部余额: %+v %v", r, err)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	job := BackgroundGenerationJob{ReservationID: id, ResponseID: "resp_" + id, BaseURL: "https://example.invalid", TeamID: team.ID, UserID: u.ID,
-		Record:     UsageRecord{ID: uuid.NewString(), RequestID: id, TeamID: team.ID, UserID: u.ID, Model: "test", UpstreamModel: "test", CreditsMicro: 1_000_000, CreatedAt: now},
+		Record:     UsageRecord{ID: uuid.NewString(), RequestID: id, TeamID: team.ID, UserID: u.ID, Model: "test", UpstreamModel: "test", CreditsMicro: 100_000_000, CreatedAt: now},
 		NextPollAt: now, CreatedAt: now}
 	bad := job
 	bad.UserID = uuid.NewString()
@@ -83,7 +83,7 @@ func testFullPrechargeAndBackgroundJobs(t *testing.T, ctx context.Context, s Pla
 	}
 	record := job.Record
 	record.Status = UsageStatusOk
-	record.CreditsMicro = 200_000
+	record.CreditsMicro = 20_000_000
 	if err := s.SettleReservation(ctx, id, record); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func testFullPrechargeAndBackgroundJobs(t *testing.T, ctx context.Context, s Pla
 		t.Fatal(err)
 	}
 	usage, err := s.ListUsage(ctx, UsageFilter{TeamID: team.ID, RequestID: id})
-	if err != nil || len(usage) != 1 || usage[0].CreditsMicro != 200_000 {
+	if err != nil || len(usage) != 1 || usage[0].CreditsMicro != 20_000_000 {
 		t.Fatalf("补齐旧终态不得重新入账: %+v %v", usage, err)
 	}
 	got, err := s.FindBackgroundGeneration(ctx, team.ID, job.ResponseID)
@@ -129,7 +129,7 @@ func testFullPrechargeAndBackgroundJobs(t *testing.T, ctx context.Context, s Pla
 		t.Fatal("不能跨团队读取")
 	}
 	teamAfter, _ := s.GetTeam(ctx, team.ID)
-	if teamAfter.ReservedCredits != "0.000000" || teamAfter.UsedCredits != "0.200000" {
+	if teamAfter.ReservedCredits != "0.00000000" || teamAfter.UsedCredits != "0.20000000" {
 		t.Fatalf("扣实解冻: %+v", teamAfter)
 	}
 }

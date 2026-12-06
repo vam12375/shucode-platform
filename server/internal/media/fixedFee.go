@@ -9,8 +9,8 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
-const ReferenceImportFeeMicro int64 = 500_000
-const ReferenceAnalysisFeeMicro int64 = 1_000_000
+const ReferenceImportFeeMicro int64 = 50_000_000
+const ReferenceAnalysisFeeMicro int64 = 100_000_000
 
 // FixedFee 随操作意图持久化；重放必须沿用同一身份和锁定金额。
 type FixedFee struct {

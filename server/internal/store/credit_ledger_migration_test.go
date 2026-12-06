@@ -60,12 +60,12 @@ func TestCreditLedgerOpeningGrantMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	unchanged := makeTeam("12.345678", true)
+	unchanged := makeTeam("12.34567800", true)
 	zero := makeTeam("0", false)
 	adjusted := makeTeam("99", false)
 	// 相同时间戳按 id 选最早事实；后来额度不可被误当作开户额度。
 	adjust(adjusted, "00000000-0000-4000-8000-000000000002", "set_quota", "20", "99", at.Add(time.Hour))
-	adjust(adjusted, "00000000-0000-4000-8000-000000000001", "add_credit", "7.500001", "20", at.Add(time.Hour))
+	adjust(adjusted, "00000000-0000-4000-8000-000000000001", "add_credit", "7.50000100", "20", at.Add(time.Hour))
 	zeroOpening := makeTeam("4", false)
 	adjust(zeroOpening, uuid.NewString(), "add_credit", "0", "4", at.Add(time.Hour))
 	existing := makeTeam("8", false)
@@ -90,12 +90,12 @@ func TestCreditLedgerOpeningGrantMigration(t *testing.T) {
 		if err := s.pool.QueryRow(ctx, `SELECT old_quota_credits::text,new_quota_credits::text,created_at,actor_user_id::text,old_unlimited,new_unlimited FROM team_quota_adjustments WHERE team_id=$1::uuid AND action='initial_grant'`, team).Scan(&oldQuota, &quota, &createdAt, &actor, &oldUnlimited, &newUnlimited); err != nil {
 			t.Fatal(err)
 		}
-		if oldQuota != "0.000000" || quota != want || !createdAt.Equal(at) || actor != nil || oldUnlimited || newUnlimited != unlimited {
+		if oldQuota != "0.00000000" || quota != want || !createdAt.Equal(at) || actor != nil || oldUnlimited || newUnlimited != unlimited {
 			t.Fatalf("错误初始额度: old=%s new=%s at=%s actor=%v unlimited=%v/%v", oldQuota, quota, createdAt, actor, oldUnlimited, newUnlimited)
 		}
 	}
-	assertGrant(unchanged, "12.345678", true)
-	assertGrant(adjusted, "7.500001", false)
+	assertGrant(unchanged, "12.34567800", true)
+	assertGrant(adjusted, "7.50000100", false)
 	for _, team := range []string{zero, zeroOpening} {
 		var count int
 		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM team_quota_adjustments WHERE team_id=$1::uuid AND action='initial_grant'`, team).Scan(&count); err != nil || count != 0 {
@@ -104,7 +104,7 @@ func TestCreditLedgerOpeningGrantMigration(t *testing.T) {
 	}
 	var savedID, quota string
 	var savedAt time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT id::text,new_quota_credits::text,created_at FROM team_quota_adjustments WHERE team_id=$1::uuid AND action='initial_grant'`, existing).Scan(&savedID, &quota, &savedAt); err != nil || savedID != existingID || quota != "3.000000" || !savedAt.Equal(at.Add(time.Minute)) {
+	if err := s.pool.QueryRow(ctx, `SELECT id::text,new_quota_credits::text,created_at FROM team_quota_adjustments WHERE team_id=$1::uuid AND action='initial_grant'`, existing).Scan(&savedID, &quota, &savedAt); err != nil || savedID != existingID || quota != "3.00000000" || !savedAt.Equal(at.Add(time.Minute)) {
 		t.Fatalf("已有初始事实不得重写: %s %s %s %v", savedID, quota, savedAt, err)
 	}
 	// 即使重复执行 SQL 也不能重复入账，不能依赖迁移记账表掩盖幂等缺陷。
@@ -116,7 +116,7 @@ func TestCreditLedgerOpeningGrantMigration(t *testing.T) {
 		t.Fatalf("迁移丢失或重复历史事实: count=%d err=%v", count, err)
 	}
 	var currentQuota string
-	if err := s.pool.QueryRow(ctx, `SELECT quota_credits::text FROM teams WHERE id=$1::uuid`, adjusted).Scan(&currentQuota); err != nil || currentQuota != "99.000000" {
+	if err := s.pool.QueryRow(ctx, `SELECT quota_credits::text FROM teams WHERE id=$1::uuid`, adjusted).Scan(&currentQuota); err != nil || currentQuota != "99.00000000" {
 		t.Fatalf("回填不得改变当前额度: %s %v", currentQuota, err)
 	}
 }

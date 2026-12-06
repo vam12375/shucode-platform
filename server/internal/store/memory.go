@@ -318,9 +318,9 @@ func (s *memoryStore) CreateTeam(_ context.Context, input CreateTeamInput) (*Tea
 	record := TeamRecord{
 		ID:              uuid.NewString(),
 		Name:            name,
-		QuotaCredits:    numeric6(input.QuotaCredits),
-		UsedCredits:     "0.000000",
-		ReservedCredits: "0.000000",
+		QuotaCredits:    numeric8(input.QuotaCredits),
+		UsedCredits:     "0.00000000",
+		ReservedCredits: "0.00000000",
 		Unlimited:       input.Unlimited,
 		CreatedAt:       time.Now().UTC(),
 	}
@@ -328,7 +328,7 @@ func (s *memoryStore) CreateTeam(_ context.Context, input CreateTeamInput) (*Tea
 	s.members[record.ID] = map[string]struct{}{}
 	if micro, err := credits.ParseCreditsToMicro(record.QuotaCredits); err == nil && micro > 0 {
 		s.quotaAdjusts = append(s.quotaAdjusts, quotaAdjustmentRow{TeamQuotaAdjustmentView: TeamQuotaAdjustmentView{
-			ID: uuid.NewString(), Action: "initial_grant", OldQuotaCredits: "0.000000", NewQuotaCredits: record.QuotaCredits,
+			ID: uuid.NewString(), Action: "initial_grant", OldQuotaCredits: "0.00000000", NewQuotaCredits: record.QuotaCredits,
 			OldUnlimited: false, NewUnlimited: record.Unlimited, CreatedAt: record.CreatedAt,
 		}, TeamID: record.ID})
 	}
@@ -364,7 +364,7 @@ func applyTeamPatch(team *TeamRecord, patch UpdateTeamPatch) {
 		team.Name = *patch.Name
 	}
 	if patch.QuotaCredits != nil {
-		team.QuotaCredits = numeric6(*patch.QuotaCredits)
+		team.QuotaCredits = numeric8(*patch.QuotaCredits)
 	}
 	if patch.Unlimited != nil {
 		team.Unlimited = *patch.Unlimited
@@ -612,14 +612,25 @@ func memberKey(teamID, userID string) string {
 	return teamID + ":" + userID
 }
 
-// numeric6:把 numeric(18,6) 列语义带到内存实现——写入即按 6 位小数定点,
-// 读取时与 Postgres ::text 输出一致(否则跨实现对比会因 "0.3" vs "0.300000" 漂移)。
-func numeric6(value string) string {
+// numeric8:把 numeric(18,8) 的 credit 金额列语义带到内存实现——写入即按 8 位小数定点,
+// 读取时与 Postgres ::text 输出一致(否则跨实现对比会因 "0.3" vs "0.30000000" 漂移)。
+func numeric8(value string) string {
 	micro, err := credits.ParseCreditsToMicro(value)
 	if err != nil {
 		return value
 	}
 	return credits.FormatMicroCredits(micro)
+}
+
+// numeric6:价格与倍率仍是 numeric(18,6)——它们是费率而非账本金额,保持 6 位。
+func numeric6(value string) string {
+	scaled, err := credits.ParseCreditsToMicro(value)
+	if err != nil {
+		return value
+	}
+	// 与 Postgres numeric(18,6) 一致：按 6 位小数定点(舍入到 1e-6)，多出的 2 位补零。
+	rounded := (scaled + 50) / 100
+	return fmt.Sprintf("%d.%06d", rounded/1_000_000, rounded%1_000_000)
 }
 
 func cloneUser(u *UserRecord) *UserRecord          { c := *u; c.DisabledAt = copyTime(u.DisabledAt); return &c }

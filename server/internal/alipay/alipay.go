@@ -119,7 +119,7 @@ func (c *Client) PagePayURL(outTradeNo, subject string, amountFen int64, mobile 
 	if !orderNumberPattern.MatchString(outTradeNo) || subject == "" || len(subject) > 256 {
 		return "", errors.New("alipay: invalid order fields")
 	}
-	if amountFen <= 0 || amountFen > 99_999_999_999_999 {
+	if amountFen <= 0 || amountFen > 999_999_999_999 {
 		return "", errors.New("alipay: amount must be positive")
 	}
 	if expiresAt.IsZero() {

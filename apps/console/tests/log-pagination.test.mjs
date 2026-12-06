@@ -81,7 +81,7 @@ async function mount(kind, loader, metadataLoader, seriesLoader, rangeLoader) {
         }
         throw new Error(`Unexpected fixture API ${path}`);
       } };
-      if (name === "@shucode-platform/contracts/credits") return { MICRO_CREDITS_PER_CREDIT: 1_000_000, formatCreditsDisplay: String };
+      if (name === "@shucode-platform/contracts/credits") return { MICRO_CREDITS_PER_CREDIT: 100_000_000, formatCreditsDisplay: String };
       if (name === "../usage-costs.js") return costs;
       if (name === "../usage-reasoning.js") return reasoning;
       if (name === "../time.js") return time;
@@ -268,9 +268,9 @@ test("Usage: each stacked model layer comes from its own real bucket query", asy
   const bucket = (hour, creditsMicro, cacheReadTokens = 0, inputTokens = 0) => ({ bucketStart: `2026-10-10T${hour}:00:00`, requests: 1, creditsMicro, cacheReadTokens, inputTokens, cacheCreationTokens: 0 });
   const ui = await mount("Usage", undefined, undefined, (params) => {
     if (params.get("from") !== "2026-10-09T16:00:00") return { series: [] };
-    if (params.get("model") === "gpt-a") return { series: [bucket("00", 1_000_000), bucket("01", 4_000_000)] };
-    if (params.get("model") === "claude-b") return { series: [bucket("00", 5_000_000), bucket("01", 1_000_000)] };
-    return { series: [bucket("00", 6_000_000, 3, 7), bucket("01", 5_000_000, 9, 1)] };
+    if (params.get("model") === "gpt-a") return { series: [bucket("00", 100_000_000), bucket("01", 400_000_000)] };
+    if (params.get("model") === "claude-b") return { series: [bucket("00", 500_000_000), bucket("01", 100_000_000)] };
+    return { series: [bucket("00", 600_000_000, 3, 7), bucket("01", 500_000_000, 9, 1)] };
   }, (params) => ({ records: [], nextCursor: null, costSummary: null,
     aggregates: params.get("from") === "2026-10-09T16:00:00" ? [{ model: "gpt-a", modelDisplayName: "模型 A" }, { model: "claude-b", modelDisplayName: "模型 B" }] : [] }));
   const listCalls = ui.calls.length;

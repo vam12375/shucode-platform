@@ -109,7 +109,7 @@ type SessionRecord struct {
 type TeamRecord struct {
 	ID              string
 	Name            string
-	QuotaCredits    string // numeric(18,6) 定点字符串。
+	QuotaCredits    string // numeric(18,8) 定点字符串。
 	UsedCredits     string
 	ReservedCredits string
 	Unlimited       bool
@@ -323,7 +323,7 @@ const (
 )
 
 // TeamCreditDebtLimitMicro is the finite team's maximum allowed credit overdraft.
-const TeamCreditDebtLimitMicro int64 = 10_000
+const TeamCreditDebtLimitMicro int64 = 1_000_000
 
 // ReserveResult:原子预留结果，调用方据此区分余额、预算、状态拒绝与重复请求。
 type ReserveResult string

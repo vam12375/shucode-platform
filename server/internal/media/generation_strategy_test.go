@@ -9,7 +9,7 @@ import (
 func wholeDurationFixture(durations []int, maxDuration int) (Brief, Plan, []Model) {
 	b, p, models := storyFixture()
 	b.GenerationPolicy = "whole-first"
-	b.MaxCreditsMicro = 100_000_000
+	b.MaxCreditsMicro = 10_000_000_000
 	b.Duration = 0
 	models[0].MinDuration, models[0].MaxDuration = 4, maxDuration
 	first := p.Shots[0]

@@ -36,7 +36,7 @@ func seedCanvasArchiveProject(t *testing.T, f *apiFixture, team string, actor te
 	if err := f.deps.Media.Repo.AddAsset(ctx, team, source); err != nil {
 		t.Fatal(err)
 	}
-	p := &media.Project{ID: uuid.NewString(), Version: 1, TeamID: team, UserID: actor.userID, DeviceID: actor.deviceID, Status: "completed", Canvas: &media.CanvasRequest{Kind: "image", ModelID: "image-fixture", Prompt: "a lake", AssetIDs: []string{}, Resolution: "2K", AspectRatio: "16:9", ExpectedQuoteMicro: 100000, Count: 1, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture"}, Shots: []media.Shot{{Status: "succeeded", OutputAssetID: id, ChargedMicro: 100000, QuoteMicro: 100000}}, OutputAssetID: id, QuoteMicro: 100000, ChargedMicro: 100000, CreatedAt: source.CreatedAt, UpdatedAt: source.CreatedAt}
+	p := &media.Project{ID: uuid.NewString(), Version: 1, TeamID: team, UserID: actor.userID, DeviceID: actor.deviceID, Status: "completed", Canvas: &media.CanvasRequest{Kind: "image", ModelID: "image-fixture", Prompt: "a lake", AssetIDs: []string{}, Resolution: "2K", AspectRatio: "16:9", ExpectedQuoteMicro: 10_000_000, Count: 1, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture"}, Shots: []media.Shot{{Status: "succeeded", OutputAssetID: id, ChargedMicro: 10_000_000, QuoteMicro: 10_000_000}}, OutputAssetID: id, QuoteMicro: 10_000_000, ChargedMicro: 10_000_000, CreatedAt: source.CreatedAt, UpdatedAt: source.CreatedAt}
 	if err := f.deps.Media.Repo.Index(ctx, media.ProjectKey(team, p.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -304,13 +304,13 @@ func TestCanvasGenerationCompletesWithAutomaticTeamAssetsAndSingleCharge(t *test
 	f.deps.Media.Provider = func(context.Context, media.Model) (media.Provider, error) {
 		return media.Provider{BaseURL: upstream.URL, Client: upstream.Client()}, nil
 	}
-	model := media.Model{ID: "image-fixture", Name: "image", Kind: "image", Adapter: "ark", ProviderID: uuid.NewString(), UpstreamModel: "image-fixture", PriceMicro: 100000, PriceVersion: "v1"}
+	model := media.Model{ID: "image-fixture", Name: "image", Kind: "image", Adapter: "ark", ProviderID: uuid.NewString(), UpstreamModel: "image-fixture", PriceMicro: 10_000_000, PriceVersion: "v1"}
 	models, _ := json.Marshal([]media.Model{model})
 	if err := f.store.SetConfigValue(ctx, media.ConfigKey, models); err != nil {
 		t.Fatal(err)
 	}
 	id := uuid.NewString()
-	input := media.CanvasRequest{Kind: "image", ModelID: model.ID, Prompt: "a calm lake", AssetIDs: []string{}, Resolution: "2K", AspectRatio: "16:9", Count: 2, ExpectedQuoteMicro: 200000, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture"}
+	input := media.CanvasRequest{Kind: "image", ModelID: model.ID, Prompt: "a calm lake", AssetIDs: []string{}, Resolution: "2K", AspectRatio: "16:9", Count: 2, ExpectedQuoteMicro: 20_000_000, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture"}
 	body, _ := json.Marshal(map[string]any{"id": id, "request": input})
 	response := teamAssetTestRequest(f, author, http.MethodPost, "/api/v1/media/generations", "application/json", bytes.NewReader(body))
 	if response.Code != 200 {
@@ -320,7 +320,7 @@ func TestCanvasGenerationCompletesWithAutomaticTeamAssetsAndSingleCharge(t *test
 		f.deps.Media.Tick(ctx)
 	}
 	p, err := f.deps.Media.Repo.Get(ctx, team, id)
-	if err != nil || p.Status != "completed" || len(p.TeamAssetArchives) != 2 || p.ChargedMicro != 200000 || submissions.Load() != 2 {
+	if err != nil || p.Status != "completed" || len(p.TeamAssetArchives) != 2 || p.ChargedMicro != 20_000_000 || submissions.Load() != 2 {
 		t.Fatalf("generation/archive lifecycle: %+v submissions=%d err=%v", p, submissions.Load(), err)
 	}
 	page := teamAssetTestDecodePage(t, teamAssetTestRequest(f, viewer, http.MethodGet, "/api/v1/team-assets", "", nil))
@@ -336,7 +336,7 @@ func TestCanvasGenerationCompletesWithAutomaticTeamAssetsAndSingleCharge(t *test
 		f.deps.Media.Tick(ctx)
 	}
 	ledger, _ := f.store.GetTeam(ctx, team)
-	if ledger.UsedCredits != "0.200000" || submissions.Load() != 2 {
+	if ledger.UsedCredits != "0.20000000" || submissions.Load() != 2 {
 		t.Fatalf("archive retriggered generation/charge: %+v calls=%d", ledger, submissions.Load())
 	}
 }

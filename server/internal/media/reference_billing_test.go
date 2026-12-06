@@ -79,7 +79,7 @@ func referenceBillingFixture(t *testing.T) (*fixture, *atomic.Int64, []byte) {
 func referenceBillingState(t *testing.T, f *fixture, expected string, count int) {
 	t.Helper()
 	team, err := f.s.Repo.Store.GetTeam(context.Background(), f.team)
-	if err != nil || team.UsedCredits != expected || team.ReservedCredits != "0.000000" {
+	if err != nil || team.UsedCredits != expected || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("unexpected ledger balance: %+v %v", team, err)
 	}
 	usage, err := f.s.Repo.Store.ListUsage(context.Background(), store.UsageFilter{TeamID: f.team})
@@ -100,7 +100,7 @@ func TestReferenceImportFixedFeeAndFreeLocalUpload(t *testing.T) {
 	if err != nil || local.SourceURL != "" {
 		t.Fatalf("local upload: %+v %v", local, err)
 	}
-	referenceBillingState(t, f, "0.000000", 0)
+	referenceBillingState(t, f, "0.00000000", 0)
 	// 读取/选择团队原件只访问资产投影，不触发收费或解析。
 	if _, err = f.s.Repo.Assets(ctx, f.team); err != nil || calls.Load() != 0 {
 		t.Fatal("team asset selection unexpectedly parsed")
@@ -110,12 +110,12 @@ func TestReferenceImportFixedFeeAndFreeLocalUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	referenceBillingState(t, f, "0.500000", 1)
+	referenceBillingState(t, f, "0.50000000", 1)
 	again, err := f.s.ImportReference(ctx, f.team, f.user, id, "https://example.test/video")
 	if err != nil || again.ID != asset.ID || calls.Load() != 1 {
 		t.Fatalf("import replay: %+v %v calls=%d", again, err, calls.Load())
 	}
-	referenceBillingState(t, f, "0.500000", 1)
+	referenceBillingState(t, f, "0.50000000", 1)
 }
 
 func TestReferenceImportAdmissionRejectsBeforeParserAndDoesNotFreeze(t *testing.T) {
@@ -127,15 +127,15 @@ func TestReferenceImportAdmissionRejectsBeforeParserAndDoesNotFreeze(t *testing.
 			expected := "budget_exhausted"
 			switch kind {
 			case "balance":
-				quota := "0.499999"
+				quota := "0.49999900"
 				_, err = f.s.Repo.Store.UpdateTeam(ctx, f.team, store.UpdateTeamPatch{QuotaCredits: &quota})
 				expected = "insufficient_credits"
 			case "daily-budget":
-				_, err = f.s.Repo.Store.SaveTeamPolicy(ctx, store.TeamPolicyRecord{TeamID: f.team, DailyBudgetCredits: "0.499999"})
+				_, err = f.s.Repo.Store.SaveTeamPolicy(ctx, store.TeamPolicyRecord{TeamID: f.team, DailyBudgetCredits: "0.49999900"})
 			case "monthly-budget":
-				_, err = f.s.Repo.Store.SaveTeamPolicy(ctx, store.TeamPolicyRecord{TeamID: f.team, MonthlyBudgetCredits: "0.499999"})
+				_, err = f.s.Repo.Store.SaveTeamPolicy(ctx, store.TeamPolicyRecord{TeamID: f.team, MonthlyBudgetCredits: "0.49999900"})
 			case "member-budget":
-				limit := "0.499999"
+				limit := "0.49999900"
 				_, err = f.s.Repo.Store.UpdateTeamMember(ctx, f.team, f.user, store.TeamMemberPatch{MonthlyBudgetCredits: &limit})
 			case "inactive":
 				disabled := time.Now().UTC()
@@ -148,7 +148,7 @@ func TestReferenceImportAdmissionRejectsBeforeParserAndDoesNotFreeze(t *testing.
 			if _, err = f.s.ImportReference(ctx, f.team, f.user, uuid.NewString(), "https://example.test/video"); err == nil || err.Error() != expected || calls.Load() != 0 {
 				t.Fatalf("admission must precede paid call: %v calls=%d", err, calls.Load())
 			}
-			referenceBillingState(t, f, "0.000000", 0)
+			referenceBillingState(t, f, "0.00000000", 0)
 		})
 	}
 }
@@ -174,7 +174,7 @@ func TestReferenceImportFailureClosesIdentityWithoutCharge(t *testing.T) {
 			if _, err := f.s.ImportReference(ctx, f.team, f.user, id, "https://example.test/video"); err == nil {
 				t.Fatal("failure unexpectedly succeeded")
 			}
-			referenceBillingState(t, f, "0.000000", 0)
+			referenceBillingState(t, f, "0.00000000", 0)
 			fee := newFixedFee(f.team, f.user, "media:source-import:"+id, "media:source-import", ReferenceImportFeeMicro)
 			identity, err := f.s.Repo.Store.GetQuotaReservation(ctx, fee.ID)
 			if err != nil || identity == nil || identity.Status != store.ReservationReleased {
@@ -231,7 +231,7 @@ func TestReferenceImportRecoversPendingWithoutReparseOrReprice(t *testing.T) {
 				t.Fatal("unsettled asset was published")
 			}
 			// 模拟另一 API 实例：无解析器配置，价格也已改变，只能沿用持久产物/锁价恢复。
-			nextPrice, _ := json.Marshal(ReferencePricing{SnapAnyImportMicro: 900_000, AnalysisMicro: ReferenceAnalysisFeeMicro})
+			nextPrice, _ := json.Marshal(ReferencePricing{SnapAnyImportMicro: 90_000_000, AnalysisMicro: ReferenceAnalysisFeeMicro})
 			if err = faults.SetConfigValue(ctx, ReferencePricingKey, nextPrice); err != nil {
 				t.Fatal(err)
 			}
@@ -241,7 +241,7 @@ func TestReferenceImportRecoversPendingWithoutReparseOrReprice(t *testing.T) {
 			if err != nil || asset.ID != operation.AssetID || asset.Checksum == "" || asset.DurationSeconds != 7.3 || calls.Load() != 1 {
 				t.Fatalf("pending replay: %+v %v calls=%d", asset, err, calls.Load())
 			}
-			referenceBillingState(t, f, "0.500000", 1)
+			referenceBillingState(t, f, "0.50000000", 1)
 		})
 	}
 }
@@ -271,7 +271,7 @@ func TestReferenceImportConcurrentReplaysSettleAndPublishOnce(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("provider called %d times", calls.Load())
 	}
-	referenceBillingState(t, f, "0.500000", 1)
+	referenceBillingState(t, f, "0.50000000", 1)
 	assets, _ := f.s.Repo.Assets(ctx, f.team)
 	if len(assets) != 2 {
 		t.Fatalf("published duplicate assets: %d", len(assets))
@@ -285,7 +285,7 @@ func TestReferenceImportConcurrentClaimsCallParserOnce(t *testing.T) {
 	base := f.s.SourceParser.Client.Transport
 	f.s.SourceParser.Client.Transport = referenceTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() == SnapAnyExtractURL {
-			referenceBillingState(t, f, "0.000000", 0)
+			referenceBillingState(t, f, "0.00000000", 0)
 			close(entered)
 			<-finish
 		}
@@ -316,7 +316,7 @@ func TestReferenceImportConcurrentClaimsCallParserOnce(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("provider called %d times", calls.Load())
 	}
-	referenceBillingState(t, f, "0.500000", 1)
+	referenceBillingState(t, f, "0.50000000", 1)
 }
 
 func TestReferenceImportMissingPendingFileDoesNotCharge(t *testing.T) {
@@ -338,7 +338,7 @@ func TestReferenceImportMissingPendingFileDoesNotCharge(t *testing.T) {
 	if _, err := f.s.ImportReference(ctx, f.team, f.user, id, "https://example.test/video"); err == nil || err.Error() != "source_import_unavailable" || calls.Load() != 1 {
 		t.Fatalf("missing file was delivered or reparsed: %v", err)
 	}
-	referenceBillingState(t, f, "0.000000", 0)
+	referenceBillingState(t, f, "0.00000000", 0)
 }
 
 func TestFixedFeeRejectsIdentityCollisionAndOtherTerminalUsage(t *testing.T) {
@@ -395,11 +395,11 @@ func TestReferenceImportLegacySuccessIsNotCharged(t *testing.T) {
 	if err != nil || got.ID != asset.ID || calls.Load() != 0 {
 		t.Fatalf("legacy replay: %+v %v", got, err)
 	}
-	referenceBillingState(t, f, "0.000000", 0)
+	referenceBillingState(t, f, "0.00000000", 0)
 }
 
 func TestReferenceImportUsesConfiguredAndZeroPrice(t *testing.T) {
-	for _, price := range []int64{250_000, 0} {
+	for _, price := range []int64{25_000_000, 0} {
 		f, calls, _ := referenceBillingFixture(t)
 		ctx := context.Background()
 		raw, _ := json.Marshal(ReferencePricing{SnapAnyImportMicro: price, AnalysisMicro: ReferenceAnalysisFeeMicro})

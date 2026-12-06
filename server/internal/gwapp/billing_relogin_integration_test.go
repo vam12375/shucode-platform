@@ -107,7 +107,7 @@ func TestBillingReloginThroughAPIAndGateway(t *testing.T) {
 		t.Fatalf("continue old session: %d %s", rec.Code, rec.Body.String())
 	}
 	charged, err := f.store.GetTeam(ctx, personal.ID)
-	if err != nil || charged.UsedCredits != "0.001560" || f.team().UsedCredits != "0.000000" {
+	if err != nil || charged.UsedCredits != "0.00156000" || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("wrong wallet charged: %+v %v", charged, err)
 	}
 	if rec := request("GET", "/api/v1/media/overview", newToken, bindingID, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), personal.ID) {

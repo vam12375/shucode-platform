@@ -19,7 +19,7 @@ func TestPaymentAPIOrderListPaginationAndScope(t *testing.T) {
 	created := time.Date(2026, 11, 2, 0, 0, 0, 123456000, time.UTC)
 	insert := func(userID, teamID string, target store.PaymentTargetType, targetID string, n int) {
 		t.Helper()
-		_, err := f.store.CreatePaymentOrder(ctx, store.PaymentOrderRecord{ID: uuid.NewString(), ConfigurationID: uuid.NewString(), OutTradeNo: fmt.Sprintf("list-%d", n), Provider: store.PaymentProviderAlipay, TargetType: target, TargetID: targetID, TeamID: teamID, UserID: userID, AppID: "2026000000000001", SellerID: "2088000000000001", AmountFen: 100, CreditMicro: 1000000, Subject: "test recharge", CreatedAt: created, ExpiresAt: created.Add(30 * time.Minute)})
+		_, err := f.store.CreatePaymentOrder(ctx, store.PaymentOrderRecord{ID: uuid.NewString(), ConfigurationID: uuid.NewString(), OutTradeNo: fmt.Sprintf("list-%d", n), Provider: store.PaymentProviderAlipay, TargetType: target, TargetID: targetID, TeamID: teamID, UserID: userID, AppID: "2026000000000001", SellerID: "2088000000000001", AmountFen: 100, CreditMicro: 100_000_000, Subject: "test recharge", CreatedAt: created, ExpiresAt: created.Add(30 * time.Minute)})
 		if err != nil {
 			t.Fatal(err)
 		}

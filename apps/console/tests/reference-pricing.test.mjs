@@ -9,7 +9,7 @@ const source = await readFile(new URL("../src/pages/ReferencePricing.tsx", impor
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const initialPricing = { snapAnyImportMicro: 500000, analysisMicro: 1000000 };
+const initialPricing = { snapAnyImportMicro: 50_000_000, analysisMicro: 100_000_000 };
 
 // 直接执行组件的事件与实际 credit helpers，覆盖价格写入和回显的数值边界。
 async function mount(initial = initialPricing, loadError = null) {
@@ -91,7 +91,7 @@ const submit = (tree) => elements(tree, "form")[0].props.onSubmit({ preventDefau
 const edit = (ui, index, value) => inputs(ui.render())[index].props.onChange({ target: { value } });
 
 test("reference prices come from GET and explain the inclusive analysis price and locked operations", async () => {
-  const ui = await mount({ snapAnyImportMicro: 750000, analysisMicro: 2000000 });
+  const ui = await mount({ snapAnyImportMicro: 75_000_000, analysisMicro: 200_000_000 });
   const tree = ui.render();
   assert.equal(ui.calls[0].path, "/media/reference-pricing");
   assert.deepEqual(inputs(tree).map((input) => input.props.value), ["0.75", "2"]);
@@ -102,20 +102,20 @@ test("reference prices come from GET and explain the inclusive analysis price an
 
 test("free and six-decimal prices save as integer micro and successful writes display the authority response", async () => {
   const ui = await mount();
-  ui.setMutation(async () => ({ snapAnyImportMicro: 0, analysisMicro: 1234567 }));
+  ui.setMutation(async () => ({ snapAnyImportMicro: 0, analysisMicro: 123_456_700 }));
   edit(ui, 0, "0");
   edit(ui, 1, " 2.123456 ");
   submit(ui.render());
   const tree = await ui.settle();
   assert.equal(ui.calls[1].options.method, "PUT");
-  assert.deepEqual(JSON.parse(ui.calls[1].options.body), { snapAnyImportMicro: 0, analysisMicro: 2123456 });
+  assert.deepEqual(JSON.parse(ui.calls[1].options.body), { snapAnyImportMicro: 0, analysisMicro: 212_345_600 });
   assert.deepEqual(inputs(tree).map((input) => input.props.value), ["0", "1.234567"]);
   assert.equal(elements(tree, "button")[0].props.disabled, true);
   assert.match(text(tree), /SnapAny 导入 0 credit/);
 });
 
 test("invalid, negative, over-precision, exponential and unsafe prices never issue a PUT", async () => {
-  for (const value of ["", "-1", "0.0000001", "1e6", "9007199254.740992", "100000000000000000000"]) {
+  for (const value of ["", "-1", "0.000000001", "1e6", "90071992.54740992", "100000000000000000000"]) {
     const ui = await mount();
     edit(ui, 0, value);
     submit(ui.render());
@@ -127,16 +127,16 @@ test("invalid, negative, over-precision, exponential and unsafe prices never iss
 });
 
 test("the maximum safe micro price round-trips exactly despite floating-point helper rounding", async () => {
-  const ui = await mount({ snapAnyImportMicro: Number.MAX_SAFE_INTEGER, analysisMicro: 1 });
-  assert.deepEqual(inputs(ui.render()).map((input) => input.props.value), ["9007199254.740991", "0.000001"]);
-  edit(ui, 1, "9007199254.740991");
+  const ui = await mount({ snapAnyImportMicro: Number.MAX_SAFE_INTEGER, analysisMicro: 100 });
+  assert.deepEqual(inputs(ui.render()).map((input) => input.props.value), ["90071992.54740991", "0.000001"]);
+  edit(ui, 1, "90071992.54740991");
   submit(ui.render());
   await ui.settle();
   assert.deepEqual(JSON.parse(ui.calls[1].options.body), {
     snapAnyImportMicro: Number.MAX_SAFE_INTEGER,
     analysisMicro: Number.MAX_SAFE_INTEGER,
   });
-  assert.deepEqual(inputs(ui.render()).map((input) => input.props.value), ["9007199254.740991", "9007199254.740991"]);
+  assert.deepEqual(inputs(ui.render()).map((input) => input.props.value), ["90071992.54740991", "90071992.54740991"]);
 });
 
 test("pending writes disable editing and reject duplicate submission; failures retain the current price and retry draft", async () => {

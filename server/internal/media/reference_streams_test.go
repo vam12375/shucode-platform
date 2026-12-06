@@ -96,7 +96,7 @@ func TestReferenceSplitStreamsImportRealAudioAndVideoAndReplayOnce(t *testing.T)
 	if err != nil || again.ID != asset.ID || parsed.Load() != 1 || downloaded.Load() != 2 {
 		t.Fatalf("replay=%+v err=%v parsed=%d downloaded=%d", again, err, parsed.Load(), downloaded.Load())
 	}
-	referenceBillingState(t, f, "0.500000", 1)
+	referenceBillingState(t, f, "0.50000000", 1)
 	assertReferenceStreamsClean(t, f)
 }
 
@@ -150,7 +150,7 @@ func TestReferenceSplitStreamsRejectBadAudioMismatchRedirectAndCancellationWitho
 			if _, err := f.s.ImportReference(context.Background(), f.team, f.user, id, "https://b23.tv/fixture"); err == nil || parsed.Load() != 1 || downloaded.Load() > 2 {
 				t.Fatalf("failure repeated paid parse=%d download=%d err=%v", parsed.Load(), downloaded.Load(), err)
 			}
-			referenceBillingState(t, f, "0.000000", 0)
+			referenceBillingState(t, f, "0.00000000", 0)
 			assertReferenceStreamsClean(t, f)
 		})
 	}
@@ -183,7 +183,7 @@ func TestReferenceImportMissingMediaDependenciesFailsBeforePaidParser(t *testing
 	if _, err := f.s.ImportReference(context.Background(), f.team, f.user, uuid.NewString(), "https://b23.tv/fixture"); err == nil || err.Error() != "source_media_dependencies_missing" || parsed.Load() != 0 {
 		t.Fatalf("missing dependency paid parser=%d err=%v", parsed.Load(), err)
 	}
-	referenceBillingState(t, f, "0.000000", 0)
+	referenceBillingState(t, f, "0.00000000", 0)
 }
 
 func TestReferenceImportStorageFailureFailsBeforePaidParser(t *testing.T) {
@@ -195,7 +195,7 @@ func TestReferenceImportStorageFailureFailsBeforePaidParser(t *testing.T) {
 	if _, err := f.s.ImportReference(context.Background(), f.team, f.user, uuid.NewString(), "https://b23.tv/fixture"); err == nil || err.Error() != "source_import_save_failed" || parsed.Load() != 0 {
 		t.Fatalf("storage failure paid parser=%d err=%v", parsed.Load(), err)
 	}
-	referenceBillingState(t, f, "0.000000", 0)
+	referenceBillingState(t, f, "0.00000000", 0)
 }
 
 func TestReferenceSplitStreamsBoundedChunkedDownloadAndPublicNetworkBoundary(t *testing.T) {

@@ -78,15 +78,15 @@ func runQuotaRequestSuite(t *testing.T, s PlatformStore) {
 			t.Fatalf("审批必须只能成功一次 approved=%d reviewed=%d", approved.Load(), reviewed.Load())
 		}
 		updated, err := s.GetTeam(ctx, team.ID)
-		if err != nil || updated.QuotaCredits != "7.500000" || !updated.Unlimited {
+		if err != nil || updated.QuotaCredits != "7.50000000" || !updated.Unlimited {
 			t.Fatalf("额度只能增加一次且保留unlimited: %+v %v", updated, err)
 		}
 		flows, err := s.ListQuotaAdjustments(ctx, team.ID, 10)
-		if err != nil || len(flows) != 1 || flows[0].OldQuotaCredits != "5.000000" || flows[0].NewQuotaCredits != "7.500000" || flows[0].Action != "approve_quota_request" {
+		if err != nil || len(flows) != 1 || flows[0].OldQuotaCredits != "5.00000000" || flows[0].NewQuotaCredits != "7.50000000" || flows[0].Action != "approve_quota_request" {
 			t.Fatalf("审批与额度流水必须同事务: %+v %v", flows, err)
 		}
 		records, err := s.ListQuotaRequests(ctx, team.ID)
-		if err != nil || len(records) != 1 || records[0].ReviewedAt == nil || records[0].ReviewedBy != root.ID || records[0].AmountCredits != "2.500000" {
+		if err != nil || len(records) != 1 || records[0].ReviewedAt == nil || records[0].ReviewedBy != root.ID || records[0].AmountCredits != "2.50000000" {
 			t.Fatalf("审批记录: %+v %v", records, err)
 		}
 		*records[0].ReviewedAt = now.Add(time.Hour)
@@ -115,29 +115,29 @@ func runQuotaRequestSuite(t *testing.T, s PlatformStore) {
 		}
 		updated, _ := s.GetTeam(ctx, team.ID)
 		flows, _ := s.ListQuotaAdjustments(ctx, team.ID, 10)
-		if updated.QuotaCredits != "5.000000" || len(flows) != 0 {
+		if updated.QuotaCredits != "5.00000000" || len(flows) != 0 {
 			t.Fatalf("拒绝不能增额或写资金流水: %+v %+v", updated, flows)
 		}
 	})
 	t.Run("invalid-amounts-and-overflow", func(t *testing.T) {
 		team, _, request := fixture(t, "limits")
-		for _, amount := range []string{"0", "-1", "1000000000000", "999999999999.9999999", "1e3", "NaN"} {
+		for _, amount := range []string{"0", "-1", "1000000000000", "999999999999.9999999", "10000000000", "1.123456789", "1e3", "NaN"} {
 			request.AmountCredits = amount
 			if err := s.CreateQuotaRequest(ctx, request); !errors.Is(err, ErrQuotaRequestInvalid) {
 				t.Fatalf("非法金额 %q 应拒绝: %v", amount, err)
 			}
 		}
-		request.AmountCredits = "999999999999.999999"
+		request.AmountCredits = "9999999999.99999900"
 		if err := s.CreateQuotaRequest(ctx, request); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.ReviewQuotaRequest(ctx, request.ID, root.ID, "approve", "", time.Now()); !errors.Is(err, ErrQuotaRequestInvalid) {
-			t.Fatalf("新增额度溢出 numeric(18,6) 应拒绝: %v", err)
+			t.Fatalf("新增额度溢出 numeric(18,8) 应拒绝: %v", err)
 		}
 		updated, _ := s.GetTeam(ctx, team.ID)
 		records, _ := s.ListQuotaRequests(ctx, team.ID)
 		flows, _ := s.ListQuotaAdjustments(ctx, team.ID, 10)
-		if updated.QuotaCredits != "5.000000" || len(records) != 1 || records[0].Status != "pending" || len(flows) != 0 {
+		if updated.QuotaCredits != "5.00000000" || len(records) != 1 || records[0].Status != "pending" || len(flows) != 0 {
 			t.Fatalf("溢出审批必须完整回滚: team=%+v requests=%+v flows=%+v", updated, records, flows)
 		}
 	})

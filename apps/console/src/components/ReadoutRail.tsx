@@ -1,4 +1,4 @@
-import { formatCreditsDisplay } from "@shucode-platform/contracts/credits";
+import { MICRO_CREDITS_PER_CREDIT, formatCreditsDisplay } from "@shucode-platform/contracts/credits";
 import { Activity, Building2, Coins, MonitorSmartphone, Rocket, UserRound, Wallet } from "lucide-react";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { useAuth } from "../auth.js";
@@ -141,7 +141,7 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
 
   const displayed = data ?? EMPTY;
   const requestsText = useCountUp(displayed.requests, 0);
-  const creditsText = useCountUp(displayed.creditsMicro / 1_000_000, 2);
+  const creditsText = useCountUp(displayed.creditsMicro / MICRO_CREDITS_PER_CREDIT, 2);
   const devicesText = useCountUp(displayed.activeDevices, 0);
 
   const ratio = (value: number, baseline: number) =>
@@ -179,7 +179,7 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
           <span className="opt bad">告警 <b>{alerts ?? "—"}</b></span>
         </> : <>
           <span>今日请求 <b>{data ? displayed.requests.toLocaleString("en-US") : "—"}</b></span>
-          <span>credit <b>{data ? formatCreditsDisplay(displayed.creditsMicro / 1_000_000) : "—"}</b></span>
+          <span>credit <b>{data ? formatCreditsDisplay(displayed.creditsMicro / MICRO_CREDITS_PER_CREDIT) : "—"}</b></span>
         </>}
       </summary>
     <header

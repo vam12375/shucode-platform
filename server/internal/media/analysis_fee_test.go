@@ -41,25 +41,25 @@ func TestReferenceAnalysisChargesLockedTotalExactlyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if p.AnalysisFee == nil || p.AnalysisFee.Micro != 1000000 || team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+	if p.AnalysisFee == nil || p.AnalysisFee.Micro != 100000000 || team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatal("analysis admission changed balance or did not freeze price")
 	}
 	oldVersion := p.Version
-	if err := f.s.Repo.Store.SetConfigValue(ctx, ReferencePricingKey, []byte(`{"snapAnyImportMicro":0,"analysisMicro":3000000}`)); err != nil {
+	if err := f.s.Repo.Store.SetConfigValue(ctx, ReferencePricingKey, []byte(`{"snapAnyImportMicro":0,"analysisMicro":300000000}`)); err != nil {
 		t.Fatal(err)
 	}
 	p, err = f.s.SetPlan(ctx, f.team, p.ID, p.Version, "input", plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.AnalysisChargedMicro != 1000000 || p.ChargedMicro != 0 || p.Status != "review" {
+	if p.AnalysisChargedMicro != 100000000 || p.ChargedMicro != 0 || p.Status != "review" {
 		t.Fatalf("incorrect fixed fee projection: %+v", p)
 	}
 	if _, err := f.s.SetPlan(ctx, f.team, p.ID, oldVersion, "input", plan); err != nil {
 		t.Fatal("same accepted plan must replay safely", err)
 	}
 	team, _ = f.s.Repo.Store.GetTeam(ctx, f.team)
-	if team.UsedCredits != "1.000000" || team.ReservedCredits != "0.000000" {
+	if team.UsedCredits != "1.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatal("analysis charged more than locked total")
 	}
 	changed := plan
@@ -124,14 +124,14 @@ func TestReferenceAnalysisFailureRetryAndSettlementRecovery(t *testing.T) {
 	restarted.Tick(ctx)
 	p, _ = f.s.Repo.Get(ctx, f.team, p.ID)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if p.Status != "review" || team.UsedCredits != "1.000000" || p.AnalysisChargedMicro != 1000000 {
+	if p.Status != "review" || team.UsedCredits != "1.00000000" || p.AnalysisChargedMicro != 100000000 {
 		t.Fatalf("analysis did not recover: %s %s", p.Status, team.UsedCredits)
 	}
 }
 
 func TestReferenceAnalysisRejectsInsufficientBalanceBeforeBinding(t *testing.T) {
 	f, p, _ := analysisFeeFixture(t)
-	quota := "0.500000"
+	quota := "0.50000000"
 	_, err := f.s.Repo.Store.UpdateTeam(context.Background(), f.team, store.UpdateTeamPatch{QuotaCredits: &quota})
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +172,7 @@ func TestReferenceAnalysisFreeAutomaticPlanReplaysAfterSettlement(t *testing.T) 
 	}
 	identity, _ := f.s.Repo.Store.GetQuotaReservation(ctx, p.AnalysisFee.ID)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if identity.Status != store.ReservationSettled || team.UsedCredits != "0.000000" {
+	if identity.Status != store.ReservationSettled || team.UsedCredits != "0.00000000" {
 		t.Fatal("free analysis lost its zero-price settlement identity")
 	}
 }
@@ -194,7 +194,7 @@ func TestReferenceAnalysisCancelBeforePlanDoesNotCharge(t *testing.T) {
 	f.s.Tick(ctx)
 	identity, _ := f.s.Repo.Store.GetQuotaReservation(ctx, p.AnalysisFee.ID)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if identity.Status != store.ReservationReleased || team.UsedCredits != "0.000000" {
+	if identity.Status != store.ReservationReleased || team.UsedCredits != "0.00000000" {
 		t.Fatal("cancelled analysis charged")
 	}
 }
@@ -228,7 +228,7 @@ func TestReferenceAnalysisConcurrentSettlementRecoveryRespectsCancel(t *testing.
 	wg.Wait()
 	p, _ = f.s.Repo.Get(ctx, f.team, p.ID)
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if p.Status != "cancelled" || p.AnalysisChargedMicro != 1000000 || team.UsedCredits != "1.000000" {
+	if p.Status != "cancelled" || p.AnalysisChargedMicro != 100000000 || team.UsedCredits != "1.00000000" {
 		t.Fatalf("concurrent recovery did not settle accepted plan once: %+v %s", p, team.UsedCredits)
 	}
 }
@@ -236,7 +236,7 @@ func TestReferenceAnalysisConcurrentSettlementRecoveryRespectsCancel(t *testing.
 func TestReferenceAnalysisHonorsMemberBudgetBeforeBinding(t *testing.T) {
 	f, p, _ := analysisFeeFixture(t)
 	ctx := context.Background()
-	limit := "0.999999"
+	limit := "0.99999900"
 	if _, err := f.s.Repo.Store.UpdateTeamMember(ctx, f.team, f.user, store.TeamMemberPatch{MonthlyBudgetCredits: &limit}); err != nil {
 		t.Fatal(err)
 	}

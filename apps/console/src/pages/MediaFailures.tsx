@@ -1,3 +1,4 @@
+import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
 import { api } from "../api.js";
@@ -95,7 +96,7 @@ export function MediaFailures({ hours }: { hours: string }) {
           <td>{row.product || row.id}<div className="readout">{row.id}</div><div className="readout">{formatShanghaiTime(row.updatedAt)}</div></td>
           <td>{row.kind === "image" ? "图片" : "视频"} <Chip tone={row.status === "reconciliation_required" ? "hot" : row.status === "cancelled" ? "mute" : row.status === "completed" ? "ok" : ["queued", "running", "composing"].includes(row.status) ? "info" : "stop"}>{statusLabel(row.status)}</Chip></td>
           <td>{categoryLabel(row)}<div className="readout">{row.error || row.shots.find((shot) => shot.error)?.error || "未提供错误码"}</div></td>
-          <td className="num">{(row.chargedMicro / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 4 })} credit</td>
+          <td className="num">{(row.chargedMicro / MICRO_CREDITS_PER_CREDIT).toLocaleString("en-US", { maximumFractionDigits: 4 })} credit</td>
           <td><button className="btn btn-ghost btn-sm" type="button" onClick={() => void inspect(row)}>查看详情</button>{!row.diagnosticsAvailable ? <div className="readout">历史未采集</div> : null}</td>
         </tr>)}
         {!busy && rows.length === 0 ? <tr><td colSpan={5} className="readout">当前窗口没有匹配的媒体失败。</td></tr> : null}

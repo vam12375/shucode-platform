@@ -89,7 +89,7 @@ func testBackgroundEndpointReview(t *testing.T, ctx context.Context, s PlatformS
 		t.Fatalf("权威终态未留存: %+v %v", closed, err)
 	}
 	usage, err := s.ListUsage(ctx, UsageFilter{TeamID: team.ID, RequestID: id})
-	if err != nil || len(usage) != 1 || usage[0].CreditsMicro < 1 || usage[0].CreditsMicro > 2 ||
+	if err != nil || len(usage) != 1 || usage[0].CreditsMicro < 1 || usage[0].CreditsMicro > 200 ||
 		usage[0].ProviderID != "" || fmt.Sprintf(`{"charge":%d}`, usage[0].CreditsMicro) != string(closed.FinalResponse) {
 		t.Fatalf("流水与首次留存结果不一致: %+v %s %v", usage, closed.FinalResponse, err)
 	}
@@ -118,7 +118,7 @@ func testBackgroundUsageObservation(t *testing.T, ctx context.Context, s Platfor
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	budget := int64(8192)
 	job := BackgroundGenerationJob{ReservationID: id, ResponseID: "resp_" + id, BaseURL: "https://provider.test", TeamID: team.ID, UserID: user.ID,
-		Record: UsageRecord{ID: uuid.NewString(), RequestID: id, TeamID: team.ID, UserID: user.ID, Model: "m", UpstreamModel: "m", CreditsMicro: 999_999, ReasoningEffort: "high", ReasoningBudgetTokens: &budget, CreatedAt: at}, NextPollAt: at, CreatedAt: at}
+		Record: UsageRecord{ID: uuid.NewString(), RequestID: id, TeamID: team.ID, UserID: user.ID, Model: "m", UpstreamModel: "m", CreditsMicro: 99_999_900, ReasoningEffort: "high", ReasoningBudgetTokens: &budget, CreatedAt: at}, NextPollAt: at, CreatedAt: at}
 	if err := s.CreateBackgroundGeneration(ctx, job); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func testBackgroundUsageObservation(t *testing.T, ctx context.Context, s Platfor
 		t.Fatal("读取观察时间及思考预算必须返回副本")
 	}
 	before, _ := s.GetTeam(ctx, team.ID)
-	if before.UsedCredits != "0.000000" || before.ReservedCredits != "0.000000" {
+	if before.UsedCredits != "0.00000000" || before.ReservedCredits != "0.00000000" {
 		t.Fatalf("观察不能占款或扣费: %+v", before)
 	}
 	invalid := job.Record

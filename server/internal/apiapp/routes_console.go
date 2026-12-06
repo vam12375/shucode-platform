@@ -306,7 +306,7 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(400, fail(400, "请求参数不合法"))
 			return
 		}
-		quotaCredits := "0.000000"
+		quotaCredits := "0.00000000"
 		if raw, exists := body["quotaCredits"]; exists {
 			parsed, okQuota := parsePriceString(raw)
 			if !okQuota {

@@ -126,8 +126,8 @@ export function QuotaRequestsPage() {
               <input
                 className="input"
                 type="number"
-                min="0.000001"
-                step="0.000001"
+                min="0.00000001"
+                step="0.00000001"
                 required
                 value={amountCredits}
                 onChange={(e) => setAmountCredits(e.target.value)}

@@ -10,7 +10,7 @@ import (
 )
 
 func TestProductionDoesNotUseLegacySpendingLimit(t *testing.T) {
-	for _, limit := range []int64{0, 1, 2_000_000_000} {
+	for _, limit := range []int64{0, 1, 200_000_000_000} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			f := setup(t)
 			ctx := context.Background()
@@ -28,7 +28,7 @@ func TestProductionDoesNotUseLegacySpendingLimit(t *testing.T) {
 			failed, err := f.s.Mutate(ctx, f.team, original.ID, original.Version, func(p *Project) error {
 				p.Brief.MaxCreditsMicro = limit
 				p.Status = "failed"
-				p.ChargedMicro = 3_000_000_000
+				p.ChargedMicro = 300_000_000_000
 				p.Shots[0].Status = "failed"
 				return nil
 			})
@@ -60,7 +60,7 @@ func TestRepairDoesNotUseLegacySpendingLimitAndKeepsRequestIdentity(t *testing.T
 	index := 0
 	completed, err := f.s.Mutate(ctx, f.team, original.ID, original.Version, func(p *Project) error {
 		p.Brief.MaxCreditsMicro = 1
-		p.ChargedMicro = 3_000_000_000
+		p.ChargedMicro = 300_000_000_000
 		p.Status, p.OutputAssetID = "completed", "E2E_OUTPUT"
 		p.Shots[0].Status = "succeeded"
 		p.MachineReview = &VideoMachineReview{OutputAssetID: p.OutputAssetID, Status: "warning", Issues: []MachineReviewIssue{{ShotIndex: &index, Repair: "regenerate"}}}

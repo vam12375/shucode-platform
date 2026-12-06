@@ -1,9 +1,10 @@
 /**
- * 信用点计算。内部一律使用整数 micro-credits（1 credit = 1_000_000 micro）。
+ * 信用点计算。内部一律使用整数 micro-credits（1 credit = 100_000_000 micro，即 8 位小数）。
  *
  * 价格按「每 1M token 的 credit 数」表示（与仓库现有模型定价口径一致）：
- *   micro = Σ tokens_i × price_i
- * 即 price 以 1M token 计价、micro-credit 以 1e-6 credit 计价，两者恰好约掉 1e6 因子。
+ *   micro = Σ tokens_i × price_i × (MICRO_CREDITS_PER_CREDIT / 1e6)
+ * 价格字符串仍保持 6 位小数；除以 1M token 后换算到 1e-8 credit，需要再乘 100。
+ * 名称沿用 micro 只为跨端契约字段兼容，单位已是 1e-8 credit。
  */
 
 export interface ModelPriceRates {
@@ -20,7 +21,11 @@ export interface UsageTokenCounts {
   readonly cacheCreationTokens: number;
 }
 
-export const MICRO_CREDITS_PER_CREDIT = 1_000_000;
+export const CREDIT_DECIMALS = 8;
+export const MICRO_CREDITS_PER_CREDIT = 100_000_000;
+
+/** 每 1M token 的 credit 单价 → 每 token 的 micro 数的换算系数（1e8 / 1e6 = 100）。 */
+const PRICE_PER_MTOK_SCALE = MICRO_CREDITS_PER_CREDIT / 1_000_000;
 
 export function computeUsageMicroCredits(
   usage: UsageTokenCounts,
@@ -34,18 +39,18 @@ export function computeUsageMicroCredits(
   if (!Number.isFinite(raw) || raw < 0) {
     throw new Error(`非法用量计价输入: ${raw}`);
   }
-  return Math.round(raw);
+  return Math.round(raw * PRICE_PER_MTOK_SCALE);
 }
 
 /** 请求准入时的预留额：按请求声明的 max_tokens 全额预留输出侧成本。 */
 export function estimateMaxMicroCredits(maxOutputTokens: number, outputPerMtok: number): number {
   const raw = Math.max(0, Math.floor(maxOutputTokens)) * outputPerMtok;
-  return Math.round(raw);
+  return Math.round(raw * PRICE_PER_MTOK_SCALE);
 }
 
-/** micro-credits → 定点 credit 字符串（numeric(18,6) 口径）。 */
+/** micro-credits → 定点 credit 字符串（numeric(18,8) 口径）。 */
 export function formatMicroCredits(micro: number): string {
-  return (micro / MICRO_CREDITS_PER_CREDIT).toFixed(6);
+  return (micro / MICRO_CREDITS_PER_CREDIT).toFixed(CREDIT_DECIMALS);
 }
 
 export function parseCreditsToMicro(value: string | number): number {

@@ -23,7 +23,7 @@ func TestAnalysisFailureRetainsSafeReasonAndReleasesUnchargedIdentity(t *testing
 			}
 			identity, _ := f.s.Repo.Store.GetQuotaReservation(ctx, p.AnalysisFee.ID)
 			team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-			if p.Status != "analysis_failed" || p.Error != code || identity.Status != store.ReservationReleased || team.UsedCredits != "0.000000" {
+			if p.Status != "analysis_failed" || p.Error != code || identity.Status != store.ReservationReleased || team.UsedCredits != "0.00000000" {
 				t.Fatalf("failure lost safe code or charged: status=%s error=%s identity=%s used=%s", p.Status, p.Error, identity.Status, team.UsedCredits)
 			}
 		})

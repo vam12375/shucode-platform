@@ -45,7 +45,7 @@ func testPaymentOrders(t *testing.T, ctx context.Context, s PlatformStore) {
 	}
 	conflict := record
 	conflict.AmountFen = 2
-	conflict.CreditMicro = 20_000
+	conflict.CreditMicro = 2 * MicroCreditsPerFen
 	if _, err = s.CreatePaymentOrder(ctx, conflict); !errors.Is(err, ErrPaymentConflict) {
 		t.Fatalf("conflicting create: %v", err)
 	}
@@ -78,7 +78,7 @@ func testPaymentOrders(t *testing.T, ctx context.Context, s PlatformStore) {
 	updated, _ := s.GetTeam(ctx, team.ID)
 	flows, _ := s.ListQuotaAdjustments(ctx, team.ID, 100)
 	audits, _ := s.ListAuditLogs(ctx, AuditLogFilter{TeamID: team.ID})
-	if updated.QuotaCredits != "10.010000" || updated.UsedCredits != "0.000000" || !updated.Unlimited || len(flows) != 1 || flows[0].Action != "alipay_recharge" || len(audits) != 1 || audits[0].Action != "payment.recharge" {
+	if updated.QuotaCredits != "10.01000000" || updated.UsedCredits != "0.00000000" || !updated.Unlimited || len(flows) != 1 || flows[0].Action != "alipay_recharge" || len(audits) != 1 || audits[0].Action != "payment.recharge" {
 		t.Fatalf("atomic 0.01 recharge: %+v %+v %+v", updated, flows, audits)
 	}
 	paid, _ := s.GetPaymentOrder(ctx, record.OutTradeNo)
@@ -107,7 +107,7 @@ func testPaymentOrders(t *testing.T, ctx context.Context, s PlatformStore) {
 	}
 	unmodified, _ := s.GetPaymentOrder(ctx, otherOrder.OutTradeNo)
 	updated, _ = s.GetTeam(ctx, team.ID)
-	if unmodified.Status != PaymentPending || updated.QuotaCredits != "10.010000" {
+	if unmodified.Status != PaymentPending || updated.QuotaCredits != "10.01000000" {
 		t.Fatal("transaction conflict must roll back balance and order")
 	}
 	if _, err = s.ClosePaymentOrder(ctx, otherOrder.OutTradeNo, now.Add(2*time.Minute)); err != nil {
@@ -151,7 +151,8 @@ func testPaymentOrders(t *testing.T, ctx context.Context, s PlatformStore) {
 	if _, err = s.CreatePaymentOrder(ctx, overflow); err != nil {
 		t.Fatal(err)
 	}
-	ceiling := "999999999999.999999"
+	// numeric(18,8) 整数部分最多 10 位：再入账 0.01 credit 必然溢出。
+	ceiling := "9999999999.99999900"
 	if _, err = s.UpdateTeam(ctx, team.ID, UpdateTeamPatch{QuotaCredits: &ceiling}); err != nil {
 		t.Fatal(err)
 	}

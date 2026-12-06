@@ -325,7 +325,7 @@ func testSourceFirstAPI(t *testing.T, withAnchors bool) {
 	if err := f.deps.Media.Repo.AddAsset(ctx, team, source); err != nil {
 		t.Fatal(err)
 	}
-	models := []media.Model{{ID: "v", Name: "video", Kind: "video", Resolutions: []string{"720p"}, MinDuration: 4, MaxDuration: 15, PriceMicro: 100000, PriceVersion: "fixture"}, {ID: "im", Name: "image", Kind: "image", PriceMicro: 10000, PriceVersion: "fixture"}}
+	models := []media.Model{{ID: "v", Name: "video", Kind: "video", Resolutions: []string{"720p"}, MinDuration: 4, MaxDuration: 15, PriceMicro: 10_000_000, PriceVersion: "fixture"}, {ID: "im", Name: "image", Kind: "image", PriceMicro: 1_000_000, PriceVersion: "fixture"}}
 	raw, _ := json.Marshal(models)
 	if err := f.store.SetConfigValue(ctx, media.ConfigKey, raw); err != nil {
 		t.Fatal(err)
@@ -358,7 +358,7 @@ func testSourceFirstAPI(t *testing.T, withAnchors bool) {
 		t.Fatal("ended source scope issued")
 	}
 	version = dataOf(t, response)["version"]
-	brief := media.Brief{Mode: "replicate", Product: "new subject", AssetIDs: []string{}, ReferenceURLs: []string{}, Platforms: []string{"douyin", "xiaohongshu"}, VideoModel: "v", ImageModel: "im", Resolution: "720p", AspectRatio: "9:16", Duration: 5, MaxCreditsMicro: 10000000, ReviewPlan: true, ReferenceAssetID: source.ID, ReferenceDurationSeconds: source.DurationSeconds}
+	brief := media.Brief{Mode: "replicate", Product: "new subject", AssetIDs: []string{}, ReferenceURLs: []string{}, Platforms: []string{"douyin", "xiaohongshu"}, VideoModel: "v", ImageModel: "im", Resolution: "720p", AspectRatio: "9:16", Duration: 5, MaxCreditsMicro: 1_000_000_000, ReviewPlan: true, ReferenceAssetID: source.ID, ReferenceDurationSeconds: source.DurationSeconds}
 	response = sourceRequest(f, token, "POST", prefix+"/configure", map[string]any{"version": version, "brief": brief})
 	if response.Code != 200 || dataOf(t, response)["status"] != "draft" || dataOf(t, response)["sourceAnalysis"] == nil {
 		t.Fatalf("configure should not need composition executable: %d %s", response.Code, response.Body.String())
@@ -387,7 +387,7 @@ func testSourceFirstAPI(t *testing.T, withAnchors bool) {
 		shot["anchors"] = []map[string]any{{"sourceTime": 0.8, "framing": "close", "camera": "FID_API_ORBIT", "action": "target action"}}
 	}
 	response = sourceRequest(f, token, "POST", prefix+"/plan", map[string]any{"version": version, "inputId": "adapt-input", "plan": map[string]any{"references": report["references"], "shots": []any{shot}}})
-	if response.Code != 200 || dataOf(t, response)["status"] != "review" || dataOf(t, response)["analysisChargedMicro"] != float64(1000000) {
+	if response.Code != 200 || dataOf(t, response)["status"] != "review" || dataOf(t, response)["analysisChargedMicro"] != float64(100_000_000) {
 		t.Fatal("adaptation result", response.Code, response.Body.String())
 	}
 	if withAnchors {
@@ -402,7 +402,7 @@ func testSourceFirstAPI(t *testing.T, withAnchors bool) {
 		}
 	}
 	balance, err := f.store.GetTeam(ctx, team)
-	if err != nil || balance.UsedCredits != "1.000000" {
+	if err != nil || balance.UsedCredits != "1.00000000" {
 		t.Fatal("source/adaptation charged twice", balance, err)
 	}
 	if scoped = requestAnalysisConfig(f, token, id, "model-a"); scoped.Code != 403 {

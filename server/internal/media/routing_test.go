@@ -135,7 +135,7 @@ func TestMediaImageRoutesRotateOutputsAndSettleSelectedProvider(t *testing.T) {
 	providers := map[string]int{}
 	for _, record := range usage {
 		providers[record.ProviderID]++
-		if record.Model != "media:i" || record.UpstreamModel != "image" || record.CreditsMicro != 100_000 {
+		if record.Model != "media:i" || record.UpstreamModel != "image" || record.CreditsMicro != 10_000_000 {
 			t.Fatalf("usage lost model or quote identity: %+v", record)
 		}
 	}
@@ -276,7 +276,7 @@ func TestMediaImageAndVideoStagesBindTheirOwnRoutes(t *testing.T) {
 	p := f.project(t)
 	if _, err := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
 		v.Models[0].Routes = routes[:1]
-		v.Models = append(v.Models, Model{ID: "i", Kind: "image", Adapter: "ark", ProviderID: "legacy-image", UpstreamModel: "image", PriceMicro: 200_000, PriceVersion: "v1", Routes: routes[1:]})
+		v.Models = append(v.Models, Model{ID: "i", Kind: "image", Adapter: "ark", ProviderID: "legacy-image", UpstreamModel: "image", PriceMicro: 20_000_000, PriceVersion: "v1", Routes: routes[1:]})
 		v.Brief.ImageModel = "i"
 		v.Shots[0].Plan.AssetID = ""
 		v.Shots[0].Plan.ImagePrompt = "generate first frame"
@@ -299,7 +299,7 @@ func TestMediaImageAndVideoStagesBindTheirOwnRoutes(t *testing.T) {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if p.Shots[0].Status != "succeeded" || p.Shots[0].ChargedMicro != 700_000 || f.submits.Load() != 2 {
+	if p.Shots[0].Status != "succeeded" || p.Shots[0].ChargedMicro != 70_000_000 || f.submits.Load() != 2 {
 		t.Fatalf("image/video stages did not finish independently: %+v submits=%d", p.Shots[0], f.submits.Load())
 	}
 	usage, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team})

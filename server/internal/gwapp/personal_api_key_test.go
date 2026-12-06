@@ -105,12 +105,12 @@ func TestPersonalAPIKeySettlesJSONAndStreamToItsWallet(t *testing.T) {
 	}
 	for _, record := range usage {
 		if record.UserID != f.userID || record.TeamID != account.ID || record.APIKeyID != keyID || record.DeviceTokenID != "" ||
-			record.Status != store.UsageStatusOk || record.CreditsMicro != 1560 {
+			record.Status != store.UsageStatusOk || record.CreditsMicro != 156000 {
 			t.Fatalf("个人 Key 用量归属或收费错误: %+v", record)
 		}
 	}
 	account, err = f.store.GetPersonalAccount(ctx, f.userID)
-	if err != nil || account.UsedCredits != "0.003120" || f.team().UsedCredits != "0.000000" {
+	if err != nil || account.UsedCredits != "0.00312000" || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("个人与团队账本扣费错误: %+v %v", account, err)
 	}
 }
@@ -232,7 +232,7 @@ func TestPersonalAPIKeyRejectsDeviceFeaturesAndInvalidKeys(t *testing.T) {
 	rec := httptest.NewRecorder()
 	f.engine.ServeHTTP(rec, req)
 	assertOpenAIError(t, rec, 401, "authentication_error")
-	if request, _ := f.upstreamRequest(); request != nil || f.team().UsedCredits != "0.000000" {
+	if request, _ := f.upstreamRequest(); request != nil || f.team().UsedCredits != "0.00000000" {
 		t.Fatal("拒绝的请求不应转发或扣费")
 	}
 }

@@ -130,7 +130,7 @@ async function mountUsage(records, canManagePlatform = true, usageOptions = {}, 
   };
   const output = compile(usageSource, {
     react: hooks,
-    "@shucode-platform/contracts/credits": { MICRO_CREDITS_PER_CREDIT: 1_000_000, formatCreditsDisplay: String },
+    "@shucode-platform/contracts/credits": { MICRO_CREDITS_PER_CREDIT: 100_000_000, formatCreditsDisplay: String },
     "../api.js": {
       api: async (path) => {
         calls.push(path);
@@ -217,7 +217,7 @@ function costRecord(overrides = {}) {
     priceSnapshot: {
       schemaVersion: 1, capturedAt: "2026-10-22T14:06:00Z", sale: { currency: "CNY" },
       cost: {
-        status: "estimated", estimatedMicro: 1, pricingVersion: "frozen-v1", modelId: "recorded-upstream-model",
+        status: "estimated", estimatedMicro: 100, pricingVersion: "frozen-v1", modelId: "recorded-upstream-model",
         rates: { currency: "CNY", inputPerMtok: "0.15", outputPerMtok: "0.6", cacheReadPerMtok: "0.003", cacheWritePerMtok: "0", multiplier: "0.5" },
       },
     },
@@ -228,7 +228,7 @@ function costRecord(overrides = {}) {
 test("root usage keeps zero user charges beside a nonzero frozen supplier cost and independent fixed fee", async () => {
   const ui = await mountUsage([
     costRecord(),
-    costRecord({ id: "fixed", requestId: "fixed-fee", model: "media:reference-analysis", creditsMicro: 1_000_000, priceSnapshot: null }),
+    costRecord({ id: "fixed", requestId: "fixed-fee", model: "media:reference-analysis", creditsMicro: 100_000_000, priceSnapshot: null }),
     costRecord({ id: "unknown", requestId: "unknown", priceSnapshot: { cost: { status: "unknown", reason: "model_not_configured" } } }),
   ]);
   const tree = ui.render();
@@ -301,8 +301,8 @@ test("only root request logs distinguish suppliers and upstream aliases of one p
 
 test("usage filters and distribution labels use projected names while filter values remain opaque", async () => {
   const key = "media:opaque-group";
-  const record = costRecord({ model: key, modelDisplayName: "门道绘图", modelKind: "image", upstreamModel: "", creditsMicro: 1000 });
-  const aggregate = { model: key, modelDisplayName: "门道绘图", requests: 2, inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, creditsMicro: 1000, latencyMsSum: 0 };
+  const record = costRecord({ model: key, modelDisplayName: "门道绘图", modelKind: "image", upstreamModel: "", creditsMicro: 100_000 });
+  const aggregate = { model: key, modelDisplayName: "门道绘图", requests: 2, inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, creditsMicro: 100_000, latencyMsSum: 0 };
   const ui = await mountUsage([record], false, { aggregates: [aggregate], modelOptions: [{ modelId: key, displayName: "门道绘图", enabled: true }] });
   const tree = ui.render();
   const filter = elements(tree, "select").find((node) => node.props.ariaLabel === "按模型筛选");
@@ -324,10 +324,10 @@ test("web tool details display request pricing without million-token procurement
   const rates = { currency: "CNY", unit: "request", perRequest: "0.005000" };
   const record = costRecord({
     model: "deepseek:web-search", modelDisplayName: "网页搜索", modelKind: "tool",
-    creditsMicro: 5000, inputTokens: 0, outputTokens: 0,
+    creditsMicro: 500_000, inputTokens: 0, outputTokens: 0,
     priceSnapshot: {
       schemaVersion: 1, capturedAt: "2026-10-28T00:00:00Z", sale: rates,
-      cost: { status: "estimated", estimatedMicro: 5000, pricingVersion: "deepseek-tools-2026-10-28", modelId: "deepseek:web-search", rates },
+      cost: { status: "estimated", estimatedMicro: 500_000, pricingVersion: "deepseek-tools-2026-10-28", modelId: "deepseek:web-search", rates },
     },
   });
   assert.equal(reasoning.reasoningSummary(record), "high");
@@ -352,11 +352,11 @@ test("root media details display frozen prices and quantities in images or outpu
   ]) {
     const record = costRecord({
       model: "media:fixture-model", modelDisplayName: "媒体夹具", modelKind: kind,
-      inputTokens: 0, outputTokens: 0, creditsMicro: 500_000,
+      inputTokens: 0, outputTokens: 0, creditsMicro: 50_000_000,
       priceSnapshot: {
         schemaVersion: 1, capturedAt: "2026-10-28T00:00:00Z",
         sale: { unit, perUnit: salePerUnit, quantity, currency: "CNY" },
-        cost: { status: "estimated", estimatedMicro: 250_000, pricingVersion: "frozen-media-v1", modelId: "fixture-model", rates: { unit, perUnit, quantity, currency: "CNY" } },
+        cost: { status: "estimated", estimatedMicro: 25_000_000, pricingVersion: "frozen-media-v1", modelId: "fixture-model", rates: { unit, perUnit, quantity, currency: "CNY" } },
       },
     });
     const ui = await mountUsage([record]);

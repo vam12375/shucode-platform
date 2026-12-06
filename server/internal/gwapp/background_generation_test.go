@@ -73,7 +73,7 @@ func TestBackgroundGenerationDoesNotHoldCreditsAndSettlesAfterRestart(t *testing
 	var polls atomic.Int64
 	f.setHandler(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			if f.team().ReservedCredits != "0.000000" {
+			if f.team().ReservedCredits != "0.00000000" {
 				t.Error("后台生成不能冻结余额")
 			}
 			fmt.Fprint(w, `{"id":"resp_background","status":"queued","usage":null}`)
@@ -90,7 +90,7 @@ func TestBackgroundGenerationDoesNotHoldCreditsAndSettlesAfterRestart(t *testing
 		t.Fatalf("后台任务应正常创建: %d %s", rec.Code, rec.Body.String())
 	}
 	team := f.team()
-	if team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000000" || len(f.usageRecords()) != 0 {
+	if team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00000000" || len(f.usageRecords()) != 0 {
 		t.Fatalf("未完成任务不占余额且不实扣: %+v", team)
 	}
 	job, err := f.store.FindBackgroundGeneration(context.Background(), f.teamID, "resp_background")
@@ -105,7 +105,7 @@ func TestBackgroundGenerationDoesNotHoldCreditsAndSettlesAfterRestart(t *testing
 	reconcileBackgroundGenerations(context.Background(), deps)
 	reconcileBackgroundGenerations(context.Background(), deps)
 	team = f.team()
-	if team.ReservedCredits != "0.000000" || team.UsedCredits != "0.000600" || len(f.usageRecords()) != 1 || f.usageRecords()[0].ReasoningEffort != "max" || polls.Load() != 1 {
+	if team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.00060000" || len(f.usageRecords()) != 1 || f.usageRecords()[0].ReasoningEffort != "max" || polls.Load() != 1 {
 		t.Fatalf("终态扣实且幂等: team=%+v usage=%+v polls=%d", team, f.usageRecords(), polls.Load())
 	}
 	rec = f.do("GET", "/v1/responses/resp_background", f.token, "")
@@ -139,7 +139,7 @@ func TestBackgroundGenerationRetriesWithoutReleasingAndChecksOwnership(t *testin
 	if err != nil || job == nil || job.Attempts != 1 || job.LastError == "" || job.CompletedAt != nil {
 		t.Fatalf("失败应保留可恢复任务: %+v %v", job, err)
 	}
-	if f.team().ReservedCredits != "0.000000" || len(f.usageRecords()) != 0 {
+	if f.team().ReservedCredits != "0.00000000" || len(f.usageRecords()) != 0 {
 		t.Fatal("查询失败不占余额且不提前关闭结算身份")
 	}
 	ctx := context.Background()
@@ -187,18 +187,18 @@ func TestStreamedBackgroundGenerationPersistsResponseID(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatalf("必须从创建事件持久化 ID: %+v %v", job, err)
 	}
-	if f.team().ReservedCredits != "0.000000" {
+	if f.team().ReservedCredits != "0.00000000" {
 		t.Fatal("流结束等待后台终态，仍不占余额")
 	}
 	reconcileBackgroundGenerations(context.Background(), backgroundTestDeps(f))
-	if f.team().ReservedCredits != "0.000000" || f.team().UsedCredits != "0.000060" {
+	if f.team().ReservedCredits != "0.00000000" || f.team().UsedCredits != "0.00006000" {
 		t.Fatalf("终态结算失败: %+v", f.team())
 	}
 }
 
 func TestBackgroundGenerationContinuesUntilTerminalAndChargesFullUsage(t *testing.T) {
 	f := newGatewayFixture(t, nil)
-	if _, err := f.store.UpdateTeam(context.Background(), f.teamID, store.UpdateTeamPatch{QuotaCredits: ptr("0.001000")}); err != nil {
+	if _, err := f.store.UpdateTeam(context.Background(), f.teamID, store.UpdateTeamPatch{QuotaCredits: ptr("0.00100000")}); err != nil {
 		t.Fatal(err)
 	}
 	var cancellations atomic.Int64
@@ -222,7 +222,7 @@ func TestBackgroundGenerationContinuesUntilTerminalAndChargesFullUsage(t *testin
 	}
 	deps := backgroundTestDeps(f)
 	reconcileBackgroundGenerations(context.Background(), deps)
-	if cancellations.Load() != 0 || f.team().ReservedCredits != "0.000000" || f.team().UsedCredits != "0.000000" {
+	if cancellations.Load() != 0 || f.team().ReservedCredits != "0.00000000" || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("中间 usage 不应触发估算费用取消或扣款: cancel=%d team=%+v", cancellations.Load(), f.team())
 	}
 	job, err := f.store.FindBackgroundGeneration(context.Background(), f.teamID, "resp_cost_limit")
@@ -235,11 +235,11 @@ func TestBackgroundGenerationContinuesUntilTerminalAndChargesFullUsage(t *testin
 	ready.Store(true)
 	reconcileBackgroundGenerations(context.Background(), deps)
 	team := f.team()
-	if team.ReservedCredits != "0.000000" || team.UsedCredits != "0.150015" {
+	if team.ReservedCredits != "0.00000000" || team.UsedCredits != "0.15001500" {
 		t.Fatalf("完整费用不能被尾差封顶截断: %+v", team)
 	}
 	records := f.usageRecords()
-	if len(records) != 1 || records[0].CreditsMicro != 150015 || strings.Contains(records[0].ErrorType, "credit_charge_capped") {
+	if len(records) != 1 || records[0].CreditsMicro != 15001500 || strings.Contains(records[0].ErrorType, "credit_charge_capped") {
 		t.Fatalf("应完整入账实际用量: %+v", records)
 	}
 }
@@ -258,7 +258,7 @@ func TestBackgroundTerminalMissingUsageDoesNotEstimateCharge(t *testing.T) {
 	}
 	reconcileBackgroundGenerations(context.Background(), backgroundTestDeps(f))
 	team := f.team()
-	if team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+	if team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("缺少最终用量不能按最大输出虚扣: %+v", team)
 	}
 	if records := f.usageRecords(); len(records) != 1 || records[0].PriceSnapshot.Cost.UsageEstimated || records[0].ErrorType != "background_usage_missing" {
@@ -288,7 +288,7 @@ func TestBackgroundRetainsObservedUsageBeforeMissingOrInvalidTerminalUsage(t *te
 			deps := backgroundTestDeps(f)
 			reconcileBackgroundGenerations(context.Background(), deps)
 			job, err := f.store.FindBackgroundGeneration(context.Background(), f.teamID, "resp_observed")
-			if err != nil || job == nil || job.UsageObservedAt == nil || job.Record.InputTokens != 100 || job.Record.OutputTokens != 20 || job.Record.CreditsMicro != 0 || f.team().UsedCredits != "0.000000" {
+			if err != nil || job == nil || job.UsageObservedAt == nil || job.Record.InputTokens != 100 || job.Record.OutputTokens != 20 || job.Record.CreditsMicro != 0 || f.team().UsedCredits != "0.00000000" {
 				t.Fatalf("合法观察必须持久化但不扣款: %+v %v", job, err)
 			}
 			if err := f.store.RetryBackgroundGeneration(context.Background(), job.ReservationID, time.Now().Add(-time.Second), ""); err != nil {
@@ -298,7 +298,7 @@ func TestBackgroundRetainsObservedUsageBeforeMissingOrInvalidTerminalUsage(t *te
 			reconcileBackgroundGenerations(context.Background(), backgroundTestDeps(f))
 			reconcileBackgroundGenerations(context.Background(), backgroundTestDeps(f))
 			records := f.usageRecords()
-			if f.team().UsedCredits != "0.000600" || len(records) != 1 || records[0].InputTokens != 100 || records[0].OutputTokens != 20 || records[0].PriceSnapshot.Cost.UsageEstimated || records[0].ErrorType != "background_usage_missing" {
+			if f.team().UsedCredits != "0.00060000" || len(records) != 1 || records[0].InputTokens != 100 || records[0].OutputTokens != 20 || records[0].PriceSnapshot.Cost.UsageEstimated || records[0].ErrorType != "background_usage_missing" {
 				t.Fatalf("终态仅按持久化合法观察实扣一次: team=%+v records=%+v", f.team(), records)
 			}
 		})
@@ -328,11 +328,11 @@ func TestBackgroundCreationObservationsSurviveMissingTerminalUsage(t *testing.T)
 				t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 			}
 			job, err := f.store.FindBackgroundGeneration(context.Background(), f.teamID, "resp_created_usage")
-			if err != nil || job == nil || job.UsageObservedAt == nil || job.Record.OutputTokens != 20 || f.team().UsedCredits != "0.000000" {
+			if err != nil || job == nil || job.UsageObservedAt == nil || job.Record.OutputTokens != 20 || f.team().UsedCredits != "0.00000000" {
 				t.Fatalf("创建响应中的观察必须保存且不扣款: %+v %v", job, err)
 			}
 			reconcileBackgroundGenerations(context.Background(), backgroundTestDeps(f))
-			if f.team().UsedCredits != "0.000600" || len(f.usageRecords()) != 1 {
+			if f.team().UsedCredits != "0.00060000" || len(f.usageRecords()) != 1 {
 				t.Fatalf("恢复终态应按创建观察实扣一次: %+v", f.usageRecords())
 			}
 		})
@@ -369,7 +369,7 @@ func TestBackgroundFinishRecoversLatestObservationAfterSettlementFailure(t *test
 	if !finishBackgroundGeneration(context.Background(), backgroundTestDeps(f), *stale, missing, "completed", "application/json") {
 		t.Fatal("终态重放失败")
 	}
-	if f.team().UsedCredits != "0.000600" || len(f.usageRecords()) != 1 {
+	if f.team().UsedCredits != "0.00060000" || len(f.usageRecords()) != 1 {
 		t.Fatalf("恢复必须按合法已观察用量仅扣一次: %+v", f.usageRecords())
 	}
 }
@@ -389,13 +389,13 @@ func TestBackgroundQueryAndCancelShareObservedUsage(t *testing.T) {
 	if rec := f.do("POST", "/v1/responses", f.token, `{"model":"claude-sonnet-4-5","background":true}`); rec.Code != 200 {
 		t.Fatalf("create: %d", rec.Code)
 	}
-	if rec := f.do("GET", "/v1/responses/resp_query_usage", f.token, ""); rec.Code != 200 || f.team().UsedCredits != "0.000000" {
+	if rec := f.do("GET", "/v1/responses/resp_query_usage", f.token, ""); rec.Code != 200 || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("查询保存观察但不能提前扣费: %d %+v", rec.Code, f.team())
 	}
 	if rec := f.do("POST", "/v1/responses/resp_query_usage/cancel", f.token, ""); rec.Code != 200 {
 		t.Fatalf("cancel: %d %s", rec.Code, rec.Body.String())
 	}
-	if f.team().UsedCredits != "0.000600" || len(f.usageRecords()) != 1 {
+	if f.team().UsedCredits != "0.00060000" || len(f.usageRecords()) != 1 {
 		t.Fatalf("取消终态应按此前查询观察实扣: %+v", f.usageRecords())
 	}
 }
@@ -409,14 +409,14 @@ func TestLegacyBackgroundEstimateIsNotActualUsage(t *testing.T) {
 	}
 	at := time.Now()
 	job := store.BackgroundGenerationJob{ReservationID: id, ResponseID: "resp_legacy_estimate", BaseURL: f.upstream.URL, TeamID: f.teamID, UserID: f.userID,
-		Record: store.UsageRecord{ID: uuid.NewString(), TeamID: f.teamID, UserID: f.userID, RequestID: id, Model: "m", UpstreamModel: "m", CreditsMicro: 500_000, CreatedAt: at}, CreatedAt: at, NextPollAt: at}
+		Record: store.UsageRecord{ID: uuid.NewString(), TeamID: f.teamID, UserID: f.userID, RequestID: id, Model: "m", UpstreamModel: "m", CreditsMicro: 50_000_000, CreatedAt: at}, CreatedAt: at, NextPollAt: at}
 	if err := f.store.CreateBackgroundGeneration(ctx, job); err != nil {
 		t.Fatal(err)
 	}
 	if !finishBackgroundGeneration(ctx, backgroundTestDeps(f), job, []byte(`{"id":"resp_legacy_estimate","status":"completed"}`), "completed", "application/json") {
 		t.Fatal("终态处理失败")
 	}
-	if f.team().UsedCredits != "0.000000" || len(f.usageRecords()) != 1 || f.usageRecords()[0].CreditsMicro != 0 {
+	if f.team().UsedCredits != "0.00000000" || len(f.usageRecords()) != 1 || f.usageRecords()[0].CreditsMicro != 0 {
 		t.Fatalf("旧模板估算不得作为实际使用量: %+v", f.usageRecords())
 	}
 }
@@ -430,7 +430,7 @@ func TestBackgroundImmediateCompletionKeepsResultAndDeletionSettlesFirst(t *test
 			var deletions atomic.Int64
 			f.setHandler(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodDelete {
-					if f.team().ReservedCredits != "0.000000" || len(f.usageRecords()) != 1 {
+					if f.team().ReservedCredits != "0.00000000" || len(f.usageRecords()) != 1 {
 						t.Error("必须先结算最终用量再删除上游结果")
 					}
 					deletions.Add(1)
@@ -448,7 +448,7 @@ func TestBackgroundImmediateCompletionKeepsResultAndDeletionSettlesFirst(t *test
 			}
 			if !immediate {
 				rec := f.do("DELETE", "/v1/responses/resp_delete", f.token, "")
-				if rec.Code != 409 || deletions.Load() != 0 || f.team().ReservedCredits != "0.000000" {
+				if rec.Code != 409 || deletions.Load() != 0 || f.team().ReservedCredits != "0.00000000" {
 					t.Fatalf("取消尚未完成不能删除或释放: %d %s", rec.Code, rec.Body.String())
 				}
 				terminal.Store(true)
@@ -459,7 +459,7 @@ func TestBackgroundImmediateCompletionKeepsResultAndDeletionSettlesFirst(t *test
 			if rec.Code != 200 || deletions.Load() != 1 || !strings.Contains(rec.Body.String(), `"deleted":true`) {
 				t.Fatalf("终态后删除失败: %d %s deletes=%d", rec.Code, rec.Body.String(), deletions.Load())
 			}
-			if f.team().UsedCredits != "0.000600" || len(f.usageRecords()) != 1 {
+			if f.team().UsedCredits != "0.00060000" || len(f.usageRecords()) != 1 {
 				t.Fatalf("删除不能重复扣费或漏记: %+v", f.usageRecords())
 			}
 			if rec := f.do("GET", "/v1/responses/resp_delete", f.token, ""); rec.Code != 404 {
@@ -471,7 +471,7 @@ func TestBackgroundImmediateCompletionKeepsResultAndDeletionSettlesFirst(t *test
 
 func TestUnlimitedBackgroundGenerationDoesNotCancelAtEstimate(t *testing.T) {
 	f := newGatewayFixture(t, nil)
-	if _, err := f.store.UpdateTeam(context.Background(), f.teamID, store.UpdateTeamPatch{Unlimited: ptr(true), QuotaCredits: ptr("0.000000")}); err != nil {
+	if _, err := f.store.UpdateTeam(context.Background(), f.teamID, store.UpdateTeamPatch{Unlimited: ptr(true), QuotaCredits: ptr("0.00000000")}); err != nil {
 		t.Fatal(err)
 	}
 	var cancellations, polls atomic.Int64
@@ -505,7 +505,7 @@ func TestUnlimitedBackgroundGenerationDoesNotCancelAtEstimate(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileBackgroundGenerations(context.Background(), deps)
-	if f.team().ReservedCredits != "0.000000" || f.team().UsedCredits != "0.300030" || len(f.usageRecords()) != 1 {
+	if f.team().ReservedCredits != "0.00000000" || f.team().UsedCredits != "0.30003000" || len(f.usageRecords()) != 1 {
 		t.Fatalf("无限额度仍按实际用量计费: %+v", f.team())
 	}
 }
@@ -529,7 +529,7 @@ func TestBackgroundPollingRejectsRedirects(t *testing.T) {
 		t.Fatalf("create: %d", rec.Code)
 	}
 	reconcileBackgroundGenerations(context.Background(), backgroundTestDeps(f))
-	if redirected.Load() != 0 || f.team().ReservedCredits != "0.000000" || len(f.usageRecords()) != 0 {
+	if redirected.Load() != 0 || f.team().ReservedCredits != "0.00000000" || len(f.usageRecords()) != 0 {
 		t.Fatal("轮询重定向不能携带供应商凭据离开原 endpoint，也不能解冻")
 	}
 }

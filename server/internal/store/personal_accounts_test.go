@@ -52,7 +52,7 @@ func testPersonalAccounts(t *testing.T, ctx context.Context, s PlatformStore) {
 		}
 	}
 	account, err := s.GetPersonalAccount(ctx, owner.ID)
-	if err != nil || account == nil || account.ID != accountID || account.QuotaCredits != "0.000000" || account.Unlimited {
+	if err != nil || account == nil || account.ID != accountID || account.QuotaCredits != "0.00000000" || account.Unlimited {
 		t.Fatalf("personal account: %+v %v", account, err)
 	}
 	if account.Name == collision.Name {
@@ -60,7 +60,7 @@ func testPersonalAccounts(t *testing.T, ctx context.Context, s PlatformStore) {
 	}
 	account.QuotaCredits = "999"
 	account, _ = s.GetPersonalAccount(ctx, owner.ID)
-	if account.QuotaCredits != "0.000000" {
+	if account.QuotaCredits != "0.00000000" {
 		t.Fatal("account snapshots alias storage")
 	}
 	teams, err := s.ListTeams(ctx)
@@ -116,7 +116,7 @@ func testPersonalAccounts(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatalf("invalid mode: %v", err)
 	}
 	now := time.Now().UTC()
-	order := PaymentOrderRecord{ID: uuid.NewString(), OutTradeNo: "personal_" + uuid.NewString(), Provider: PaymentProviderAlipay, ConfigurationID: uuid.NewString(), TargetType: PaymentTargetPersonal, TargetID: owner.ID, TeamID: accountID, UserID: owner.ID, AppID: "2026000000000001", SellerID: "2088000000000001", AmountFen: 100, CreditMicro: 1_000_000, Subject: "个人充值", CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute)}
+	order := PaymentOrderRecord{ID: uuid.NewString(), OutTradeNo: "personal_" + uuid.NewString(), Provider: PaymentProviderAlipay, ConfigurationID: uuid.NewString(), TargetType: PaymentTargetPersonal, TargetID: owner.ID, TeamID: accountID, UserID: owner.ID, AppID: "2026000000000001", SellerID: "2088000000000001", AmountFen: 100, CreditMicro: 100 * MicroCreditsPerFen, Subject: "个人充值", CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute)}
 	if _, err = s.CreatePaymentOrder(ctx, order); err != nil {
 		t.Fatal(err)
 	}
@@ -139,12 +139,12 @@ func testPersonalAccounts(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err = s.SetBillingMode(ctx, owner.ID, "team"); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.SettleReservation(ctx, reservationID, UsageRecord{ID: uuid.NewString(), RequestID: requestID, TeamID: accountID, UserID: owner.ID, Model: "personal-test-model", UpstreamModel: "personal-test-model", CreditsMicro: 250_000, Status: UsageStatusOk, CreatedAt: now}); err != nil {
+	if err = s.SettleReservation(ctx, reservationID, UsageRecord{ID: uuid.NewString(), RequestID: requestID, TeamID: accountID, UserID: owner.ID, Model: "personal-test-model", UpstreamModel: "personal-test-model", CreditsMicro: 25_000_000, Status: UsageStatusOk, CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	account, _ = s.GetPersonalAccount(ctx, owner.ID)
 	organization, _ = s.GetTeam(ctx, organization.ID)
-	if account.QuotaCredits != "1.000000" || account.UsedCredits != "0.250000" || organization.QuotaCredits != "5.000000" || organization.UsedCredits != "0.000000" {
+	if account.QuotaCredits != "1.00000000" || account.UsedCredits != "0.25000000" || organization.QuotaCredits != "5.00000000" || organization.UsedCredits != "0.00000000" {
 		t.Fatalf("settlement must stay with admitted account: %+v %+v", account, organization)
 	}
 	disabled := now

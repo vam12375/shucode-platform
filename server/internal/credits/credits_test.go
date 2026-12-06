@@ -94,8 +94,8 @@ func TestEstimateReservationUsesHighestInputRate(t *testing.T) {
 	got := EstimateReservationMicroCredits(100, 20, ModelPriceRates{
 		InputPerMtok: 3, OutputPerMtok: 15, CacheReadPerMtok: 0.3, CacheWritePerMtok: 3.75,
 	})
-	if got != 675 {
-		t.Fatalf("预留必须按最高输入单价覆盖缓存写入: got=%d want=675", got)
+	if got != 67500 {
+		t.Fatalf("预留必须按最高输入单价覆盖缓存写入: got=%d want=67500", got)
 	}
 }
 
@@ -114,13 +114,13 @@ func TestCreditParsingPreservesMicroPrecision(t *testing.T) {
 		value string
 		want  int64
 	}{
-		{"999999999999.999999", 999999999999999999}, {"0.000001", 1}, {"-0.010000", -10000}, {"1e-6", 1},
+		{"9999999999.99999999", 999999999999999999}, {"0.00000001", 1}, {"-0.01000000", -1000000}, {"1e-8", 1},
 	} {
 		if got, err := ParseCreditsToMicro(tc.value); err != nil || got != tc.want {
 			t.Fatalf("精确金额解析 %s: %d %v", tc.value, got, err)
 		}
 	}
-	for _, bad := range []string{"9223372036854775808", "1e40", "NaN", "1/2"} {
+	for _, bad := range []string{"9223372036854775808", "92233720369", "1e40", "NaN", "1/2"} {
 		if _, err := ParseCreditsToMicro(bad); err == nil {
 			t.Fatalf("应拒绝溢出/非法金额: %s", bad)
 		}

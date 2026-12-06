@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as credits from "@shucode-platform/contracts/credits";
 
 const source = await readFile(new URL("../src/pages/DeepSeekWebTools.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
@@ -11,7 +12,7 @@ const compiled = ts.transpileModule(source, {
 const provider = { id: "provider-1", name: "工具供应商", enabled: true, hasKey: true, baseUrl: "https://tools.example.test" };
 const configured = {
   version: "v1", enabled: true, providerId: provider.id, searchEnabled: true, fetchEnabled: true,
-  searchSaleMicro: 5000, searchCostMicro: 3000, fetchSaleMicro: 7000, fetchCostMicro: 2000,
+  searchSaleMicro: 500_000, searchCostMicro: 300_000, fetchSaleMicro: 700_000, fetchCostMicro: 200_000,
   source: "console", configured: true, providerName: provider.name, providerEnabled: true, hasKey: true, canConfigure: true,
 };
 
@@ -32,6 +33,7 @@ async function mount(initial = configured, providers = [provider], loadError = n
   runInNewContext(compiled, {
     exports: output, Error,
     require(name) {
+      if (name === "@shucode-platform/contracts/credits") return credits;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react") return {
         useState(initialValue) {
@@ -98,30 +100,30 @@ test("web tools load independent request prices and save 0.005 plus free prices 
   assert.match(text(ui.render()), /¥0.002 \/ 次/);
   assert.equal(elements(ui.render(), "input").some((input) => input.props.type === "password"), false);
   edit(ui, 0, " 0.005 "); edit(ui, 1, "0"); edit(ui, 2, "2.123456"); edit(ui, 3, "0.000001");
-  ui.setMutation(async () => ({ ...configured, version: "v2", searchSaleMicro: 9000 }));
+  ui.setMutation(async () => ({ ...configured, version: "v2", searchSaleMicro: 900_000 }));
   submit(ui.render()); await ui.settle();
   assert.equal(ui.calls[1].options.method, "PUT");
   assert.deepEqual(JSON.parse(ui.calls[1].options.body), {
     expectedVersion: "v1", enabled: true, providerId: provider.id, searchEnabled: true, fetchEnabled: true,
-    searchSaleMicro: 5000, searchCostMicro: 0, fetchSaleMicro: 2123456, fetchCostMicro: 1,
+    searchSaleMicro: 500_000, searchCostMicro: 0, fetchSaleMicro: 212_345_600, fetchCostMicro: 100,
   });
   assert.equal(prices(ui.render())[0].props.value, "0.009");
 });
 
 test("web tools reject invalid, negative, exponential, over-precision and unsafe prices before PUT", async () => {
-  for (const value of ["", "-0.1", "0.0000001", "1e3", "1.", "01", "NaN", "9007199254.740992"]) {
+  for (const value of ["", "-0.1", "0.000000001", "1e3", "1.", "01", "NaN", "90071992.54740992"]) {
     const ui = await mount(); edit(ui, 0, value); submit(ui.render());
     const tree = await ui.settle();
     assert.equal(ui.calls.length, 1, value);
     assert.equal(prices(tree)[0].props.value, value);
-    assert.match(text(tree), /最多六位小数/);
+    assert.match(text(tree), /最多八位小数/);
   }
 });
 
 test("web tool prices preserve the maximum safe integer and negative margins without floating rounding", async () => {
   const ui = await mount({ ...configured, searchSaleMicro: Number.MAX_SAFE_INTEGER, searchCostMicro: 1 });
-  assert.equal(prices(ui.render())[0].props.value, "9007199254.740991");
-  edit(ui, 2, "9007199254.740991"); submit(ui.render()); await ui.settle();
+  assert.equal(prices(ui.render())[0].props.value, "90071992.54740991");
+  edit(ui, 2, "90071992.54740991"); submit(ui.render()); await ui.settle();
   const body = JSON.parse(ui.calls[1].options.body);
   assert.equal(body.searchSaleMicro, Number.MAX_SAFE_INTEGER);
   assert.equal(body.fetchSaleMicro, Number.MAX_SAFE_INTEGER);
@@ -135,7 +137,7 @@ test("web tools retain a CAS-conflicted draft and explicitly reload its version 
   submit(ui.render()); await ui.settle();
   assert.equal(prices(ui.render())[0].props.value, "0.08");
   assert.match(text(ui.render()), /配置已被更新/);
-  ui.setResult({ ...configured, version: "authority-v3", searchSaleMicro: 12000 });
+  ui.setResult({ ...configured, version: "authority-v3", searchSaleMicro: 1_200_000 });
   button(ui.render(), "重新载入").props.onClick(); await ui.settle();
   assert.equal(prices(ui.render())[0].props.value, "0.012");
   edit(ui, 0, "0.09"); ui.setMutation(async () => ({ ...configured, version: "v4" }));

@@ -22,7 +22,7 @@ func testAPIKeys(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quota := "1.000000"
+	quota := "1.00000000"
 	if _, err := s.UpdateTeam(ctx, wallet.ID, UpdateTeamPatch{QuotaCredits: &quota}); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func testAPIKeys(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatalf("reservation snapshot = %+v, %v", snapshot, err)
 	}
 	record := UsageRecord{ID: uuid.NewString(), UserID: owner.ID, TeamID: wallet.ID, Model: "model", UpstreamModel: "model",
-		RequestID: firstAccount.RequestID, CreditsMicro: 1_234_567, Status: UsageStatusOk, CreatedAt: now}
+		RequestID: firstAccount.RequestID, CreditsMicro: 123_456_700, Status: UsageStatusOk, CreatedAt: now}
 	wrong := record
 	wrong.APIKeyID = second.ID
 	if err := s.SettleReservation(ctx, firstAccount.ID, wrong); !errors.Is(err, ErrReservationMismatch) {
@@ -127,7 +127,7 @@ func testAPIKeys(t *testing.T, ctx context.Context, s PlatformStore) {
 		}
 	}
 	wallet, err = s.GetPersonalAccount(ctx, owner.ID)
-	if err != nil || wallet == nil || wallet.UsedCredits != "1.234567" || wallet.ReservedCredits != "0.000000" {
+	if err != nil || wallet == nil || wallet.UsedCredits != "1.23456700" || wallet.ReservedCredits != "0.00000000" {
 		t.Fatalf("personal ledger settlement = %+v, %v", wallet, err)
 	}
 	filter := UsageFilter{TeamID: wallet.ID, UserID: owner.ID, APIKeyID: first.ID}
@@ -148,7 +148,7 @@ func testAPIKeys(t *testing.T, ctx context.Context, s PlatformStore) {
 			t.Fatal("owner list returned a hash")
 		}
 		if key.ID == first.ID {
-			if key.Requests != 1 || key.CreditsMicro != 1_234_567 || key.LastUsedAt == nil ||
+			if key.Requests != 1 || key.CreditsMicro != 123_456_700 || key.LastUsedAt == nil ||
 				key.RevokedAt == nil || !key.RevokedAt.Equal(now) {
 				t.Fatal("first key metadata or totals disagree with persisted usage")
 			}
@@ -163,7 +163,7 @@ func testAPIKeys(t *testing.T, ctx context.Context, s PlatformStore) {
 	expectAdmission(secondAccount, ReserveDeniedAPIKey)
 	compensated := record
 	compensated.ID = uuid.NewString()
-	compensated.CreditsMicro = 17
+	compensated.CreditsMicro = 1700
 	if err := s.EnqueuePendingSettlement(ctx, secondAccount.ID, compensated); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func testAPIKeys(t *testing.T, ctx context.Context, s PlatformStore) {
 	filter.UserID = owner.ID
 	filter.APIKeyID = second.ID
 	rows, err = s.ListUsage(ctx, filter)
-	if err != nil || len(rows) != 1 || rows[0].APIKeyID != second.ID || rows[0].CreditsMicro != 17 {
+	if err != nil || len(rows) != 1 || rows[0].APIKeyID != second.ID || rows[0].CreditsMicro != 1700 {
 		t.Fatalf("compensated usage = %+v, %v", rows, err)
 	}
 	beforeDisable := newKey(wallet.ID, nil)

@@ -149,7 +149,7 @@ func TestConsolePersonalAPIKeyLifecycle(t *testing.T) {
 		}
 		row := logs[0].(map[string]any)
 		seen[row["requestId"].(string)] = true
-		if row["credits"] != "0.000050" || row["inputTokens"] != float64(10) || row["outputTokens"] != float64(20) {
+		if row["credits"] != "0.00005000" || row["inputTokens"] != float64(10) || row["outputTokens"] != float64(20) {
 			t.Fatal("usage did not reflect actual upstream tokens")
 		}
 	}
@@ -230,7 +230,7 @@ func TestConsoleAPIKeyLimitsCreateAndPatch(t *testing.T) {
 	key := dataOf(t, rec)["key"].(map[string]any)
 	limits := key["limits"].(map[string]any)
 	allow := limits["ipAllowlist"].([]any)
-	if limits["quotaCredits"] != "5.000000" || limits["window1dCredits"] != "1.500000" || limits["window5hCredits"] != nil ||
+	if limits["quotaCredits"] != "5.00000000" || limits["window1dCredits"] != "1.50000000" || limits["window5hCredits"] != nil ||
 		limits["concurrencyLimit"] != float64(2) || len(allow) != 1 || allow[0] != "203.0.113.0/24" {
 		t.Fatalf("创建返回的限制不符: %v", limits)
 	}
@@ -243,7 +243,7 @@ func TestConsoleAPIKeyLimitsCreateAndPatch(t *testing.T) {
 	rec = f.do("PATCH", keys+"/"+keyID+"/limits", cookie, `{"quotaCredits":null,"concurrencyLimit":7}`)
 	want(rec, http.StatusOK)
 	limits = dataOf(t, rec)["limits"].(map[string]any)
-	if limits["quotaCredits"] != nil || limits["concurrencyLimit"] != float64(7) || limits["window1dCredits"] != "1.500000" ||
+	if limits["quotaCredits"] != nil || limits["concurrencyLimit"] != float64(7) || limits["window1dCredits"] != "1.50000000" ||
 		len(limits["allowedModels"].([]any)) != 1 {
 		t.Fatalf("PATCH 合并语义错误: %v", limits)
 	}

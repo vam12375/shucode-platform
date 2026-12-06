@@ -40,7 +40,7 @@ func TestPostpaidMigrationPreservesExecutionIdentity(t *testing.T) {
 	defer closeStore()
 	ctx := context.Background()
 	// 升级夹具必须按历史schema建关系，当前AddMember已依赖0034私有账本隔离表。
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "postpaid-migration", QuotaCredits: "1.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "postpaid-migration", QuotaCredits: "1.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,10 +79,13 @@ func TestPostpaidMigrationPreservesExecutionIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	activeID := identities[ReservationReserved]
-	actual := UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "migrate-reserved", Model: "m", UpstreamModel: "m", CreditsMicro: 1_500_000, Status: UsageStatusOk, CreatedAt: at}
+	actual := UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "migrate-reserved", Model: "m", UpstreamModel: "m", CreditsMicro: 150_000_000, Status: UsageStatusOk, CreatedAt: at}
+	// 种子数据代表升级前的存量：迁移 0045 把账本整数单位由 1e-6 改为 1e-8 credit（×100）。
+	// 这里按旧单位写入，迁移后读取到的才是当前单位的 actual.CreditsMicro，借此同时验证旧补偿记录被正确换算。
+	legacyCreditsMicro := actual.CreditsMicro / 100
 	if _, err := s.pool.Exec(ctx, `INSERT INTO pending_settlements
 		(reservation_id,request_id,user_id,team_id,model,upstream_model,credits_micro,usage_status,usage_created_at)
-		VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5,$6,$7,$8,$9)`, activeID, actual.RequestID, actual.UserID, actual.TeamID, actual.Model, actual.UpstreamModel, actual.CreditsMicro, actual.Status, actual.CreatedAt); err != nil {
+		VALUES($1::uuid,$2,$3::uuid,$4::uuid,$5,$6,$7,$8,$9)`, activeID, actual.RequestID, actual.UserID, actual.TeamID, actual.Model, actual.UpstreamModel, legacyCreditsMicro, actual.Status, actual.CreatedAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO gateway_background_generations
@@ -90,7 +93,7 @@ func TestPostpaidMigrationPreservesExecutionIdentity(t *testing.T) {
 		VALUES($1::uuid,$2::uuid,$3::uuid,'migration-response','https://provider.test',
 			jsonb_build_object('id',$4::text,'teamId',$2::text,'userId',$3::text,'requestId',$5::text,
 				'model','m','upstreamModel','m','creditsMicro',$6::bigint,'status','ok','createdAt',$7::timestamptz),
-			'{}'::jsonb,$7,$7)`, activeID, team.ID, user.ID, actual.ID, actual.RequestID, actual.CreditsMicro, at); err != nil {
+			'{}'::jsonb,$7,$7)`, activeID, team.ID, user.ID, actual.ID, actual.RequestID, legacyCreditsMicro, at); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := s.pool.Acquire(ctx)
@@ -114,7 +117,7 @@ func TestPostpaidMigrationPreservesExecutionIdentity(t *testing.T) {
 		}
 	}
 	updated, err := s.GetTeam(ctx, team.ID)
-	if err != nil || updated.ReservedCredits != "0.000000" || updated.UsedCredits != "0.250000" {
+	if err != nil || updated.ReservedCredits != "0.00000000" || updated.UsedCredits != "0.25000000" {
 		t.Fatalf("迁移只移除占款，不改历史实扣: %+v %v", updated, err)
 	}
 	for state, id := range identities {
@@ -126,7 +129,7 @@ func TestPostpaidMigrationPreservesExecutionIdentity(t *testing.T) {
 			if !identity.Postpaid || identity.ReservedMicro != 0 || !identity.RetainUntilSettled {
 				t.Fatalf("未结算身份必须无占款且可恢复: %+v", identity)
 			}
-		} else if identity.Postpaid || identity.ReservedMicro != 800_000 {
+		} else if identity.Postpaid || identity.ReservedMicro != 80_000_000 {
 			t.Fatalf("历史终态金额不改写: %+v", identity)
 		}
 		if state == ReservationSettled && identity.UsageID != usageID {
@@ -159,7 +162,7 @@ func TestPostpaidMigrationPreservesExecutionIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated, _ = s.GetTeam(ctx, team.ID)
-	if updated.UsedCredits != "3.250000" || updated.ReservedCredits != "0.000000" {
+	if updated.UsedCredits != "3.25000000" || updated.ReservedCredits != "0.00000000" {
 		t.Fatalf("升级后的旧请求完整实扣且不重复扣款: %+v", updated)
 	}
 }

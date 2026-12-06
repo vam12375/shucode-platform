@@ -48,7 +48,7 @@ func testCreditLedgerSettledErrors(t *testing.T, s PlatformStore) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC().Truncate(time.Microsecond).Add(time.Second)
-	for i, charge := range []int64{250_000, 2_000_000, 1} {
+	for i, charge := range []int64{25_000_000, 200_000_000, 1} {
 		record := UsageRecord{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), RequestID: fmt.Sprintf("ledger-settled-error-%d", i), UserID: user.ID, TeamID: team.ID, Model: "public-model", UpstreamModel: "private-model", CreditsMicro: charge, Status: UsageStatusOk, CreatedAt: at.Add(time.Duration(i) * time.Second)}
 		err := s.SettleUsage(ctx, record, 0)
 		if i == 0 && err != nil || i > 0 && !errors.Is(err, ErrCreditChargeCapped) {
@@ -62,7 +62,7 @@ func testCreditLedgerSettledErrors(t *testing.T, s PlatformStore) {
 	for i, want := range []struct {
 		status UsageStatus
 		charge int64
-	}{{UsageStatusOk, 250_000}, {UsageStatusError, 760_000}, {UsageStatusError, 0}} {
+	}{{UsageStatusOk, 25_000_000}, {UsageStatusError, 76_000_000}, {UsageStatusError, 0}} {
 		for _, record := range stored {
 			if record.RequestID != fmt.Sprintf("ledger-settled-error-%d", i) {
 				continue
@@ -73,7 +73,7 @@ func testCreditLedgerSettledErrors(t *testing.T, s PlatformStore) {
 		}
 	}
 	account, err := s.GetTeam(ctx, team.ID)
-	if err != nil || account.UsedCredits != "1.010000" {
+	if err != nil || account.UsedCredits != "1.01000000" {
 		t.Fatalf("actual settled debit: %+v %v", account, err)
 	}
 	filter := CreditLedgerFilter{TeamID: team.ID, UsageUserID: user.ID, Limit: 1}
@@ -83,7 +83,7 @@ func testCreditLedgerSettledErrors(t *testing.T, s PlatformStore) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if page.Summary.TotalCreditsInMicro != "1000000" || page.Summary.TotalCreditsOutMicro != "1010000" || page.Summary.NetCreditsMicro != "-10000" || page.Summary.EntryCount != 3 {
+		if page.Summary.TotalCreditsInMicro != "100000000" || page.Summary.TotalCreditsOutMicro != "101000000" || page.Summary.NetCreditsMicro != "-1000000" || page.Summary.EntryCount != 3 {
 			t.Fatalf("settled error excluded from cursor-independent summary: %+v", page.Summary)
 		}
 		for _, item := range page.Items {
@@ -122,7 +122,7 @@ func testCreditLedger(t *testing.T, s PlatformStore) {
 	for i, input := range []struct {
 		user, team string
 		amount     int64
-	}{{user.ID, team.ID, 1_000_001}, {other.ID, team.ID, 2_000_002}, {user.ID, team.ID, 0}, {user.ID, elsewhere.ID, 7_000_000}} {
+	}{{user.ID, team.ID, 100_000_100}, {other.ID, team.ID, 200_000_200}, {user.ID, team.ID, 0}, {user.ID, elsewhere.ID, 700_000_000}} {
 		if err := s.InsertUsage(ctx, UsageRecord{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), RequestID: fmt.Sprint("ledger-", i), UserID: input.user, TeamID: input.team, Model: "public-model", UpstreamModel: "private-model", CreditsMicro: input.amount, Status: UsageStatusOk, CreatedAt: at, ReasoningBudgetTokens: ptr(int64(99)), PriceSnapshot: &UsagePricingSnapshot{Sale: UsagePriceSnapshot{Quantity: 2}}}); err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +156,7 @@ func testCreditLedger(t *testing.T, s PlatformStore) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if page.Summary.TotalCreditsInMicro != "5000000" || page.Summary.TotalCreditsOutMicro != "4000001" || page.Summary.NetCreditsMicro != "999999" || page.Summary.EntryCount != 3 {
+		if page.Summary.TotalCreditsInMicro != "500000000" || page.Summary.TotalCreditsOutMicro != "400000100" || page.Summary.NetCreditsMicro != "99999900" || page.Summary.EntryCount != 3 {
 			t.Fatalf("cursor-independent member summary: %+v", page.Summary)
 		}
 		for _, item := range page.Items {
@@ -178,7 +178,7 @@ func testCreditLedger(t *testing.T, s PlatformStore) {
 		t.Fatalf("compound pagination got %v want %v", identities, want)
 	}
 	full, err := s.ListCreditLedger(ctx, CreditLedgerFilter{TeamID: team.ID, From: &at, To: &at})
-	if err != nil || len(full.Items) != 4 || full.Summary.TotalCreditsOutMicro != "6000003" || full.Summary.NetCreditsMicro != "-1000003" {
+	if err != nil || len(full.Items) != 4 || full.Summary.TotalCreditsOutMicro != "600000300" || full.Summary.NetCreditsMicro != "-100000300" {
 		t.Fatalf("team scope: %+v %v", full, err)
 	}
 	full.Items[0].Usage.PriceSnapshot.Sale.Quantity = 999
@@ -195,7 +195,7 @@ func testCreditLedger(t *testing.T, s PlatformStore) {
 
 	// Both team write paths must preserve numeric changes, including direct writes without audit metadata.
 	initial, err := s.ListCreditLedger(ctx, CreditLedgerFilter{TeamID: team.ID})
-	if err != nil || initial.Summary.TotalCreditsInMicro != "15000000" {
+	if err != nil || initial.Summary.TotalCreditsInMicro != "1500000000" {
 		t.Fatalf("initial grant missing: %+v %v", initial, err)
 	}
 	q := "9"
@@ -207,7 +207,7 @@ func testCreditLedger(t *testing.T, s PlatformStore) {
 		t.Fatal(err)
 	}
 	changed, err := s.ListCreditLedger(ctx, CreditLedgerFilter{TeamID: team.ID})
-	if err != nil || changed.Summary.TotalCreditsOutMicro != "8000003" || changed.Summary.EntryCount != 7 {
+	if err != nil || changed.Summary.TotalCreditsOutMicro != "800000300" || changed.Summary.EntryCount != 7 {
 		t.Fatalf("direct update facts missing: %+v %v", changed, err)
 	}
 	if _, err := s.UpdateTeam(ctx, team.ID, UpdateTeamPatch{QuotaCredits: &q, Unlimited: ptr(true)}); err != nil {

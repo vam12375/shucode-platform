@@ -3,7 +3,7 @@ import test from "node:test";
 import * as costs from "../src/usage-costs.ts";
 const { summarizeHistoricalCosts } = costs;
 
-function record(currency, estimatedMicro, creditsMicro = 20_000_000) {
+function record(currency, estimatedMicro, creditsMicro = 2_000_000_000) {
   return {
     model: "example-model",
     creditsMicro,
@@ -24,25 +24,25 @@ function record(currency, estimatedMicro, creditsMicro = 20_000_000) {
 
 test("frozen cost records retain independent currencies and corresponding revenue", () => {
   const result = summarizeHistoricalCosts([
-    record("CNY", 3_000_000),
-    record("USD", 1_000_000, 8_000_000),
-    record("CNY", 2_000_000),
+    record("CNY", 300_000_000),
+    record("USD", 100_000_000, 800_000_000),
+    record("CNY", 200_000_000),
   ]);
   assert.equal(result.estimatedCount, 3);
   assert.equal(result.missingCount, 0);
   assert.deepEqual(result.totals, [
-    ["CNY", { count: 2, costMicro: 5_000_000, chargedMicro: 40_000_000 }],
-    ["USD", { count: 1, costMicro: 1_000_000, chargedMicro: 8_000_000 }],
+    ["CNY", { count: 2, costMicro: 500_000_000, chargedMicro: 4_000_000_000 }],
+    ["USD", { count: 1, costMicro: 100_000_000, chargedMicro: 800_000_000 }],
   ]);
   assert.equal(result.groups.length, 2);
 });
 
 test("legacy and unknown snapshots are counted as missing rather than zero cost", () => {
   const result = summarizeHistoricalCosts([
-    { model: "old", creditsMicro: 10 },
-    { model: "null", creditsMicro: 10, priceSnapshot: null },
+    { model: "old", creditsMicro: 1000 },
+    { model: "null", creditsMicro: 1000, priceSnapshot: null },
     {
-      ...record("CNY", 4),
+      ...record("CNY", 400),
       priceSnapshot: { cost: { status: "unknown", reason: "no price" } },
     },
     record("CNY", 0),
@@ -50,14 +50,14 @@ test("legacy and unknown snapshots are counted as missing rather than zero cost"
   assert.equal(result.missingCount, 3);
   assert.equal(result.estimatedCount, 1);
   assert.equal(result.totals[0][1].costMicro, 0);
-  assert.equal(result.totals[0][1].chargedMicro, 20_000_000);
+  assert.equal(result.totals[0][1].chargedMicro, 2_000_000_000);
 });
 
 test("invalid estimated values do not poison cost totals", () => {
   const result = summarizeHistoricalCosts([
     record("CNY", -1),
     record("CNY", NaN),
-    record("", 1),
+    record("", 100),
     record("CNY", undefined),
   ]);
   assert.equal(result.missingCount, 4);
@@ -65,9 +65,9 @@ test("invalid estimated values do not poison cost totals", () => {
 });
 
 test("request costs retain micro precision and explicit independent currencies", () => {
-  assert.equal(costs.historicalCostDisplay(record("CNY", 1, 0).priceSnapshot).text, "CNY 0.000001");
-  assert.equal(costs.historicalCostDisplay(record("USD", 1_234_567, 0).priceSnapshot).text, "USD 1.234567");
-  assert.equal(costs.historicalCostDisplay(record("CNY", Number.MAX_SAFE_INTEGER).priceSnapshot).text, "CNY 9,007,199,254.740991");
+  assert.equal(costs.historicalCostDisplay(record("CNY", 100, 0).priceSnapshot).text, "CNY 0.000001");
+  assert.equal(costs.historicalCostDisplay(record("USD", 123_456_700, 0).priceSnapshot).text, "USD 1.234567");
+  assert.equal(costs.historicalCostDisplay(record("CNY", Number.MAX_SAFE_INTEGER).priceSnapshot).text, "CNY 90,071,992.54740991");
 });
 
 test("known zero cost, unknown cost and legacy missing snapshot stay distinct", () => {
@@ -130,7 +130,7 @@ test("fixed analysis fees have a readable label without classifying ordinary zer
 });
 
 test("web tools freeze per-request prices and never describe their costs as token usage", () => {
-  const snapshot = record("CNY", 5000, 5000).priceSnapshot;
+  const snapshot = record("CNY", 500_000, 500_000).priceSnapshot;
   snapshot.cost.rates = { currency: "CNY", unit: "request", perRequest: "0.005000" };
   assert.equal(costs.frozenCostRateText(snapshot.cost.rates, "perRequest"), "CNY 0.005000 / 次成功请求");
   assert.equal(costs.historicalCostDisplay(snapshot).text, "CNY 0.005");
@@ -164,16 +164,16 @@ test("media cost snapshots keep frozen image and output-second units", () => {
     ["image", 2, "张", /实际生成张数/],
     ["second", 10, "秒输出", /实际输出秒数/],
   ]) {
-    const snapshot = record("CNY", 250_000, 500_000).priceSnapshot;
+    const snapshot = record("CNY", 25_000_000, 50_000_000).priceSnapshot;
     snapshot.cost.rates = { currency: "CNY", unit, perUnit: "0.125000", quantity };
     assert.equal(costs.frozenCostRateText(snapshot.cost.rates, "perUnit"), `CNY 0.125000 / ${unitText}`);
     assert.equal(costs.historicalCostDisplay(snapshot).text, "CNY 0.25");
     assert.match(costs.historicalCostDisplay(snapshot).reason, reason);
     assert.doesNotMatch(costs.historicalCostDisplay(snapshot).reason, /Token/);
     assert.equal(costs.frozenCostRateText({ ...snapshot.cost.rates, perUnit: "" }, "perUnit"), "未记录");
-    const summary = summarizeHistoricalCosts([{ model: "media:fixture", creditsMicro: 500_000, priceSnapshot: snapshot }]);
+    const summary = summarizeHistoricalCosts([{ model: "media:fixture", creditsMicro: 50_000_000, priceSnapshot: snapshot }]);
     assert.equal(summary.estimatedCount, 1);
-    assert.equal(summary.totals[0][1].costMicro, 250_000);
+    assert.equal(summary.totals[0][1].costMicro, 25_000_000);
   }
   assert.equal(costs.historicalCostDisplay(null).text, "无历史快照");
 });

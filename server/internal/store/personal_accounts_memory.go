@@ -25,7 +25,7 @@ func (s *memoryStore) EnsurePersonalAccount(_ context.Context, userID string) (*
 	}
 	id := uuid.NewString()
 	// 使用账本自身的随机身份命名，避免普通团队占用可预测的用户名称后阻断个人开户。
-	team := TeamRecord{ID: id, Name: personalTeamName(id), QuotaCredits: "0.000000", UsedCredits: "0.000000", ReservedCredits: "0.000000", CreatedAt: time.Now().UTC()}
+	team := TeamRecord{ID: id, Name: personalTeamName(id), QuotaCredits: "0.00000000", UsedCredits: "0.00000000", ReservedCredits: "0.00000000", CreatedAt: time.Now().UTC()}
 	s.teams[id] = team
 	s.members[id] = map[string]struct{}{}
 	s.personalAccounts[userID] = id

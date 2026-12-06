@@ -115,7 +115,7 @@ func TestPaymentAPILinkAndReplay(t *testing.T) {
 		t.Fatalf("order not paid: %+v", order)
 	}
 	team, _ := f.store.GetPersonalAccount(context.Background(), order.UserID)
-	if team == nil || team.QuotaCredits != "0.010000" {
+	if team == nil || team.QuotaCredits != "0.01000000" {
 		t.Fatalf("personal credit: %+v", team)
 	}
 	bad := signedNotify(key, values)
@@ -349,7 +349,7 @@ func TestPaymentAPISignedNotificationValidation(t *testing.T) {
 	}
 	saved, _ := f.store.GetPaymentOrder(context.Background(), order.OutTradeNo)
 	account, _ := f.store.GetPersonalAccount(context.Background(), order.UserID)
-	if saved.Status != store.PaymentPending || account.QuotaCredits != "0.000000" {
+	if saved.Status != store.PaymentPending || account.QuotaCredits != "0.00000000" {
 		t.Fatalf("invalid signed notification credited: %+v %+v", saved, account)
 	}
 }
@@ -439,7 +439,7 @@ func TestPaymentAPIQueryInvalidSignatureAndConcurrentNotify(t *testing.T) {
 	}
 	account, _ := f.store.GetPersonalAccount(context.Background(), order.UserID)
 	flows, _ := f.store.ListQuotaAdjustments(context.Background(), order.TeamID, 100)
-	if account.QuotaCredits != "1.000000" || len(flows) != 1 {
+	if account.QuotaCredits != "1.00000000" || len(flows) != 1 {
 		t.Fatalf("notification/query double credited: %+v %+v", account, flows)
 	}
 }

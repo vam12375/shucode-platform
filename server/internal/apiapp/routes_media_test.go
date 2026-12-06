@@ -113,8 +113,8 @@ func TestMediaAuthUploadTeamIsolationAndAdminBoundary(t *testing.T) {
 		t.Fatal("device cannot reconcile")
 	}
 	models := []media.Model{
-		{ID: "v", Name: "video", Kind: "video", CostMicro: 123_000, PriceMicro: 456_000, PriceVersion: "secret-version", VideoReference: &media.VideoReferenceCapability{MaxDurationSeconds: 20, MaxImages: 3, MaxSegments: 2, PriceMicro: 654_000, CostMicro: 321_000}},
-		{ID: "other", Name: "other", Kind: "video", CostMicro: 789_000, PriceMicro: 987_000, PriceVersion: "secret-version"},
+		{ID: "v", Name: "video", Kind: "video", CostMicro: 12_300_000, PriceMicro: 45_600_000, PriceVersion: "secret-version", VideoReference: &media.VideoReferenceCapability{MaxDurationSeconds: 20, MaxImages: 3, MaxSegments: 2, PriceMicro: 65_400_000, CostMicro: 32_100_000}},
+		{ID: "other", Name: "other", Kind: "video", CostMicro: 78_900_000, PriceMicro: 98_700_000, PriceVersion: "secret-version"},
 	}
 	data, _ := json.Marshal(models)
 	f.store.SetConfigValue(context.Background(), media.ConfigKey, data)
@@ -125,7 +125,7 @@ func TestMediaAuthUploadTeamIsolationAndAdminBoundary(t *testing.T) {
 	admissionID := uuid.NewString()
 	if result, err := f.store.AdmitUsage(context.Background(), store.ReserveQuotaInput{
 		ID: admissionID, TeamID: team, RequestID: "media-overview-" + admissionID,
-		Micro: 1_250_000, TTL: time.Minute, CreatedAt: time.Now(),
+		Micro: 125_000_000, TTL: time.Minute, CreatedAt: time.Now(),
 	}); err != nil || result != store.ReserveReserved {
 		t.Fatalf("admit usage for overview: result=%s error=%v", result, err)
 	}
@@ -154,7 +154,7 @@ func TestMediaAuthUploadTeamIsolationAndAdminBoundary(t *testing.T) {
 			t.Fatalf("客户端媒体概览不得包含价格字段 %q: %s", secretField, w.Body.String())
 		}
 	}
-	if !strings.Contains(w.Body.String(), `"priceMicro":456000`) {
+	if !strings.Contains(w.Body.String(), `"priceMicro":45600000`) {
 		t.Fatalf("媒体概览需要下发用户消耗: %s", w.Body.String())
 	}
 	if !strings.Contains(w.Body.String(), `"maxSegments":2`) || !strings.Contains(w.Body.String(), `"videoReference"`) || strings.Contains(w.Body.String(), "internal-reference-clip") {
@@ -182,12 +182,12 @@ func TestMediaAuthUploadTeamIsolationAndAdminBoundary(t *testing.T) {
 			t.Fatalf("内部参考切片出现在 overview: %+v", asset)
 		}
 	}
-	if overview.Data.Team.AvailableMicro != 100_000_000 || overview.Data.Team.ReservedMicro != 0 {
+	if overview.Data.Team.AvailableMicro != 10_000_000_000 || overview.Data.Team.ReservedMicro != 0 {
 		t.Fatalf("媒体准入不得改变概览余额: %+v", overview.Data.Team)
 	}
 	if err := f.store.SettleReservation(context.Background(), admissionID, store.UsageRecord{
 		ID: admissionID, TeamID: team, RequestID: "media-overview-" + admissionID,
-		Model: "media:fixture", CreditsMicro: 100_858_123, Status: store.UsageStatusOk, CreatedAt: time.Now(),
+		Model: "media:fixture", CreditsMicro: 10_085_812_300, Status: store.UsageStatusOk, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestMediaAuthUploadTeamIsolationAndAdminBoundary(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &overview); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != 200 || overview.Data.Team.AvailableMicro != -858_123 || overview.Data.Team.ReservedMicro != 0 {
+	if w.Code != 200 || overview.Data.Team.AvailableMicro != -85_812_300 || overview.Data.Team.ReservedMicro != 0 {
 		t.Fatalf("媒体概览必须保留完整实扣产生的负余额: %+v", overview.Data.Team)
 	}
 	if w = request("POST", "/api/v1/media/projects/none/cancel", bytes.NewBufferString(`{"version":1} {}`), true, "application/json"); w.Code != 400 {

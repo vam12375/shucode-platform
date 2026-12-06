@@ -14,10 +14,10 @@ func testAddTeamCredit(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.TryReserveQuota(ctx, team.ID, 250_000); err != nil || !ok {
+	if ok, err := s.TryReserveQuota(ctx, team.ID, 25_000_000); err != nil || !ok {
 		t.Fatalf("reserve: %v", err)
 	}
-	amount := int64(2_500_000)
+	amount := int64(250_000_000)
 	var wg sync.WaitGroup
 	for range 4 {
 		event := uuid.NewString()
@@ -35,7 +35,7 @@ func testAddTeamCredit(t *testing.T, ctx context.Context, s PlatformStore) {
 	wg.Wait()
 	updated, _ := s.GetTeam(ctx, team.ID)
 	flows, _ := s.ListQuotaAdjustments(ctx, team.ID, 100)
-	if updated.QuotaCredits != "20.000000" || updated.ReservedCredits != "0.250000" || updated.UsedCredits != "0.000000" || !updated.Unlimited || len(flows) != 4 {
+	if updated.QuotaCredits != "20.00000000" || updated.ReservedCredits != "0.25000000" || updated.UsedCredits != "0.00000000" || !updated.Unlimited || len(flows) != 4 {
 		t.Fatalf("并发累加/重放幂等/保留用量: %+v %+v", updated, flows)
 	}
 	amount = maxCreditFieldMicro
@@ -43,7 +43,7 @@ func testAddTeamCredit(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatal("溢出不能入账")
 	}
 	unchanged, _ := s.GetTeam(ctx, team.ID)
-	if unchanged.QuotaCredits != "20.000000" {
+	if unchanged.QuotaCredits != "20.00000000" {
 		t.Fatal("非法增加不应改变额度")
 	}
 }

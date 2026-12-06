@@ -1,3 +1,4 @@
+import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Check, ChartColumn, RefreshCw, TriangleAlert, X } from "lucide-react";
 import { api } from "../api.js";
@@ -235,7 +236,7 @@ export function OverviewPage() {
     const zeroed = new Map(range.bucketKeys.map((key) => [key, { label: key.slice(5, 10), credits: 0 } as ChartDatum]));
     for (const row of trendResult?.series ?? []) {
       const bucket = zeroed.get(row.bucketStart);
-      if (bucket) bucket.credits = row.creditsMicro / 1_000_000;
+      if (bucket) bucket.credits = row.creditsMicro / MICRO_CREDITS_PER_CREDIT;
     }
     const topModels = [...(usage?.aggregates ?? [])].filter((row) => row.creditsMicro > 0).sort((a, b) => b.creditsMicro - a.creditsMicro).slice(0, 6);
     let trendSeries: ChartSeries[] = [{ key: "credits", label: "总消耗", color: "var(--accent)", kind: "area", format: polarCredits, axisFormat: polarCompact }];
@@ -248,7 +249,7 @@ export function OverviewPage() {
         modelResults.forEach((result, index) => {
           for (const row of result?.series ?? []) {
             const bucket = zeroed.get(row.bucketStart);
-            if (bucket) bucket[`model${index}`] = row.creditsMicro / 1_000_000;
+            if (bucket) bucket[`model${index}`] = row.creditsMicro / MICRO_CREDITS_PER_CREDIT;
           }
         });
         if ((usage?.aggregates.filter((row) => row.creditsMicro > 0).length ?? 0) > 6) {
@@ -291,14 +292,14 @@ export function OverviewPage() {
     for (const row of data?.hourly ?? []) {
       const hour = Number(row.bucketStart.slice(11, 13));
       const previous = result.get(hour) ?? { requests: 0, credits: 0, periods: [] };
-      result.set(hour, { requests: previous.requests + row.requests, credits: previous.credits + row.creditsMicro / 1_000_000, periods: [...previous.periods, row.bucketStart.slice(5, 16).replace("T", " ")] });
+      result.set(hour, { requests: previous.requests + row.requests, credits: previous.credits + row.creditsMicro / MICRO_CREDITS_PER_CREDIT, periods: [...previous.periods, row.bucketStart.slice(5, 16).replace("T", " ")] });
     }
     return [...result].map(([hour, reading]) => ({ hour, ...reading }));
   }, [data?.hourly]);
   const peak = [...hourly].sort((a, b) => b.requests - a.requests)[0];
   const topModels = [...(data?.aggregates ?? [])].filter((row) => row.creditsMicro > 0).sort((a, b) => b.creditsMicro - a.creditsMicro);
-  const modelSegments = topModels.slice(0, 5).map((row) => ({ key: row.model, label: row.modelDisplayName || row.model, value: row.creditsMicro / 1_000_000, color: entityColor(row.model) }));
-  if (topModels.length > 5) modelSegments.push({ key: "other", label: "其他模型", value: topModels.slice(5).reduce((sum, row) => sum + row.creditsMicro, 0) / 1_000_000, color: "#788BA2" });
+  const modelSegments = topModels.slice(0, 5).map((row) => ({ key: row.model, label: row.modelDisplayName || row.model, value: row.creditsMicro / MICRO_CREDITS_PER_CREDIT, color: entityColor(row.model) }));
+  if (topModels.length > 5) modelSegments.push({ key: "other", label: "其他模型", value: topModels.slice(5).reduce((sum, row) => sum + row.creditsMicro, 0) / MICRO_CREDITS_PER_CREDIT, color: "#788BA2" });
   const histLabels = ["<1s", "1–2s", "2–3s", "3–5s", "5–8s", "8–12s", "12–20s", ">20s"];
   const histLimits = [1000, 2000, 3000, 5000, 8000, 12_000, 20_000, Infinity];
   const histogram: ChartDatum[] = histLabels.map((label) => ({ label, requests: 0 }));
@@ -307,9 +308,9 @@ export function OverviewPage() {
     if (index >= 0) histogram[index].requests = Number(histogram[index].requests) + 1;
   }
   const todayRequests = data?.today?.reduce((sum, row) => sum + row.requests, 0) ?? null;
-  const todayCredits = data?.today?.reduce((sum, row) => sum + row.creditsMicro / 1_000_000, 0) ?? null;
+  const todayCredits = data?.today?.reduce((sum, row) => sum + row.creditsMicro / MICRO_CREDITS_PER_CREDIT, 0) ?? null;
   const yesterdayRequests = data?.yesterday?.reduce((sum, row) => sum + row.requests, 0) ?? null;
-  const yesterdayCredits = data?.yesterday?.reduce((sum, row) => sum + row.creditsMicro / 1_000_000, 0) ?? null;
+  const yesterdayCredits = data?.yesterday?.reduce((sum, row) => sum + row.creditsMicro / MICRO_CREDITS_PER_CREDIT, 0) ?? null;
   const currentDate = data ? formatShanghaiTime(data.updatedAt.toISOString()).slice(0, 10) : "";
   const todayHours = data?.hourly?.filter((row) => row.bucketStart.slice(0, 10) === currentDate) ?? [];
   // 滚动 24 小时的首尾可能属于同一个墙钟小时；当前小时读数只取今天的这个桶。
@@ -332,7 +333,7 @@ export function OverviewPage() {
   });
   const metrics: Reading[] = [
     { label: "今日请求", value: todayRequests, decimals: 0, unit: "", note: "上海自然日累计请求", spark: todayHours.map((hour) => hour.requests), area: true, delta: change(todayRequests, yesterdayRequests), deltaLabel: "相对昨日全日请求数" },
-    { label: "今日消耗", value: todayCredits, decimals: 2, unit: "credit", note: "上海自然日合法 usage 实扣", spark: todayHours.map((hour) => hour.creditsMicro / 1_000_000), area: true, delta: change(todayCredits, yesterdayCredits), deltaLabel: "相对昨日全日实扣 credit" },
+    { label: "今日消耗", value: todayCredits, decimals: 2, unit: "credit", note: "上海自然日合法 usage 实扣", spark: todayHours.map((hour) => hour.creditsMicro / MICRO_CREDITS_PER_CREDIT), area: true, delta: change(todayCredits, yesterdayCredits), deltaLabel: "相对昨日全日实扣 credit" },
     { label: "平台团队", value: data?.teams?.length ?? null, decimals: 0, unit: "个", note: "已创建的团队" },
     { label: "活跃设备", value: ops?.activeDevices ?? null, decimals: 0, unit: "台", note: "近 24 小时有请求且未吊销的设备", spark: deviceDays, sparkLabel: "最近使用日分布" },
     { label: "错误率", value: ops && ops.requests > 0 ? ops.errorRequests / ops.requests * 100 : null, decimals: 2, unit: "%", note: "近 24 小时错误 / 全部请求", spark: data?.opsSeries?.map((row) => row.errors) ?? [], sparkLabel: "5 分钟错误走势", invert: true },

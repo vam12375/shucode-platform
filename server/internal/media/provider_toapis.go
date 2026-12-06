@@ -53,7 +53,7 @@ func validateToAPIsModel(m Model) error {
 	if unit == BillingUnitToken && m.TokenPriceMicroPerMillion <= 0 {
 		return ErrInvalid
 	}
-	if m.TokenPriceMicroPerMillion < 0 || m.TokenPriceMicroPerMillion > 1_000_000_000 || m.TokenCostMicroPerMillion < 0 || m.TokenCostMicroPerMillion > 1_000_000_000 {
+	if m.TokenPriceMicroPerMillion < 0 || m.TokenPriceMicroPerMillion > maxMediaTokenRateMicro || m.TokenCostMicroPerMillion < 0 || m.TokenCostMicroPerMillion > maxMediaTokenRateMicro {
 		return ErrInvalid
 	}
 	if m.UpstreamModel == "seedance-2.5-ext" && unit != BillingUnitRequest || m.UpstreamModel == "seedance-2-5" && unit != BillingUnitToken {

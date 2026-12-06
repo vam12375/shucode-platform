@@ -1,4 +1,5 @@
 import {
+  CREDIT_DECIMALS,
   MICRO_CREDITS_PER_CREDIT,
   formatMicroCredits,
   parseCreditsToMicro,
@@ -17,7 +18,7 @@ const MICRO_PER_CREDIT = BigInt(MICRO_CREDITS_PER_CREDIT);
 
 function exactMicro(value: string): bigint {
   const [whole, fraction = ""] = value.split(".");
-  return BigInt(whole) * MICRO_PER_CREDIT + BigInt(fraction.padEnd(6, "0"));
+  return BigInt(whole) * MICRO_PER_CREDIT + BigInt(fraction.padEnd(CREDIT_DECIMALS, "0"));
 }
 
 function priceInputValue(micro: number): string {
@@ -25,18 +26,18 @@ function priceInputValue(micro: number): string {
   const exact = BigInt(micro);
   if (exactMicro(formatted) === exact) return formatted;
   // 浮点除法在安全整数上界附近会丢失 1 micro，边界输入必须按定点值回显。
-  const fraction = (exact % MICRO_PER_CREDIT).toString().padStart(6, "0").replace(/0+$/, "");
+  const fraction = (exact % MICRO_PER_CREDIT).toString().padStart(CREDIT_DECIMALS, "0").replace(/0+$/, "");
   return `${exact / MICRO_PER_CREDIT}${fraction ? `.${fraction}` : ""}`;
 }
 
 function parsePrice(value: string, label: string): number {
   const trimmed = value.trim();
-  if (!/^\d+(\.\d{1,6})?$/.test(trimmed)) {
-    throw new Error(`${label}须为非负数，最多保留 6 位小数；填 0 表示免费`);
+  if (!/^\d+(\.\d{1,8})?$/.test(trimmed)) {
+    throw new Error(`${label}须为非负数，最多保留 8 位小数；填 0 表示免费`);
   }
   const exact = exactMicro(trimmed);
   if (exact > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error(`${label}不能超过 9007199254.740991 credit`);
+    throw new Error(`${label}不能超过 90071992.54740991 credit`);
   }
   const parsed = parseCreditsToMicro(trimmed);
   // 复用统一 credit 转换；仅浮点舍入与精确定点值不一致时使用已校验的整数。
@@ -159,7 +160,7 @@ export function ReferencePricing() {
             </label>
           </div>
           <p className="readout" style={{ margin: 0 }}>
-            最多保留 6 位小数，0 表示免费。改价仅对新受理操作生效，已受理操作保留锁定价格。
+            最多保留 8 位小数，0 表示免费。改价仅对新受理操作生效，已受理操作保留锁定价格。
           </p>
           <div className="form-row">
             <button className="btn" type="submit" disabled={busy || !dirty}>

@@ -85,9 +85,9 @@ func TestClientCreditEntriesPersonalLedger(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	// 演示目录内置 claude-sonnet-4-5；对外名必须来自目录展示名投影，而不是回显内部模型 ID。
-	settleUsageForTest(t, f, personal.ID, user.ID, "claude-sonnet-4-5", 12_345, now.Add(-time.Minute))
-	settleUsageForTest(t, f, personal.ID, user.ID, "media:source-import", 500_000, now.Add(-2*time.Minute))
-	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek:web-search", 5_000, now.AddDate(0, 0, -40))
+	settleUsageForTest(t, f, personal.ID, user.ID, "claude-sonnet-4-5", 1_234_500, now.Add(-time.Minute))
+	settleUsageForTest(t, f, personal.ID, user.ID, "media:source-import", 50_000_000, now.Add(-2*time.Minute))
+	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek:web-search", 500_000, now.AddDate(0, 0, -40))
 	token := createDeviceTokenForTest(t, f, user.ID)
 
 	rec := requestCreditEntries(t, f, token, url.Values{"targetType": {"personal"}, "range": {"7d"}})
@@ -99,7 +99,7 @@ func TestClientCreditEntriesPersonalLedger(t *testing.T) {
 		t.Fatalf("近 7 日应有两条消费: %s", rec.Body.String())
 	}
 	first := rows[0]
-	if first["kind"] != "chat" || first["direction"] != "debit" || first["status"] != "settled" || first["credits"] != "0.012345" {
+	if first["kind"] != "chat" || first["direction"] != "debit" || first["status"] != "settled" || first["credits"] != "0.01234500" {
 		t.Fatalf("文字记录投影不符: %v", first)
 	}
 	if first["modelName"] != "Claude Sonnet 4.5" {
@@ -121,11 +121,11 @@ func TestClientCreditEntriesPersonalLedger(t *testing.T) {
 		}
 	}
 	second := rows[1]
-	if second["kind"] != "import" || second["usage"] != nil || second["credits"] != "0.500000" {
+	if second["kind"] != "import" || second["usage"] != nil || second["credits"] != "0.50000000" {
 		t.Fatalf("固定费用记录应无 token 拆分: %v", second)
 	}
 	summary := data["summary"].(map[string]any)
-	if summary["totalCreditsIn"] != "0.000000" || summary["totalCreditsOut"] != "0.512345" || summary["netCredits"] != "-0.512345" || summary["entryCount"] != float64(2) {
+	if summary["totalCreditsIn"] != "0.00000000" || summary["totalCreditsOut"] != "0.51234500" || summary["netCredits"] != "-0.51234500" || summary["entryCount"] != float64(2) {
 		t.Fatalf("汇总应由服务端按范围计算: %v", summary)
 	}
 
@@ -139,7 +139,7 @@ func TestClientCreditEntriesPersonalLedger(t *testing.T) {
 	if len(nextRows) != 1 || nextRows[0]["kind"] != "search" || nextData["nextCursor"] != nil {
 		t.Fatalf("第二页应只剩历史搜索记录: %s", next.Body.String())
 	}
-	if nextData["summary"].(map[string]any)["entryCount"] != float64(3) || nextData["summary"].(map[string]any)["totalCreditsOut"] != "0.517345" {
+	if nextData["summary"].(map[string]any)["entryCount"] != float64(3) || nextData["summary"].(map[string]any)["totalCreditsOut"] != "0.51734500" {
 		t.Fatalf("汇总不随游标变化: %s", next.Body.String())
 	}
 
@@ -177,18 +177,18 @@ func TestClientCreditEntriesTeamScope(t *testing.T) {
 		t.Fatalf("加入成员: %v", err)
 	}
 	now := time.Now().UTC()
-	settleUsageForTest(t, f, team.ID, owner.ID, "deepseek-flash", 1_000_000, now.Add(-time.Minute))
-	settleUsageForTest(t, f, team.ID, member.ID, "deepseek-flash", 2_000_000, now.Add(-2*time.Minute))
+	settleUsageForTest(t, f, team.ID, owner.ID, "deepseek-flash", 100_000_000, now.Add(-time.Minute))
+	settleUsageForTest(t, f, team.ID, member.ID, "deepseek-flash", 200_000_000, now.Add(-2*time.Minute))
 	query := url.Values{"targetType": {"team"}, "teamId": {team.ID}, "range": {"30d"}}
 
 	ownerRec := requestCreditEntries(t, f, createDeviceTokenForTest(t, f, owner.ID), query)
 	ownerData, ownerRows := entriesOf(t, ownerRec)
-	if len(ownerRows) != 3 || ownerData["summary"].(map[string]any)["totalCreditsOut"] != "3.000000" || ownerData["summary"].(map[string]any)["netCredits"] != "97.000000" {
+	if len(ownerRows) != 3 || ownerData["summary"].(map[string]any)["totalCreditsOut"] != "3.00000000" || ownerData["summary"].(map[string]any)["netCredits"] != "97.00000000" {
 		t.Fatalf("owner 应看到全团队: %s", ownerRec.Body.String())
 	}
 	memberRec := requestCreditEntries(t, f, createDeviceTokenForTest(t, f, member.ID), query)
 	memberData, memberRows := entriesOf(t, memberRec)
-	if len(memberRows) != 2 || memberData["summary"].(map[string]any)["totalCreditsOut"] != "2.000000" || memberData["summary"].(map[string]any)["totalCreditsIn"] != "100.000000" {
+	if len(memberRows) != 2 || memberData["summary"].(map[string]any)["totalCreditsOut"] != "2.00000000" || memberData["summary"].(map[string]any)["totalCreditsIn"] != "100.00000000" {
 		t.Fatalf("普通成员可见团队入账与本人消费: %s", memberRec.Body.String())
 	}
 	if outsiderRec := requestCreditEntries(t, f, createDeviceTokenForTest(t, f, outsider.ID), query); outsiderRec.Code != 403 {
@@ -246,7 +246,7 @@ func TestClientCreditEntriesValidatesEmptyLedgerQueries(t *testing.T) {
 	rec := requestCreditEntries(t, f, token, nil)
 	data, rows := entriesOf(t, rec)
 	summary := data["summary"].(map[string]any)
-	if len(rows) != 0 || data["nextCursor"] != nil || summary["totalCreditsIn"] != "0.000000" || summary["totalCreditsOut"] != "0.000000" || summary["netCredits"] != "0.000000" {
+	if len(rows) != 0 || data["nextCursor"] != nil || summary["totalCreditsIn"] != "0.00000000" || summary["totalCreditsOut"] != "0.00000000" || summary["netCredits"] != "0.00000000" {
 		t.Fatalf("无记录返回真实空汇总: %s", rec.Body.String())
 	}
 }
@@ -269,7 +269,7 @@ func TestClientCreditEntriesAllCommittedChanges(t *testing.T) {
 	if err := f.store.AddMember(ctx, team.ID, owner.ID, store.MemberRoleOwner); err != nil {
 		t.Fatal(err)
 	}
-	amount := int64(2_500_000)
+	amount := int64(250_000_000)
 	audit := &store.InsertAuditLogInput{EventID: uuid.NewString(), TeamID: team.ID, ActorUserID: owner.ID, Action: "team.credit.add", TargetType: "team", TargetID: team.ID}
 	for range 2 {
 		if _, err := f.store.UpdateTeamWithAccounting(ctx, team.ID, store.UpdateTeamPatch{QuotaIncreaseMicro: &amount}, "add_credit", audit); err != nil {
@@ -284,7 +284,7 @@ func TestClientCreditEntriesAllCommittedChanges(t *testing.T) {
 	if _, err := f.store.ReviewQuotaRequest(ctx, requestID, root.ID, "approve", "", now); err != nil {
 		t.Fatal(err)
 	}
-	order := store.PaymentOrderRecord{ID: uuid.NewString(), OutTradeNo: "ledger_" + uuid.NewString(), Provider: store.PaymentProviderAlipay, ConfigurationID: uuid.NewString(), TargetType: store.PaymentTargetTeam, TargetID: team.ID, TeamID: team.ID, UserID: owner.ID, AppID: "test-ledger-app", SellerID: "test-ledger-seller", AmountFen: 100, CreditMicro: 1_000_000, Subject: "余额充值", CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute)}
+	order := store.PaymentOrderRecord{ID: uuid.NewString(), OutTradeNo: "ledger_" + uuid.NewString(), Provider: store.PaymentProviderAlipay, ConfigurationID: uuid.NewString(), TargetType: store.PaymentTargetTeam, TargetID: team.ID, TeamID: team.ID, UserID: owner.ID, AppID: "test-ledger-app", SellerID: "test-ledger-seller", AmountFen: 100, CreditMicro: 100_000_000, Subject: "余额充值", CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute)}
 	if _, err := f.store.CreatePaymentOrder(ctx, order); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestClientCreditEntriesAllCommittedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleUsageForTest(t, f, team.ID, owner.ID, "deepseek-flash", 0, now)
-	settleUsageForTest(t, f, team.ID, owner.ID, "deepseek-flash", 2_000_001, now)
+	settleUsageForTest(t, f, team.ID, owner.ID, "deepseek-flash", 200_000_100, now)
 	token := createDeviceTokenForTest(t, f, owner.ID)
 	query := url.Values{"targetType": {"team"}, "teamId": {team.ID}, "limit": {"2"}}
 	seen := map[string]bool{}
@@ -318,7 +318,7 @@ func TestClientCreditEntriesAllCommittedChanges(t *testing.T) {
 		}
 		data, rows := entriesOf(t, rec)
 		summary := data["summary"].(map[string]any)
-		if summary["totalCreditsIn"] != "16.500000" || summary["totalCreditsOut"] != "2.500001" || summary["netCredits"] != "13.999999" || summary["entryCount"] != float64(6) {
+		if summary["totalCreditsIn"] != "16.50000000" || summary["totalCreditsOut"] != "2.50000100" || summary["netCredits"] != "13.99999900" || summary["entryCount"] != float64(6) {
 			t.Fatalf("收支应对上真实余额且不随分页改变: %s", rec.Body.String())
 		}
 		for _, row := range rows {
@@ -350,17 +350,17 @@ func TestClientCreditEntriesAllCommittedChanges(t *testing.T) {
 			t.Fatalf("漏记原因 %s: %v", reason, reasons)
 		}
 	}
-	if reasons["quota_adjustment"]["direction"] != "debit" || reasons["quota_adjustment"]["credits"] != "0.500000" || reasons["alipay_recharge"]["kind"] != "topup" {
+	if reasons["quota_adjustment"]["direction"] != "debit" || reasons["quota_adjustment"]["credits"] != "0.50000000" || reasons["alipay_recharge"]["kind"] != "topup" {
 		t.Fatalf("减额和充值的类型/方向不符: %v", reasons)
 	}
 	updated, err := f.store.GetTeam(ctx, team.ID)
-	if err != nil || updated.QuotaCredits != "16.000000" || updated.UsedCredits != "2.000001" {
+	if err != nil || updated.QuotaCredits != "16.00000000" || updated.UsedCredits != "2.00000100" {
 		t.Fatalf("真实账户应与流水一致: %+v %v", updated, err)
 	}
 }
 
 func TestFormatCreditLedgerMicroDoesNotOverflow(t *testing.T) {
-	for raw, expected := range map[string]string{"0": "0.000000", "-1": "-0.000001", "9223372036854775808": "9223372036854.775808", "-9223372036854775808": "-9223372036854.775808"} {
+	for raw, expected := range map[string]string{"0": "0.00000000", "-1": "-0.00000001", "9223372036854775808": "92233720368.54775808", "-9223372036854775808": "-92233720368.54775808"} {
 		got, err := formatCreditLedgerMicro(raw)
 		if err != nil || got != expected {
 			t.Fatalf("整数定点格式化 %s: %s %v", raw, got, err)
@@ -387,7 +387,7 @@ func TestClientCreditEntriesIncludesCommittedFailedCharges(t *testing.T) {
 	}
 	// 旧结算路径封顶后仍会实际扣正数并标记 error，流水必须依实际金额而非请求状态判断。
 	for i := range 2 {
-		err := f.store.SettleUsage(ctx, store.UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, Model: "deepseek-flash", RequestID: uuid.NewString(), CreditsMicro: 2_000_000, Status: store.UsageStatusOk, CreatedAt: time.Now().UTC().Add(time.Duration(i) * time.Second)}, 0)
+		err := f.store.SettleUsage(ctx, store.UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, Model: "deepseek-flash", RequestID: uuid.NewString(), CreditsMicro: 200_000_000, Status: store.UsageStatusOk, CreatedAt: time.Now().UTC().Add(time.Duration(i) * time.Second)}, 0)
 		if !errors.Is(err, store.ErrCreditChargeCapped) {
 			t.Fatalf("预期真实封顶结算: %v", err)
 		}
@@ -398,10 +398,10 @@ func TestClientCreditEntriesIncludesCommittedFailedCharges(t *testing.T) {
 	}
 	data, rows := entriesOf(t, rec)
 	summary := data["summary"].(map[string]any)
-	if len(rows) != 2 || summary["entryCount"] != float64(2) || summary["totalCreditsIn"] != "1.000000" || summary["totalCreditsOut"] != "1.010000" || summary["netCredits"] != "-0.010000" {
+	if len(rows) != 2 || summary["entryCount"] != float64(2) || summary["totalCreditsIn"] != "1.00000000" || summary["totalCreditsOut"] != "1.01000000" || summary["netCredits"] != "-0.01000000" {
 		t.Fatalf("应包含已扣费失败、排除零费用失败且汇总对齐余额: %s", rec.Body.String())
 	}
-	if rows[0]["changeReason"] != "usage" || rows[0]["direction"] != "debit" || rows[0]["credits"] != "1.010000" || rows[0]["status"] != "settled" {
+	if rows[0]["changeReason"] != "usage" || rows[0]["direction"] != "debit" || rows[0]["credits"] != "1.01000000" || rows[0]["status"] != "settled" {
 		t.Fatalf("请求失败仍须投影为已结算的实际扣费: %v", rows[0])
 	}
 }
@@ -425,12 +425,12 @@ func TestClientCreditEntriesDateRangeUsesShanghaiBoundaryAndNowUpperBound(t *tes
 	f.deps.Now = func() time.Time { return now }
 	local := now.In(creditLedgerZone)
 	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, creditLedgerZone).AddDate(0, 0, -6).UTC()
-	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek-flash", 1_000_000, start)
-	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek-flash", 2_000_000, now.Add(-time.Hour))
-	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek-flash", 3_000_000, now.Add(time.Hour))
+	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek-flash", 100_000_000, start)
+	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek-flash", 200_000_000, now.Add(-time.Hour))
+	settleUsageForTest(t, f, personal.ID, user.ID, "deepseek-flash", 300_000_000, now.Add(time.Hour))
 	rec := requestCreditEntries(t, f, createDeviceTokenForTest(t, f, user.ID), url.Values{"targetType": {"personal"}, "range": {"7d"}})
 	data, rows := entriesOf(t, rec)
-	if rec.Code != 200 || len(rows) != 3 || data["summary"].(map[string]any)["totalCreditsOut"] != "3.000000" || data["summary"].(map[string]any)["totalCreditsIn"] != "10.000000" {
+	if rec.Code != 200 || len(rows) != 3 || data["summary"].(map[string]any)["totalCreditsOut"] != "3.00000000" || data["summary"].(map[string]any)["totalCreditsIn"] != "10.00000000" {
 		t.Fatalf("范围应含上海起点及 now 前记录，不含未来记录: %d %s", rec.Code, rec.Body.String())
 	}
 }

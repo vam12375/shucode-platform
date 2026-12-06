@@ -118,11 +118,11 @@ func validateImagePricing(m Model) error {
 		return nil
 	}
 	p := m.ImagePricing
-	if p == nil || p.InputPriceMicro <= 0 || p.InputPriceMicro > 100_000_000 || p.InputCostMicro < 0 || p.InputCostMicro > 100_000_000 || len(p.OutputTiers) != 2 {
+	if p == nil || p.InputPriceMicro <= 0 || p.InputPriceMicro > maxMediaUnitPriceMicro || p.InputCostMicro < 0 || p.InputCostMicro > maxMediaUnitPriceMicro || len(p.OutputTiers) != 2 {
 		return ErrInvalid
 	}
 	for i, tier := range p.OutputTiers {
-		if tier.MaxPixels != []int64{2_610_000, 4_630_000}[i] || tier.PriceMicro <= 0 || tier.PriceMicro > 100_000_000 || tier.CostMicro < 0 || tier.CostMicro > 100_000_000 {
+		if tier.MaxPixels != []int64{2_610_000, 4_630_000}[i] || tier.PriceMicro <= 0 || tier.PriceMicro > maxMediaUnitPriceMicro || tier.CostMicro < 0 || tier.CostMicro > maxMediaUnitPriceMicro {
 			return ErrInvalid
 		}
 	}

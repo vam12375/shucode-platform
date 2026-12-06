@@ -27,7 +27,7 @@ const (
 	deepSeekFetchPath       = "/v1/tools/fetch"
 	deepSeekSearchModel     = "deepseek:web-search"
 	deepSeekFetchModel      = "deepseek:web-fetch"
-	deepSeekToolCostMicro   = 5_000
+	deepSeekToolCostMicro   = 500_000
 	maxDeepSeekToolBody     = 1 << 20
 	maxDeepSeekToolResponse = 8 << 20
 )

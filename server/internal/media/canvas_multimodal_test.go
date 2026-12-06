@@ -90,12 +90,12 @@ func seedanceCanvasRequest(t *testing.T, f *fixture) CanvasRequest {
 	}
 	models[0].UpstreamModel = "doubao-seedance-2-0-260128"
 	models[0].GenerateAudio = true
-	models[0].VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 200000}
+	models[0].VideoReference = &VideoReferenceCapability{MaxDurationSeconds: 15, MaxImages: 8, PriceMicro: 20000000}
 	raw, _ := json.Marshal(models)
 	if err := f.s.Repo.Store.SetConfigValue(context.Background(), ConfigKey, raw); err != nil {
 		t.Fatal(err)
 	}
-	return CanvasRequest{Kind: "video", ModelID: "v", ReferenceMode: "multimodal", Prompt: "图片1 视频1 音频1", AssetIDs: []string{}, Resolution: "720p", AspectRatio: "16:9", Duration: 5, Count: 1, ExpectedQuoteMicro: 500000, BoardID: "b", NodeID: "n", WorkspacePath: "/fixture"}
+	return CanvasRequest{Kind: "video", ModelID: "v", ReferenceMode: "multimodal", Prompt: "图片1 视频1 音频1", AssetIDs: []string{}, Resolution: "720p", AspectRatio: "16:9", Duration: 5, Count: 1, ExpectedQuoteMicro: 50000000, BoardID: "b", NodeID: "n", WorkspacePath: "/fixture"}
 }
 
 func canvasReferenceAsset(t *testing.T, f *fixture, kind string, duration float64) Asset {
@@ -130,7 +130,7 @@ func TestCanvasMultimodalAdmissionCountIdentityAndTiming(t *testing.T) {
 		t.Fatalf("9 images: %+v %v", p, err)
 	}
 	r.VideoReferences = videos
-	r.ExpectedQuoteMicro = 1000000
+	r.ExpectedQuoteMicro = 100000000
 	p, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), r)
 	if err != nil || len(p.Shots[0].CanvasVideoAssetIDs) != 3 {
 		t.Fatalf("12 refs: %+v %v", p, err)
@@ -160,7 +160,7 @@ func TestCanvasMultimodalAdmissionCountIdentityAndTiming(t *testing.T) {
 	}
 	r.AudioAssetIDs = nil
 	r.AssetIDs = []string{images[0], images[0]}
-	r.ExpectedQuoteMicro = 500000
+	r.ExpectedQuoteMicro = 50000000
 	if _, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), r); err == nil {
 		t.Fatal("duplicate accepted")
 	}
@@ -187,7 +187,7 @@ func TestCanvasMultimodalAdmissionCountIdentityAndTiming(t *testing.T) {
 	}
 	r.AudioAssetIDs = nil
 	r.VideoReferences = []CanvasVideoReference{{AssetID: canvasReferenceAsset(t, f, "video", 8).ID}, {AssetID: canvasReferenceAsset(t, f, "video", 8).ID}}
-	r.ExpectedQuoteMicro = 1000000
+	r.ExpectedQuoteMicro = 100000000
 	if _, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), r); err == nil {
 		t.Fatal("overlong accumulated video accepted")
 	}
@@ -232,7 +232,7 @@ func TestCanvasMultimodalTailFrameRetriesWithoutResubmitOrVideoDownload(t *testi
 			}
 			team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
 			if tailAvailable {
-				if p.Status != "completed" || p.Shots[0].LastFrameAssetID == "" || p.View().Shots[0].LastFrameAssetID == "" || p.ChargedMicro != 500000 || team.UsedCredits != "0.500000" || f.imageDownloads.Load() != 2 {
+				if p.Status != "completed" || p.Shots[0].LastFrameAssetID == "" || p.View().Shots[0].LastFrameAssetID == "" || p.ChargedMicro != 50000000 || team.UsedCredits != "0.50000000" || f.imageDownloads.Load() != 2 {
 					t.Fatalf("tail lifecycle: %+v ledger=%+v", p.View(), team)
 				}
 				f.s.ArchiveCanvasOutput = func(_ context.Context, input CanvasArchiveInput) CanvasTeamAssetArchive {
@@ -240,7 +240,7 @@ func TestCanvasMultimodalTailFrameRetriesWithoutResubmitOrVideoDownload(t *testi
 				}
 				f.s.Tick(ctx)
 				p = current(t, f, p)
-				if len(p.View().TeamAssetArchives) != 2 || p.View().TeamAssetArchives[1].SourceAssetID != p.Shots[0].LastFrameAssetID || f.submits.Load() != 1 || p.ChargedMicro != 500000 {
+				if len(p.View().TeamAssetArchives) != 2 || p.View().TeamAssetArchives[1].SourceAssetID != p.Shots[0].LastFrameAssetID || f.submits.Load() != 1 || p.ChargedMicro != 50000000 {
 					t.Fatalf("tail frame not archived independently: %+v", p.View())
 				}
 			} else if p.Status != "reconciliation_required" || p.Error != "last_frame_result_missing" || p.ChargedMicro != 0 {

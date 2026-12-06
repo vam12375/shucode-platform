@@ -93,8 +93,8 @@ func TestPersonalAPIKeyQuotaAndWindowRejectAfterSettlement(t *testing.T) {
 	bindGatewayModelProvider(t, f, "chat-model", store.ProtocolOpenAIChatCompletions, "")
 	okChatUpstream(f)
 
-	// 单次请求计费 1560 micro：额度 1560 在首个请求结算后即用尽。
-	capped, _ := createLimitedGatewayKey(t, f, account.ID, store.APIKeyLimits{QuotaMicro: int64Ptr(1560)})
+	// 单次请求计费 156000 micro：额度 156000 在首个请求结算后即用尽。
+	capped, _ := createLimitedGatewayKey(t, f, account.ID, store.APIKeyLimits{QuotaMicro: int64Ptr(156000)})
 	if rec := f.do(http.MethodPost, "/v1/chat/completions", capped, chatBody); rec.Code != 200 {
 		t.Fatalf("额度内首个请求应成功: %d %s", rec.Code, rec.Body.String())
 	}
@@ -104,7 +104,7 @@ func TestPersonalAPIKeyQuotaAndWindowRejectAfterSettlement(t *testing.T) {
 		t.Fatalf("应提示密钥总额度用尽: %s", rec.Body.String())
 	}
 
-	windowed, _ := createLimitedGatewayKey(t, f, account.ID, store.APIKeyLimits{Window5hMicro: int64Ptr(1560)})
+	windowed, _ := createLimitedGatewayKey(t, f, account.ID, store.APIKeyLimits{Window5hMicro: int64Ptr(156000)})
 	if rec := f.do(http.MethodPost, "/v1/chat/completions", windowed, chatBody); rec.Code != 200 {
 		t.Fatalf("窗口内首个请求应成功: %d", rec.Code)
 	}
@@ -144,7 +144,7 @@ func TestKeyAccountEndpoint(t *testing.T) {
 	bindGatewayModelProvider(t, f, "chat-model", store.ProtocolOpenAIChatCompletions, "")
 	okChatUpstream(f)
 	token, keyID := createLimitedGatewayKey(t, f, account.ID, store.APIKeyLimits{
-		QuotaMicro: int64Ptr(5_000_000), AllowedModels: []string{"chat-model"},
+		QuotaMicro: int64Ptr(500_000_000), AllowedModels: []string{"chat-model"},
 	})
 	if rec := f.do(http.MethodPost, "/v1/chat/completions", token, chatBody); rec.Code != 200 {
 		t.Fatalf("请求失败: %d", rec.Code)
@@ -172,8 +172,8 @@ func TestKeyAccountEndpoint(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
 		t.Fatalf("自助查询失败: %d %s", rec.Code, rec.Body.String())
 	}
-	if body.Object != "account" || body.Key.ID != keyID || body.Key.Usage.Total != "0.001560" || body.Key.Usage.Window5h != "0.001560" ||
-		body.Key.Limits.Quota != "5.000000" || len(body.Key.Limits.AllowedModels) != 1 || body.Balance.Used != "0.001560" || body.Balance.Credits != "9.998440" {
+	if body.Object != "account" || body.Key.ID != keyID || body.Key.Usage.Total != "0.00156000" || body.Key.Usage.Window5h != "0.00156000" ||
+		body.Key.Limits.Quota != "5.00000000" || len(body.Key.Limits.AllowedModels) != 1 || body.Balance.Used != "0.00156000" || body.Balance.Credits != "9.99844000" {
 		t.Fatalf("自助查询内容错误: %s", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "token") || strings.Contains(rec.Body.String(), crypto.PersonalAPIKeyPrefix) {

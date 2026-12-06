@@ -104,7 +104,7 @@ func TestWholeReferenceWorkerSubmitsEachExecutionSegmentAndComposesOnce(t *testi
 		}
 	}
 	shots, quote, err := BuildShots(brief, plan, models)
-	if err != nil || len(shots) != 2 || quote != 14_000_000 {
+	if err != nil || len(shots) != 2 || quote != 1_400_000_000 {
 		t.Fatalf("unexpected execution plan: shots=%d quote=%d err=%v", len(shots), quote, err)
 	}
 	p := f.project(t)
@@ -142,7 +142,7 @@ func TestWholeReferenceWorkerSubmitsEachExecutionSegmentAndComposesOnce(t *testi
 		t.Fatalf("segments were not submitted/settled exactly once: charged=%d quote=%d submits=%d", p.ChargedMicro, quote, f.submits.Load())
 	}
 	team, err := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if err != nil || team.UsedCredits != "14.000000" || team.ReservedCredits != "0.000000" {
+	if err != nil || team.UsedCredits != "14.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("unexpected final billing: team=%+v err=%v", team, err)
 	}
 	f.requestMu.Lock()

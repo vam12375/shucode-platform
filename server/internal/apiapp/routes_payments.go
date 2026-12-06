@@ -157,7 +157,7 @@ func registerPaymentRoutes(router *gin.Engine, deps *Deps) {
 		if personal != nil {
 			result["personal"] = billingAccountPublic(personal, actor.ID, "个人余额")
 		} else {
-			result["personal"] = gin.H{"id": actor.ID, "name": "个人余额", "quotaCredits": "0.000000", "usedCredits": "0.000000", "balanceCredits": "0.000000"}
+			result["personal"] = gin.H{"id": actor.ID, "name": "个人余额", "quotaCredits": "0.00000000", "usedCredits": "0.00000000", "balanceCredits": "0.00000000"}
 		}
 		if membership, resolveErr := store.ResolveUserTeam(ctx, deps.Store, actor.ID); resolveErr == nil && membership != nil {
 			result["team"] = billingAccountPublic(&membership.Team, membership.Team.ID, membership.Team.Name)

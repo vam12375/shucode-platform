@@ -31,7 +31,8 @@ func parseAPIKeyCredits(value any) (*int64, bool) {
 		}
 		return &micro, true
 	case float64:
-		// 整数部分最多 10 位，避免超出账本限额。
+		// 根因：精度扩到 8 位后 1e12 credit × 1e8 = 1e20 会溢出 int64（上限约 9.2e18）。
+		// 上限与整数部分最多 10 位的账本约定一致（9_999_999_999 credit ≈ 1e18 单位）。
 		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v >= 1e10 {
 			return nil, false
 		}

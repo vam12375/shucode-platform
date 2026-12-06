@@ -23,7 +23,7 @@ func TestFixedFeePersistsBindingAndRequiresOriginalDeviceOnSettlement(t *testing
 		t.Fatal(err)
 	}
 	bound := WithBillingIdentity(ctx, BillingIdentity{BindingID: binding.ID, DeviceID: deviceID})
-	fee := newFixedFee(f.team, f.user, "media:trace:"+uuid.NewString(), "media:trace", 123_000)
+	fee := newFixedFee(f.team, f.user, "media:trace:"+uuid.NewString(), "media:trace", 12_300_000)
 	bindFixedFeeIdentity(bound, &fee)
 	if err := f.s.admitFixedFee(bound, f.team, f.user, fee); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestMediaWorkerReservationRestoresFrozenProjectBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	boundCtx := WithBillingIdentity(ctx, BillingIdentity{BindingID: binding.ID, DeviceID: deviceID})
-	brief := Brief{Mode: "auto", Product: "fixture product", AssetIDs: []string{"a"}, Platforms: []string{"douyin"}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 10_000_000}
+	brief := Brief{Mode: "auto", Product: "fixture product", AssetIDs: []string{"a"}, Platforms: []string{"douyin"}, VideoModel: "v", Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 1_000_000_000}
 	p, err := f.s.Create(boundCtx, f.team, f.user, deviceID, uuid.NewString(), brief)
 	if err != nil {
 		t.Fatal(err)

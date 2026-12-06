@@ -14,8 +14,8 @@ import (
 )
 
 func seedream55FixtureModel() Model {
-	return Model{ID: "seedream55", Name: "Seedream 5.5", Kind: "image", Adapter: "ark", ProviderID: "ark", UpstreamModel: "doubao-seedream-5-5-261028", PriceVersion: "fixture", PriceMicro: 328_572, CostMicro: 230_000,
-		ImagePricing: &ImagePricing{InputPriceMicro: 71_429, InputCostMicro: 50_000, OutputTiers: []ImagePriceTier{{MaxPixels: 2_610_000, PriceMicro: 185_715, CostMicro: 130_000}, {MaxPixels: 4_630_000, PriceMicro: 328_572, CostMicro: 230_000}}}}
+	return Model{ID: "seedream55", Name: "Seedream 5.5", Kind: "image", Adapter: "ark", ProviderID: "ark", UpstreamModel: "doubao-seedream-5-5-261028", PriceVersion: "fixture", PriceMicro: 32_857_200, CostMicro: 23_000_000,
+		ImagePricing: &ImagePricing{InputPriceMicro: 7_142_900, InputCostMicro: 5_000_000, OutputTiers: []ImagePriceTier{{MaxPixels: 2_610_000, PriceMicro: 18_571_500, CostMicro: 13_000_000}, {MaxPixels: 4_630_000, PriceMicro: 32_857_200, CostMicro: 23_000_000}}}}
 }
 
 func TestSeedream55CapabilitiesInputAndPricing(t *testing.T) {
@@ -49,11 +49,11 @@ func TestSeedream55CapabilitiesInputAndPricing(t *testing.T) {
 	}
 	r := base
 	r.ImageOptions = &ImageOptions{LayerDecomposition: true, MaxImages: 100}
-	if got := seedream55Quote(m, r, 1); got != 32_928_629 {
+	if got := seedream55Quote(m, r, 1); got != 3_292_862_900 {
 		t.Fatal(got)
 	}
 	r.ImageOptions = &ImageOptions{Size: "1024x1024"}
-	if got := seedream55Quote(m, r, 2); got != 328_573 {
+	if got := seedream55Quote(m, r, 2); got != 32_857_300 {
 		t.Fatal(got)
 	}
 	r.ImageOptions = &ImageOptions{LayerDecomposition: true}
@@ -124,17 +124,17 @@ func TestSeedream55LayersSettleActualPixelsAndRecoverDownloads(t *testing.T) {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if p.Status != "completed" || p.ChargedMicro != 771_431 || submits.Load() != 1 || downloads.Load() != 4 {
+	if p.Status != "completed" || p.ChargedMicro != 77_143_100 || submits.Load() != 1 || downloads.Load() != 4 {
 		t.Fatalf("status=%s charge=%d submits=%d downloads=%d", p.Status, p.ChargedMicro, submits.Load(), downloads.Load())
 	}
 	if body["layer_decomposition"] != true || body["background"] != nil || body["size"] != "2K" {
 		t.Fatal(body)
 	}
-	if p.Shots[0].ImageCostMicro != 540_000 || len(p.View().Shots[0].ImageOutputs) != 3 || p.View().Shots[0].ImageOutputs[1].TextRecognition.Text != "门道" || p.View().Shots[0].ImageOutputs[0].ResultURL != "" {
+	if p.Shots[0].ImageCostMicro != 54_000_000 || len(p.View().Shots[0].ImageOutputs) != 3 || p.View().Shots[0].ImageOutputs[1].TextRecognition.Text != "门道" || p.View().Shots[0].ImageOutputs[0].ResultURL != "" {
 		t.Fatal(p.View())
 	}
 	team, _ := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if team.UsedCredits != "0.771431" || team.ReservedCredits != "0.000000" {
+	if team.UsedCredits != "0.77143100" || team.ReservedCredits != "0.00000000" {
 		t.Fatal(team)
 	}
 	if len(generatedArchiveSources(*p)) != 3 {

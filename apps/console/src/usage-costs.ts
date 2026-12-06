@@ -1,3 +1,5 @@
+import { CREDIT_DECIMALS, MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
+
 export interface PriceSnapshot {
   schemaVersion: number;
   capturedAt: string;
@@ -78,8 +80,8 @@ export function historicalCostDisplay(
     };
   }
   // 按整数 micro 拆分，避免低额采购成本和安全整数边界被浮点格式化为零或舍入。
-  const whole = Math.floor(micro / 1_000_000).toLocaleString("en-US");
-  const fraction = String(micro % 1_000_000).padStart(6, "0").replace(/0+$/, "");
+  const whole = Math.floor(micro / MICRO_CREDITS_PER_CREDIT).toLocaleString("en-US");
+  const fraction = String(micro % MICRO_CREDITS_PER_CREDIT).padStart(CREDIT_DECIMALS, "0").replace(/0+$/, "");
   return {
     kind: "estimated",
     text: `${currency} ${whole}${fraction ? `.${fraction}` : ""}`,

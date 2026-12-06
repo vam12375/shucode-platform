@@ -13,7 +13,7 @@ import (
 
 func postpaidFixture(t *testing.T, ctx context.Context, s PlatformStore, name string) (*TeamRecord, *UserRecord) {
 	t.Helper()
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "postpaid-" + name, QuotaCredits: "1.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "postpaid-" + name, QuotaCredits: "1.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,14 +35,14 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 			wg.Add(1)
 			go func(id string) {
 				defer wg.Done()
-				if result, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: id, Micro: 800_000}); err != nil || result != ReserveReserved {
+				if result, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: id, Micro: 80_000_000}); err != nil || result != ReserveReserved {
 					t.Errorf("admit: result=%s error=%v", result, err)
 				}
 			}(ids[i])
 		}
 		wg.Wait()
 		before, _ := s.GetTeam(ctx, team.ID)
-		if before.UsedCredits != "0.000000" || before.ReservedCredits != "0.000000" {
+		if before.UsedCredits != "0.00000000" || before.ReservedCredits != "0.00000000" {
 			t.Fatalf("准入不得占用余额: %+v", before)
 		}
 		for _, id := range ids {
@@ -53,7 +53,7 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 			wg.Add(1)
 			go func(id string) {
 				defer wg.Done()
-				record := UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: id, Model: "m", UpstreamModel: "m", CreditsMicro: 800_000, Status: UsageStatusOk, CreatedAt: time.Now()}
+				record := UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: id, Model: "m", UpstreamModel: "m", CreditsMicro: 80_000_000, Status: UsageStatusOk, CreatedAt: time.Now()}
 				if err := s.SettleReservation(ctx, id, record); err != nil {
 					t.Errorf("settle: %v", err)
 				}
@@ -65,7 +65,7 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 		wg.Wait()
 		after, _ := s.GetTeam(ctx, team.ID)
 		usage, err := s.ListUsage(ctx, UsageFilter{TeamID: team.ID})
-		if err != nil || after.UsedCredits != "6.400000" || after.ReservedCredits != "0.000000" || len(usage) != requests {
+		if err != nil || after.UsedCredits != "6.40000000" || after.ReservedCredits != "0.00000000" || len(usage) != requests {
 			t.Fatalf("并发结算必须完整实扣且重放不重复扣款: team=%+v usage=%d error=%v", after, len(usage), err)
 		}
 		if result, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: "negative-balance"}); err != nil || result != ReserveDenied {
@@ -75,7 +75,7 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 	t.Run("identity-owner-and-affordability", func(t *testing.T) {
 		team, user := postpaidFixture(t, ctx, s, "identity")
 		id := uuid.NewString()
-		input := ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: "postpaid-owner", Micro: 1_000_001}
+		input := ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: "postpaid-owner", Micro: 100_000_100}
 		if result, err := s.AdmitUsage(ctx, input); err != nil || result != ReserveDenied {
 			t.Fatalf("单次已知价格不足不得放行: %s %v", result, err)
 		}
@@ -109,7 +109,7 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 		if err := s.SettleReservation(ctx, id, record); err != nil {
 			t.Fatal(err)
 		}
-		record.CreditsMicro = 999_999
+		record.CreditsMicro = 99_999_900
 		if err := s.SettleReservation(ctx, id, record); err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +119,7 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 			t.Fatalf("终态重放也必须校验请求归属: %v", err)
 		}
 		after, _ := s.GetTeam(ctx, team.ID)
-		if after.UsedCredits != "0.000000" || after.ReservedCredits != "0.000000" {
+		if after.UsedCredits != "0.00000000" || after.ReservedCredits != "0.00000000" {
 			t.Fatalf("零费用终态重放不能后补扣款: %+v", after)
 		}
 	})
@@ -130,11 +130,11 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 				policy := TeamPolicyRecord{TeamID: team.ID}
 				switch kind {
 				case "daily":
-					policy.DailyBudgetCredits = "0.500000"
+					policy.DailyBudgetCredits = "0.50000000"
 				case "monthly":
-					policy.MonthlyBudgetCredits = "0.500000"
+					policy.MonthlyBudgetCredits = "0.50000000"
 				case "member":
-					budget := "0.500000"
+					budget := "0.50000000"
 					if _, err := s.UpdateTeamMember(ctx, team.ID, user.ID, TeamMemberPatch{MonthlyBudgetCredits: &budget}); err != nil {
 						t.Fatal(err)
 					}
@@ -143,16 +143,16 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 					t.Fatal(err)
 				}
 				legacy := uuid.NewString()
-				if result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: legacy, TeamID: team.ID, UserID: user.ID, RequestID: legacy, Micro: 500_000}); err != nil || result != ReserveReserved {
+				if result, err := s.ReserveQuota(ctx, ReserveQuotaInput{ID: legacy, TeamID: team.ID, UserID: user.ID, RequestID: legacy, Micro: 50_000_000}); err != nil || result != ReserveReserved {
 					t.Fatalf("legacy fixture: %s %v", result, err)
 				}
 				for i := range 2 {
 					id := uuid.NewString()
-					if result, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: id, Micro: 500_000}); err != nil || result != ReserveReserved {
+					if result, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: id, Micro: 50_000_000}); err != nil || result != ReserveReserved {
 						t.Fatalf("未结算请求不得占预算: %s %v", result, err)
 					}
 					if i == 1 {
-						if err := s.SettleReservation(ctx, id, UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: id, Model: "m", UpstreamModel: "m", CreditsMicro: 500_000, Status: UsageStatusOk, CreatedAt: time.Now()}); err != nil {
+						if err := s.SettleReservation(ctx, id, UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: id, Model: "m", UpstreamModel: "m", CreditsMicro: 50_000_000, Status: UsageStatusOk, CreatedAt: time.Now()}); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -189,7 +189,7 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 		team, user := postpaidFixture(t, ctx, s, "deadline")
 		id := uuid.NewString()
 		at := time.Now().Add(-time.Hour)
-		if result, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: id, Micro: 100_000, CreatedAt: at, TTL: time.Second}); err != nil || result != ReserveReserved {
+		if result, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: id, Micro: 10_000_000, CreatedAt: at, TTL: time.Second}); err != nil || result != ReserveReserved {
 			t.Fatalf("admit: %s %v", result, err)
 		}
 		if _, err := s.ExpireStaleReservations(ctx, time.Now()); err != nil {
@@ -203,7 +203,7 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 			t.Fatal(err)
 		}
 		after, _ := s.GetTeam(ctx, team.ID)
-		if after.UsedCredits != "0.000000" || after.ReservedCredits != "0.000000" {
+		if after.UsedCredits != "0.00000000" || after.ReservedCredits != "0.00000000" {
 			t.Fatalf("关闭身份不能改动余额: %+v", after)
 		}
 	})

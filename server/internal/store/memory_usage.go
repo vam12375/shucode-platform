@@ -593,7 +593,7 @@ func (s *memoryStore) seedDemo(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "演示团队", QuotaCredits: "1000.000000", Unlimited: false})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "演示团队", QuotaCredits: "1000.00000000", Unlimited: false})
 	if err != nil {
 		return err
 	}

@@ -39,7 +39,7 @@ func TestPersonalAndTeamGatewayChargesStaySeparate(t *testing.T) {
 		t.Fatalf("personal request: %d %s", rec.Code, rec.Body.String())
 	}
 	charged, _ := f.store.GetPersonalAccount(ctx, f.userID)
-	if charged.UsedCredits != "0.001560" || f.team().UsedCredits != "0.000000" {
+	if charged.UsedCredits != "0.00156000" || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("personal usage crossed accounts: %+v %+v", charged, f.team())
 	}
 	personalUsage, err := f.store.ListUsage(ctx, store.UsageFilter{TeamID: personal.ID})
@@ -53,7 +53,7 @@ func TestPersonalAndTeamGatewayChargesStaySeparate(t *testing.T) {
 		t.Fatalf("team request: %d %s", rec.Code, rec.Body.String())
 	}
 	charged, _ = f.store.GetPersonalAccount(ctx, f.userID)
-	if charged.UsedCredits != "0.001560" || f.team().UsedCredits != "0.001560" || len(f.usageRecords()) != 1 {
+	if charged.UsedCredits != "0.00156000" || f.team().UsedCredits != "0.00156000" || len(f.usageRecords()) != 1 {
 		t.Fatalf("team usage crossed accounts: %+v %+v", charged, f.team())
 	}
 }
@@ -69,7 +69,7 @@ func TestPersonalGatewayDoesNotNeedMembershipOrBorrowTeamBalance(t *testing.T) {
 		fmt.Fprint(w, `{"usage":{"prompt_tokens":20,"completion_tokens":100}}`)
 	})
 	assertOpenAIError(t, f.do("POST", "/v1/chat/completions", f.token, `{"model":"claude-sonnet-4-5"}`), 429, "rate_limit_error")
-	if called || f.team().UsedCredits != "0.000000" {
+	if called || f.team().UsedCredits != "0.00000000" {
 		t.Fatal("empty personal account borrowed team balance")
 	}
 	other, err := f.store.CreateUser(ctx, store.UserInput{Email: "replacement-owner@test.local", PasswordHash: "x", DisplayName: "Owner", Role: store.RoleUser})
@@ -89,7 +89,7 @@ func TestPersonalGatewayDoesNotNeedMembershipOrBorrowTeamBalance(t *testing.T) {
 	if rec := f.do("POST", "/v1/chat/completions", f.token, `{"model":"claude-sonnet-4-5"}`); rec.Code != 200 {
 		t.Fatalf("personal request without membership: %d %s", rec.Code, rec.Body.String())
 	}
-	if !called || f.team().UsedCredits != "0.000000" {
+	if !called || f.team().UsedCredits != "0.00000000" {
 		t.Fatal("personal account must charge independently")
 	}
 }
@@ -140,7 +140,7 @@ func TestSwitchingBillingModeKeepsInflightReservationOwner(t *testing.T) {
 		t.Fatal("request did not finish")
 	}
 	personal, _ = f.store.GetTeam(ctx, personal.ID)
-	if f.team().UsedCredits != "0.001560" || personal.UsedCredits != "0.000000" {
+	if f.team().UsedCredits != "0.00156000" || personal.UsedCredits != "0.00000000" {
 		t.Fatalf("inflight owner changed: %+v %+v", f.team(), personal)
 	}
 }

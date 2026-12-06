@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as credits from "@shucode-platform/contracts/credits";
 
 const compiled = ts.transpileModule(await readFile(new URL("../src/pages/MediaFailures.tsx", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
@@ -14,6 +15,7 @@ async function mount(options = {}) {
   const output = {}, jsx = (type, props) => ({ type, props });
   runInNewContext(compiled, { exports: output, URLSearchParams, Error, Math, Set,
     require(name) {
+      if (name === "@shucode-platform/contracts/credits") return credits;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react") return {
         useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], (v) => { slots[i] = typeof v === "function" ? v(slots[i]) : v; }]; },

@@ -9,7 +9,7 @@ import (
 
 func adaptivePlanFixture() (Brief, Plan, []Model) {
 	m := fixtureVideoModel()
-	b := Brief{Mode: "auto", ResearchPolicy: "auto", ReferenceMode: "multimodal", Product: "product", AssetIDs: []string{"a"}, Platforms: []string{}, ReferenceURLs: []string{}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 10_000_000}
+	b := Brief{Mode: "auto", ResearchPolicy: "auto", ReferenceMode: "multimodal", Product: "product", AssetIDs: []string{"a"}, Platforms: []string{}, ReferenceURLs: []string{}, VideoModel: m.ID, Resolution: "720p", AspectRatio: "16:9", Duration: 10, MaxCreditsMicro: 1_000_000_000}
 	p := Plan{References: []Reference{}, Research: &ResearchDecision{Mode: "original", Reason: "素材和需求足够", IntentSummary: "展示真实细节", AssetObservations: []AssetObservation{{AssetID: "a", Description: "白色完整商品"}}, CreativeGaps: []string{}}, Shots: []ShotPlan{{Duration: 10, Framing: "近景", Camera: "缓推", Action: "展示单一细节", Purpose: "证明", Prompt: "商品细节"}}}
 	return b, p, []Model{m}
 }

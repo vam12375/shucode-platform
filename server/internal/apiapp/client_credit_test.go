@@ -81,16 +81,16 @@ func TestClientCreditSnapshot(t *testing.T) {
 	if data["unlimited"] != false {
 		t.Fatalf("unlimited 不符: %v", data["unlimited"])
 	}
-	if data["quotaCredits"] != "10.000000" {
+	if data["quotaCredits"] != "10.00000000" {
 		t.Fatalf("总额度不符: %v", data["quotaCredits"])
 	}
-	if data["usedCredits"] != "0.000000" {
+	if data["usedCredits"] != "0.00000000" {
 		t.Fatalf("已用额度不符: %v", data["usedCredits"])
 	}
-	if data["reservedCredits"] != "0.000000" {
+	if data["reservedCredits"] != "0.00000000" {
 		t.Fatalf("预留额度不符: %v", data["reservedCredits"])
 	}
-	if data["remainingCredits"] != "10.000000" {
+	if data["remainingCredits"] != "10.00000000" {
 		t.Fatalf("剩余额度不符: %v", data["remainingCredits"])
 	}
 	usedRatio, ok := data["usedRatio"].(float64)
@@ -129,7 +129,7 @@ func TestClientCreditShowsFullPostpaidDebt(t *testing.T) {
 	}
 	if err := f.store.SettleReservation(ctx, identityID, store.UsageRecord{
 		UserID: user.ID, TeamID: team.ID, Model: "m", UpstreamModel: "m",
-		RequestID: requestID, CreditsMicro: 12_500_000,
+		RequestID: requestID, CreditsMicro: 1_250_000_000,
 		Status: store.UsageStatusOk, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatalf("已准入真实费用完整入账: %v", err)
@@ -140,7 +140,7 @@ func TestClientCreditShowsFullPostpaidDebt(t *testing.T) {
 		t.Fatalf("额度接口: %d %s", rec.Code, rec.Body.String())
 	}
 	data := dataOf(t, rec)
-	if data["remainingCredits"] != "-2.500000" {
+	if data["remainingCredits"] != "-2.50000000" {
 		t.Fatalf("负余额必须准确展示完整费用: %v", data["remainingCredits"])
 	}
 	if data["usedRatio"] != float64(1) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
@@ -126,8 +127,8 @@ func formatCreditLedgerMicro(raw string) (string, error) {
 	}
 	micro.Abs(micro)
 	whole, fraction := new(big.Int), new(big.Int)
-	whole.QuoRem(micro, big.NewInt(1_000_000), fraction)
-	return fmt.Sprintf("%s%s.%06d", sign, whole.String(), fraction.Int64()), nil
+	whole.QuoRem(micro, big.NewInt(credits.MicroCreditsPerCredit), fraction)
+	return fmt.Sprintf("%s%s.%0*d", sign, whole.String(), credits.CreditDecimals, fraction.Int64()), nil
 }
 
 func creditLedgerEntry(c *gin.Context, item store.CreditLedgerItem) (gin.H, error) {
@@ -320,7 +321,7 @@ func registerClientCreditEntryRoutes(router *gin.Engine, deps *Deps) {
 		c.Header("cache-control", "private, no-store")
 		if empty {
 			c.JSON(200, okData(gin.H{"range": rangeKey, "entries": []gin.H{}, "nextCursor": nil,
-				"summary": gin.H{"totalCreditsIn": "0.000000", "totalCreditsOut": "0.000000", "netCredits": "0.000000", "entryCount": 0}}))
+				"summary": gin.H{"totalCreditsIn": "0.00000000", "totalCreditsOut": "0.00000000", "netCredits": "0.00000000", "entryCount": 0}}))
 			return
 		}
 		filter.From = from

@@ -43,7 +43,7 @@ func TestBillingBindingPinsTextAndToolChargesAfterModeSwitch(t *testing.T) {
 	f := newGatewayFixture(t, func(env *Env, f *gatewayFixture) {
 		env.DeepSeekToolsBaseURL = f.upstream.URL
 		env.DeepSeekToolsAPIKey = "tool-secret"
-		env.DeepSeekSearchFeeMicro = 5000
+		env.DeepSeekSearchFeeMicro = 500_000
 	})
 	ctx := context.Background()
 	personal := personalAccountForGateway(t, f, "1")
@@ -69,7 +69,7 @@ func TestBillingBindingPinsTextAndToolChargesAfterModeSwitch(t *testing.T) {
 		t.Fatalf("search: %d %s", rec.Code, rec.Body.String())
 	}
 	charged, err := f.store.GetTeam(ctx, personal.ID)
-	if err != nil || charged.UsedCredits != "0.006560" || f.team().UsedCredits != "0.000000" {
+	if err != nil || charged.UsedCredits != "0.00656000" || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("charge account: %+v %v team=%+v", charged, err, f.team())
 	}
 	reservationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("deepseek-tool:"+personal.ID+":"+f.userID+":bound-search:search")).String()
@@ -134,7 +134,7 @@ func TestBillingBindingBackgroundRestoresAndReadsOriginalAccount(t *testing.T) {
 	}
 	reconcileBackgroundGenerations(ctx, backgroundTestDeps(f))
 	charged, err := f.store.GetTeam(ctx, personal.ID)
-	if err != nil || charged.UsedCredits != "0.000600" || f.team().UsedCredits != "0.000000" {
+	if err != nil || charged.UsedCredits != "0.00060000" || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("restored charge: %+v %v team=%+v", charged, err, f.team())
 	}
 	if rec := gatewayBoundRequest(f, "GET", "/v1/responses/resp_binding", f.token, binding.ID, "", ""); rec.Code != 200 {

@@ -16,7 +16,7 @@ func TestCanvasReplayUsesAcceptedSnapshotBeforeCurrentCatalogueAndAssets(t *test
 	r.AssetIDs = []string{canvasReferenceAsset(t, f, "image", 0).ID}
 	video := canvasReferenceAsset(t, f, "video", 3)
 	r.VideoReferences = []CanvasVideoReference{{AssetID: video.ID, ReferenceClipAssetID: "host-prepared-field"}}
-	r.ExpectedQuoteMicro = 1000000
+	r.ExpectedQuoteMicro = 100000000
 	id := uuid.NewString()
 	accepted, err := f.s.CreateCanvas(ctx, f.team, f.user, "first-device", id, r)
 	if err != nil {
@@ -52,7 +52,7 @@ func TestCanvasReplayUsesAcceptedSnapshotBeforeCurrentCatalogueAndAssets(t *test
 		t.Fatal("replay created or submitted a new task", err)
 	}
 	team, err := f.s.Repo.Store.GetTeam(ctx, f.team)
-	if err != nil || team.UsedCredits != "0.000000" {
+	if err != nil || team.UsedCredits != "0.00000000" {
 		raw, _ := json.Marshal(team)
 		t.Fatalf("replay altered the ledger: %s %v", raw, err)
 	}

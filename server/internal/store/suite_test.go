@@ -230,8 +230,8 @@ func testSessions(t *testing.T, ctx context.Context, s PlatformStore) {
 func testTeams(t *testing.T, ctx context.Context, s PlatformStore) {
 	owner := mustUser(t, ctx, s, "owner@test.local")
 	member := mustUser(t, ctx, s, "member@test.local")
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: " 研发部 ", QuotaCredits: "1000.000000"})
-	if err != nil || team.Name != "研发部" || team.UsedCredits != "0.000000" || team.ReservedCredits != "0.000000" {
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: " 研发部 ", QuotaCredits: "1000.00000000"})
+	if err != nil || team.Name != "研发部" || team.UsedCredits != "0.00000000" || team.ReservedCredits != "0.00000000" {
 		t.Fatalf("建团队: %v %+v", err, team)
 	}
 	if _, err := s.CreateTeam(ctx, CreateTeamInput{Name: "研发部", QuotaCredits: "1"}); !errors.Is(err, ErrTeamNameTaken) {
@@ -278,10 +278,10 @@ func testTeams(t *testing.T, ctx context.Context, s PlatformStore) {
 	if all[0].Role != MemberRoleOwner || all[1].Role != MemberRoleOwner {
 		t.Fatalf("重复添加只覆盖角色: %+v", all)
 	}
-	quota := "2000.000000"
+	quota := "2000.00000000"
 	unlimited := true
 	updated, err := s.UpdateTeam(ctx, team.ID, UpdateTeamPatch{QuotaCredits: &quota, Unlimited: &unlimited})
-	if err != nil || updated.QuotaCredits != "2000.000000" || !updated.Unlimited || updated.Name != "研发部" {
+	if err != nil || updated.QuotaCredits != "2000.00000000" || !updated.Unlimited || updated.Name != "研发部" {
 		t.Fatalf("更新团队: %v %+v", err, updated)
 	}
 	rpm, tpm, concurrency := int64(60), int64(120_000), int64(8)
@@ -301,11 +301,11 @@ func testTeamAccounting(t *testing.T, ctx context.Context, s PlatformStore) {
 	t.Run("add_credit", func(t *testing.T) { testAddTeamCredit(t, ctx, s) })
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	admin := mustUser(t, ctx, s, "accounting-"+suffix+"@test.local")
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "accounting-team-" + suffix, QuotaCredits: "5.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "accounting-team-" + suffix, QuotaCredits: "5.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	quota := "20.000000"
+	quota := "20.00000000"
 	eventID := fmt.Sprintf("00000000-0000-4000-8000-%012d", time.Now().UnixNano()%1_000_000_000_000)
 	entry := &InsertAuditLogInput{
 		EventID: eventID, TeamID: team.ID, ActorUserID: admin.ID,
@@ -313,14 +313,14 @@ func testTeamAccounting(t *testing.T, ctx context.Context, s PlatformStore) {
 		Detail: []byte(`{"fields":["quota"]}`),
 	}
 	updated, err := s.UpdateTeamWithAccounting(ctx, team.ID, UpdateTeamPatch{QuotaCredits: &quota}, "set_quota", entry)
-	if err != nil || updated == nil || updated.QuotaCredits != "20.000000" {
+	if err != nil || updated == nil || updated.QuotaCredits != "20.00000000" {
 		t.Fatalf("团队原子更新失败: %+v %v", updated, err)
 	}
 	adjustments, err := s.ListQuotaAdjustments(ctx, team.ID, 10)
 	if err != nil || len(adjustments) != 1 {
 		t.Fatalf("额度流水应与团队更新同事务写入: %d %v", len(adjustments), err)
 	}
-	if adjustments[0].OldQuotaCredits != "5.000000" || adjustments[0].NewQuotaCredits != "20.000000" {
+	if adjustments[0].OldQuotaCredits != "5.00000000" || adjustments[0].NewQuotaCredits != "20.00000000" {
 		t.Fatalf("额度流水快照不符: %+v", adjustments[0])
 	}
 	limit := int64(10)
@@ -337,48 +337,48 @@ func testTeamAccounting(t *testing.T, ctx context.Context, s PlatformStore) {
 
 func testQuota(t *testing.T, ctx context.Context, s PlatformStore) {
 	u := mustUser(t, ctx, s, "quota@test.local")
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "配额团队-" + fmt.Sprint(time.Now().UnixNano()), QuotaCredits: "5.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "配额团队-" + fmt.Sprint(time.Now().UnixNano()), QuotaCredits: "5.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := s.TryReserveQuota(ctx, team.ID, 5_000_000); !ok {
+	if ok, _ := s.TryReserveQuota(ctx, team.ID, 500_000_000); !ok {
 		t.Fatal("恰好用满配额应成功")
 	}
 	if ok, _ := s.TryReserveQuota(ctx, team.ID, 1); ok {
 		t.Fatal("余额到 0 后应拒绝(1 micro 也不行)")
 	}
-	if err := s.ReleaseReservation(ctx, team.ID, 5_000_000); err != nil {
+	if err := s.ReleaseReservation(ctx, team.ID, 500_000_000); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := s.TryReserveQuota(ctx, team.ID, 5_000_000); !ok {
+	if ok, _ := s.TryReserveQuota(ctx, team.ID, 500_000_000); !ok {
 		t.Fatal("释放后应可再次预留")
 	}
 	// 结算:预留转实扣、usage 落库同事务。
 	rec := UsageRecord{
 		ID: "00000000-0000-4000-8000-000000000101", RequestID: "req-settle",
 		UserID: u.ID, TeamID: team.ID, Model: "m", UpstreamModel: "m",
-		InputTokens: 1, OutputTokens: 1, CreditsMicro: 1_234_567,
+		InputTokens: 1, OutputTokens: 1, CreditsMicro: 123_456_700,
 		Status: UsageStatusOk, CreatedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
-	if err := s.SettleUsage(ctx, rec, 5_000_000); err != nil {
+	if err := s.SettleUsage(ctx, rec, 500_000_000); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := s.GetTeam(ctx, team.ID)
-	if after.UsedCredits != "1.234567" || after.ReservedCredits != "0.000000" {
+	if after.UsedCredits != "1.23456700" || after.ReservedCredits != "0.00000000" {
 		t.Fatalf("结算后额度不符: used=%s reserved=%s", after.UsedCredits, after.ReservedCredits)
 	}
 	if usage, _ := s.ListUsage(ctx, UsageFilter{TeamID: team.ID}); len(usage) != 1 || usage[0].RequestID != "req-settle" {
 		t.Fatal("结算必须同时写入 usage 账本")
 	}
 	// 并发临界区:100 并发各预留 0.1,配额 5.0 → 恰好 50 个成功。
-	conc, _ := s.CreateTeam(ctx, CreateTeamInput{Name: "并发团队-" + fmt.Sprint(time.Now().UnixNano()), QuotaCredits: "5.000000"})
+	conc, _ := s.CreateTeam(ctx, CreateTeamInput{Name: "并发团队-" + fmt.Sprint(time.Now().UnixNano()), QuotaCredits: "5.00000000"})
 	var success int64
 	var wg sync.WaitGroup
 	for i := 0; i < 100; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := s.TryReserveQuota(ctx, conc.ID, 100_000)
+			ok, err := s.TryReserveQuota(ctx, conc.ID, 10_000_000)
 			if err != nil {
 				t.Errorf("并发预留错误: %v", err)
 				return
@@ -393,7 +393,7 @@ func testQuota(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatalf("并发预留应恰好成功 50 次,实际 %d(存在超发或误拒)", success)
 	}
 	final, _ := s.GetTeam(ctx, conc.ID)
-	if final.ReservedCredits != "5.000000" {
+	if final.ReservedCredits != "5.00000000" {
 		t.Fatalf("并发预留总额不符: %s", final.ReservedCredits)
 	}
 	// 停用团队拒绝预留。
@@ -416,14 +416,14 @@ func tryUpdateTeamDisabled(s PlatformStore, ctx context.Context, teamID string) 
 func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 	u := mustUser(t, ctx, s, "reserve@test.local")
 	suffix := fmt.Sprint(time.Now().UnixNano())
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "预留团队-" + suffix, QuotaCredits: "1.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "预留团队-" + suffix, QuotaCredits: "1.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	input := ReserveQuotaInput{
 		ID: "00000000-0000-4000-8000-000000000601", TeamID: team.ID,
-		RequestID: "reserve-req-1-" + suffix, Micro: 400_000, TTL: time.Hour, CreatedAt: now,
+		RequestID: "reserve-req-1-" + suffix, Micro: 40_000_000, TTL: time.Hour, CreatedAt: now,
 	}
 	if result, err := s.ReserveQuota(ctx, input); err != nil || result != ReserveReserved {
 		t.Fatalf("首次预留应成功: %v %s", err, result)
@@ -434,7 +434,7 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatalf("重复 request_id 应返回 duplicate: %v %s", err, result)
 	}
 	// request_id 幂等必须按团队隔离：其他租户复用同一 ID 不应被抢占。
-	team2, err := s.CreateTeam(ctx, CreateTeamInput{Name: "预留团队二-" + suffix, QuotaCredits: "1.000000"})
+	team2, err := s.CreateTeam(ctx, CreateTeamInput{Name: "预留团队二-" + suffix, QuotaCredits: "1.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,19 +447,19 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err := s.ReleaseReservationByID(ctx, otherTeamInput.ID, now); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.400000" {
+	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.40000000" {
 		t.Fatalf("预留额度不符: %s", got.ReservedCredits)
 	}
 	record := UsageRecord{
 		ID: "00000000-0000-4000-8000-000000000603", RequestID: input.RequestID,
 		UserID: u.ID, TeamID: team.ID, Model: "m", UpstreamModel: "m",
-		CreditsMicro: 300_000, Status: UsageStatusOk, CreatedAt: now.Add(time.Second),
+		CreditsMicro: 30_000_000, Status: UsageStatusOk, CreatedAt: now.Add(time.Second),
 	}
 	if err := s.SettleReservation(ctx, input.ID, record); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.GetTeam(ctx, team.ID)
-	if got.UsedCredits != "0.300000" || got.ReservedCredits != "0.000000" {
+	if got.UsedCredits != "0.30000000" || got.ReservedCredits != "0.00000000" {
 		t.Fatalf("预留结算后额度不符: used=%s reserved=%s", got.UsedCredits, got.ReservedCredits)
 	}
 	// 重复结算必须幂等（不重复写 usage）。
@@ -472,7 +472,7 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 	// 释放。
 	releaseInput := ReserveQuotaInput{
 		ID: "00000000-0000-4000-8000-000000000604", TeamID: team.ID,
-		RequestID: "reserve-req-2-" + suffix, Micro: 500_000, TTL: time.Hour, CreatedAt: now,
+		RequestID: "reserve-req-2-" + suffix, Micro: 50_000_000, TTL: time.Hour, CreatedAt: now,
 	}
 	if result, _ := s.ReserveQuota(ctx, releaseInput); result != ReserveReserved {
 		t.Fatalf("第二次预留失败: %s", result)
@@ -480,13 +480,13 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err := s.ReleaseReservationByID(ctx, releaseInput.ID, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.000000" {
+	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.00000000" {
 		t.Fatalf("释放后预留应归零: %s", got.ReservedCredits)
 	}
 	// 过期回收。
 	expireInput := ReserveQuotaInput{
 		ID: "00000000-0000-4000-8000-000000000605", TeamID: team.ID,
-		RequestID: "reserve-req-3-" + suffix, Micro: 600_000, TTL: time.Minute,
+		RequestID: "reserve-req-3-" + suffix, Micro: 60_000_000, TTL: time.Minute,
 		CreatedAt: now.Add(-2 * time.Hour),
 	}
 	if result, _ := s.ReserveQuota(ctx, expireInput); result != ReserveReserved {
@@ -495,7 +495,7 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 	if count, err := s.ExpireStaleReservations(ctx, now); err != nil || count != 1 {
 		t.Fatalf("过期回收数量不符: %d %v", count, err)
 	}
-	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.000000" {
+	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.00000000" {
 		t.Fatalf("过期回收后预留应归零: %s", got.ReservedCredits)
 	}
 	if open, _ := s.ListOpenReservations(ctx, 10); len(open) != 0 {
@@ -503,7 +503,7 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 	}
 
 	// 媒体任务持有预留，通用 TTL 清扫不能抢先释放仍在运行或核对中的额度。
-	held := ReserveQuotaInput{ID: "00000000-0000-4000-8000-000000009607", TeamID: team.ID, RequestID: "media-held-" + suffix, Micro: 100_000, TTL: time.Minute, CreatedAt: now.Add(-2 * time.Hour), HeldByTask: true}
+	held := ReserveQuotaInput{ID: "00000000-0000-4000-8000-000000009607", TeamID: team.ID, RequestID: "media-held-" + suffix, Micro: 10_000_000, TTL: time.Minute, CreatedAt: now.Add(-2 * time.Hour), HeldByTask: true}
 	if result, err := s.ReserveQuota(ctx, held); err != nil || result != ReserveReserved {
 		t.Fatalf("held reserve: %s %v", result, err)
 	}
@@ -534,14 +534,14 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err := s.SettleReservation(ctx, held.ID, record); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.000000" {
+	if got, _ := s.GetTeam(ctx, team.ID); got.ReservedCredits != "0.00000000" {
 		t.Fatalf("retain settlement: %+v", got)
 	}
 
 	// 超配额拒绝。
 	over := ReserveQuotaInput{
 		ID: "00000000-0000-4000-8000-000000000606", TeamID: team.ID,
-		RequestID: "reserve-req-4-" + suffix, Micro: 900_000, TTL: time.Hour, CreatedAt: now,
+		RequestID: "reserve-req-4-" + suffix, Micro: 90_000_000, TTL: time.Hour, CreatedAt: now,
 	}
 	if result, _ := s.ReserveQuota(ctx, over); result != ReserveDenied {
 		t.Fatalf("超配额应拒绝: %s", result)
@@ -551,7 +551,7 @@ func testReservations(t *testing.T, ctx context.Context, s PlatformStore) {
 func testPendingSettlements(t *testing.T, ctx context.Context, s PlatformStore) {
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	u := mustUser(t, ctx, s, "pending-"+suffix+"@test.local")
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "pending-team-" + suffix, QuotaCredits: "10.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "pending-team-" + suffix, QuotaCredits: "10.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +562,7 @@ func testPendingSettlements(t *testing.T, ctx context.Context, s PlatformStore) 
 	reservationID := fmt.Sprintf("00000000-0000-4000-8000-%012d", time.Now().UnixNano()%1_000_000_000_000)
 	input := ReserveQuotaInput{
 		ID: reservationID, TeamID: team.ID, UserID: u.ID,
-		RequestID: "pending-req-" + suffix, Micro: 1000, TTL: time.Hour, CreatedAt: now,
+		RequestID: "pending-req-" + suffix, Micro: 100000, TTL: time.Hour, CreatedAt: now,
 	}
 	if result, err := s.ReserveQuota(ctx, input); err != nil || result != ReserveReserved {
 		t.Fatalf("预留失败: %s %v", result, err)
@@ -575,7 +575,7 @@ func testPendingSettlements(t *testing.T, ctx context.Context, s PlatformStore) 
 		TeamID:          team.ID,
 		Model:           "pending-model",
 		UpstreamModel:   "pending-upstream",
-		CreditsMicro:    500,
+		CreditsMicro:    50000,
 		PriceSnapshot:   &UsagePricingSnapshot{SchemaVersion: 1, CapturedAt: now},
 		ReasoningEffort: "max", ReasoningBudgetTokens: &budget,
 		Status:    UsageStatusError,
@@ -605,7 +605,7 @@ func testPendingSettlements(t *testing.T, ctx context.Context, s PlatformStore) 
 	}
 	item := pending[0]
 	if item.ReservationID != reservationID || item.Record.RequestID != input.RequestID ||
-		item.Record.CreditsMicro != 500 || item.Record.Status != UsageStatusError ||
+		item.Record.CreditsMicro != 50000 || item.Record.Status != UsageStatusError ||
 		item.Record.PriceSnapshot == nil || item.Attempts != 0 || item.Record.BackgroundResponseID != "resp_from_spool" ||
 		item.Record.ReasoningEffort != "max" || item.Record.ReasoningBudgetTokens == nil || *item.Record.ReasoningBudgetTokens != 4096 {
 		t.Fatalf("待结算记录不符: %+v", item)
@@ -663,11 +663,11 @@ func testPendingSettlements(t *testing.T, ctx context.Context, s PlatformStore) 
 		}
 	}
 	charged, err := s.GetTeam(ctx, team.ID)
-	if err != nil || charged.UsedCredits != "0.000500" || charged.ReservedCredits != "0.000000" {
+	if err != nil || charged.UsedCredits != "0.00050000" || charged.ReservedCredits != "0.00000000" {
 		t.Fatalf("并发补偿应只扣一次并解除占款: %+v %v", charged, err)
 	}
 	records, err := s.ListUsage(ctx, UsageFilter{TeamID: team.ID})
-	if err != nil || len(records) != 1 || records[0].RequestID != input.RequestID || records[0].CreditsMicro != 500 {
+	if err != nil || len(records) != 1 || records[0].RequestID != input.RequestID || records[0].CreditsMicro != 50000 {
 		t.Fatalf("并发补偿应只有一条匹配的流水: %+v %v", records, err)
 	}
 	if count, err := s.CountPendingSettlements(ctx, PendingSettlementPending); err != nil || count != 0 {
@@ -994,7 +994,7 @@ func testUpstreamRouteProtocolPolicy(t *testing.T, ctx context.Context, s Platfo
 func testOpsAlerts(t *testing.T, ctx context.Context, s PlatformStore) {
 	u := mustUser(t, ctx, s, "ops@test.local")
 	suffix := fmt.Sprint(time.Now().UnixNano())
-	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "运维团队-" + suffix, QuotaCredits: "100.000000"})
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "运维团队-" + suffix, QuotaCredits: "100.00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1004,14 +1004,14 @@ func testOpsAlerts(t *testing.T, ctx context.Context, s PlatformStore) {
 		if err := s.InsertUsage(ctx, UsageRecord{
 			ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", 700+i), RequestID: fmt.Sprintf("ops-%s-%d", suffix, i),
 			UserID: u.ID, TeamID: team.ID, Model: "m", UpstreamModel: "m",
-			CreditsMicro: 1_000_000, Status: UsageStatusOk, LatencyMs: &latencyCopy,
+			CreditsMicro: 100_000_000, Status: UsageStatusOk, LatencyMs: &latencyCopy,
 			CreatedAt: base.Add(time.Duration(i) * time.Second),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	overview, err := s.OpsOverview(ctx, base.Add(-time.Minute))
-	if err != nil || overview.Requests != 2 || overview.SuccessRequests != 2 || overview.CreditsMicro != 2_000_000 {
+	if err != nil || overview.Requests != 2 || overview.SuccessRequests != 2 || overview.CreditsMicro != 200_000_000 {
 		t.Fatalf("ops overview 不符: %v %+v", err, overview)
 	}
 	if overview.P50LatencyMs == nil || *overview.P50LatencyMs != 200 {
@@ -1033,7 +1033,7 @@ func testOpsAlerts(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err != nil || rule == nil {
 		t.Fatalf("建告警规则: %v", err)
 	}
-	event, err := s.InsertAlertEvent(ctx, *rule, "0.500000", "错误率超过阈值", time.Now().UTC())
+	event, err := s.InsertAlertEvent(ctx, *rule, "0.50000000", "错误率超过阈值", time.Now().UTC())
 	if err != nil || event == nil || event.Status != "open" || event.RuleName != rule.Name {
 		t.Fatalf("写告警事件: %v %+v", err, event)
 	}
@@ -1301,7 +1301,7 @@ func testModels(t *testing.T, ctx context.Context, s PlatformStore) {
 	if missing, err := s.SetModelConfig(ctx, "missing", "manual", manualConfig); err != nil || missing != nil {
 		t.Fatalf("不存在模型应返回 nil: %v %+v", err, missing)
 	}
-	offPeak := "0.500000"
+	offPeak := "0.50000000"
 	if updated, err := s.UpsertModel(ctx, UpsertModelInput{
 		ModelID: "m-test", DisplayName: "M", InputPricePerMtok: "3", OutputPricePerMtok: "15",
 		OffPeakMultiplier: &offPeak,
@@ -1545,12 +1545,12 @@ func testAudit(t *testing.T, ctx context.Context, s PlatformStore) {
 	team, _ := s.CreateTeam(ctx, CreateTeamInput{Name: "审计团队-" + fmt.Sprint(time.Now().UnixNano()), QuotaCredits: "10"})
 	if err := s.InsertQuotaAdjustment(ctx, InsertQuotaAdjustmentInput{
 		TeamID: team.ID, ActorUserID: actor.ID, Action: "set_quota",
-		OldQuotaCredits: "10.000000", NewQuotaCredits: "20.000000", OldUnlimited: false, NewUnlimited: true,
+		OldQuotaCredits: "10.00000000", NewQuotaCredits: "20.00000000", OldUnlimited: false, NewUnlimited: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	adjusts, _ := s.ListQuotaAdjustments(ctx, team.ID, 10)
-	if len(adjusts) != 1 || adjusts[0].NewQuotaCredits != "20.000000" || !adjusts[0].NewUnlimited || adjusts[0].ActorEmail != "actor@test.local" {
+	if len(adjusts) != 1 || adjusts[0].NewQuotaCredits != "20.00000000" || !adjusts[0].NewUnlimited || adjusts[0].ActorEmail != "actor@test.local" {
 		t.Fatalf("额度流水: %+v", adjusts)
 	}
 }
@@ -1607,7 +1607,7 @@ func testUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 			snapshot = &UsagePricingSnapshot{
 				SchemaVersion: 1, CapturedAt: base,
 				Cost: UsageCostSnapshot{
-					Status: "estimated", EstimatedMicro: ptr(int64(40 + i*20)),
+					Status: "estimated", EstimatedMicro: ptr(int64((40 + i*20) * 100)),
 					UsageEstimated: i == 0,
 					Rates:          &UsagePriceSnapshot{Currency: "CNY"},
 				},
@@ -1617,7 +1617,7 @@ func testUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 			ID:        fmt.Sprintf("00000000-0000-4000-8000-%012d", 400+i),
 			RequestID: fmt.Sprintf("req-%d", i),
 			UserID:    u.ID, TeamID: team.ID, Model: "m-a", UpstreamModel: "m-a-up",
-			InputTokens: 10, OutputTokens: 20, CreditsMicro: int64(100 * (i + 1)),
+			InputTokens: 10, OutputTokens: 20, CreditsMicro: int64(10_000 * (i + 1)),
 			Status: UsageStatusOk, ClientIP: "198.51.100.9", LatencyMs: &latency,
 			PriceSnapshot: snapshot,
 			CreatedAt:     base.Add(time.Duration(i) * time.Hour),
@@ -1628,11 +1628,11 @@ func testUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err := s.InsertUsage(ctx, UsageRecord{
 		ID: "00000000-0000-4000-8000-000000000500", RequestID: "req-err",
 		UserID: u.ID, TeamID: team.ID, Model: "m-b", UpstreamModel: "m-b-up",
-		CreditsMicro: 50, Status: UsageStatusError, ErrorType: "upstream_500",
+		CreditsMicro: 5000, Status: UsageStatusError, ErrorType: "upstream_500",
 		PriceSnapshot: &UsagePricingSnapshot{
 			SchemaVersion: 1, CapturedAt: base,
 			Cost: UsageCostSnapshot{
-				Status: "estimated", EstimatedMicro: ptr(int64(25)),
+				Status: "estimated", EstimatedMicro: ptr(int64(2_500)),
 				Rates: &UsagePriceSnapshot{Currency: "USD"},
 			},
 		},
@@ -1660,7 +1660,7 @@ func testUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 	agg, _ := s.AggregateUsage(ctx, UsageFilter{TeamID: team.ID})
 	if len(agg) != 2 || agg[0].Model != "m-a" || agg[0].Requests != 5 ||
 		agg[0].InputTokens != 50 || agg[0].OutputTokens != 100 ||
-		agg[0].CreditsMicro != 1500 || agg[0].LatencyMsSum != 510 {
+		agg[0].CreditsMicro != 150000 || agg[0].LatencyMsSum != 510 {
 		t.Fatalf("聚合不符: %+v", agg)
 	}
 	costSummary, err := s.AggregateUsageCosts(ctx, UsageFilter{TeamID: team.ID})
@@ -1673,18 +1673,18 @@ func testUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 		t.Fatalf("成本汇总计数不符: %+v", costSummary)
 	}
 	if costSummary.Groups[0].Model != "m-a" || costSummary.Groups[0].Currency != "CNY" ||
-		costSummary.Groups[0].Requests != 2 || costSummary.Groups[0].CostMicro != 100 ||
-		costSummary.Groups[0].ChargedMicro != 300 || costSummary.Groups[0].EstimatedUsageRequests != 1 {
+		costSummary.Groups[0].Requests != 2 || costSummary.Groups[0].CostMicro != 10000 ||
+		costSummary.Groups[0].ChargedMicro != 30000 || costSummary.Groups[0].EstimatedUsageRequests != 1 {
 		t.Fatalf("CNY 成本分组不符: %+v", costSummary.Groups[0])
 	}
 	if costSummary.Groups[1].Model != "m-b" || costSummary.Groups[1].Currency != "USD" ||
-		costSummary.Groups[1].Requests != 1 || costSummary.Groups[1].CostMicro != 25 ||
-		costSummary.Groups[1].ChargedMicro != 50 {
+		costSummary.Groups[1].Requests != 1 || costSummary.Groups[1].CostMicro != 2500 ||
+		costSummary.Groups[1].ChargedMicro != 5000 {
 		t.Fatalf("USD 成本分组不符: %+v", costSummary.Groups[1])
 	}
 	if costSummary.Totals[0].Currency != "CNY" || costSummary.Totals[0].Requests != 2 ||
-		costSummary.Totals[0].CostMicro != 100 || costSummary.Totals[0].ChargedMicro != 300 ||
-		costSummary.Totals[1].Currency != "USD" || costSummary.Totals[1].CostMicro != 25 {
+		costSummary.Totals[0].CostMicro != 10000 || costSummary.Totals[0].ChargedMicro != 30000 ||
+		costSummary.Totals[1].Currency != "USD" || costSummary.Totals[1].CostMicro != 2500 {
 		t.Fatalf("成本合计不符: %+v", costSummary.Totals)
 	}
 	filteredCosts, err := s.AggregateUsageCosts(ctx, UsageFilter{TeamID: team.ID, From: &from})

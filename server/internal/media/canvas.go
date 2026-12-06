@@ -184,7 +184,7 @@ func (s *Service) CreateCanvas(ctx context.Context, team, user, device, id strin
 		}
 	}
 	total := unit * int64(r.Count)
-	if unit <= 0 || total > 1_000_000_000 || total != r.ExpectedQuoteMicro {
+	if unit <= 0 || total > maxMediaQuoteMicro || total != r.ExpectedQuoteMicro {
 		return nil, fmt.Errorf("generation_quote_changed")
 	}
 	shots := make([]Shot, r.Count)
