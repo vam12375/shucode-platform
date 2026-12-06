@@ -8,6 +8,7 @@ import (
 
 	"github.com/vam12375/shucode-platform/server/internal/crypto"
 	"github.com/vam12375/shucode-platform/server/internal/media"
+	"github.com/vam12375/shucode-platform/server/internal/netutil"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
@@ -17,8 +18,10 @@ type modelCaller struct {
 	userID   string
 	deviceID string
 	apiKeyID string
-	team     store.TeamRecord
-	policy   *store.TeamPolicyRecord
+	// keyLimits 仅个人 API Key 调用方有值；桌面设备调用方保持零值（全部不限）。
+	keyLimits store.APIKeyLimits
+	team      store.TeamRecord
+	policy    *store.TeamPolicyRecord
 }
 
 func isPersonalAPIKey(token string) bool {
@@ -147,6 +150,10 @@ func authenticatePersonalAPIKey(c *gin.Context, deps Deps, respond errorResponde
 		personalAPIKeyInvalid(c, respond)
 		return modelCaller{}, false
 	}
+	if !apiKeyIPAllowed(key.APIKeyLimits, clientIPOf(c, deps)) {
+		respond(c, 403, "permission_error", "当前来源 IP 不在该密钥允许范围内")
+		return modelCaller{}, false
+	}
 	// 消费归属由签发时固定的个人账户确定。桌面会话与媒体分析凭据不能改变计费路径。
 	_, hasBinding := c.Request.Header[http.CanonicalHeaderKey(billingBindingHeader)]
 	_, hasAnalysis := c.Request.Header[http.CanonicalHeaderKey(media.AnalysisScopeHeader)]
@@ -184,5 +191,32 @@ func authenticatePersonalAPIKey(c *gin.Context, deps Deps, respond errorResponde
 		respond(c, 500, "api_error", "网关内部错误")
 		return modelCaller{}, false
 	}
-	return modelCaller{userID: key.UserID, apiKeyID: key.ID, team: *account, policy: policy}, true
+	return modelCaller{userID: key.UserID, apiKeyID: key.ID, keyLimits: key.APIKeyLimits, team: *account, policy: policy}, true
+}
+
+// apiKeyIPAllowed 先判黑名单，再判白名单；白名单非空时无法确定来源 IP 也拒绝。
+func apiKeyIPAllowed(limits store.APIKeyLimits, clientIP *string) bool {
+	if len(limits.IPAllowlist) == 0 && len(limits.IPBlocklist) == 0 {
+		return true
+	}
+	if clientIP == nil {
+		return len(limits.IPAllowlist) == 0
+	}
+	if netutil.IPListContains(limits.IPBlocklist, *clientIP) {
+		return false
+	}
+	return len(limits.IPAllowlist) == 0 || netutil.IPListContains(limits.IPAllowlist, *clientIP)
+}
+
+// apiKeyModelAllowed：空名单不限制；名单项按模型 ID 精确匹配。
+func apiKeyModelAllowed(limits store.APIKeyLimits, modelID string) bool {
+	if len(limits.AllowedModels) == 0 {
+		return true
+	}
+	for _, allowed := range limits.AllowedModels {
+		if allowed == modelID {
+			return true
+		}
+	}
+	return false
 }

@@ -291,6 +291,8 @@ func New(deps Deps) *gin.Engine {
 	app.Use(gatewaySecurityHeaders())
 	app.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 	app.GET("/v1/models", func(c *gin.Context) { handleModelsRequest(c, deps) })
+	app.GET("/v1/account", func(c *gin.Context) { handleKeyAccount(c, deps) })
+	app.NoRoute(gatewayPathFallback(app))
 	app.GET("/v1/responses/:responseID", func(c *gin.Context) { handleBackgroundResponseProxy(c, deps, http.MethodGet, false) })
 	app.DELETE("/v1/responses/:responseID", func(c *gin.Context) { handleBackgroundResponseProxy(c, deps, http.MethodDelete, false) })
 	app.POST("/v1/responses/:responseID/cancel", func(c *gin.Context) { handleBackgroundResponseProxy(c, deps, http.MethodPost, true) })
@@ -427,6 +429,9 @@ func handleModelsRequest(c *gin.Context, deps Deps) {
 	data := make([]gin.H, 0, len(models))
 	for _, model := range models {
 		if !store.TeamModelAllowed(caller.policy, model.ModelID) {
+			continue
+		}
+		if caller.apiKeyID != "" && !apiKeyModelAllowed(caller.keyLimits, model.ModelID) {
 			continue
 		}
 		item := gin.H{
@@ -597,6 +602,10 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		spec.errorResponse(c, 403, "permission_error", "团队未授权使用该模型："+modelID)
 		return
 	}
+	if caller.apiKeyID != "" && !apiKeyModelAllowed(caller.keyLimits, modelID) {
+		spec.errorResponse(c, 403, "permission_error", "该 API Key 未授权使用该模型："+modelID)
+		return
+	}
 	model, err := deps.Store.GetModel(ctx, modelID)
 	if err != nil {
 		deps.Logger.Error("模型查询失败", "error", err)
@@ -715,6 +724,20 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		}
 	}
 
+	// ---- 密钥级并发：与团队并发独立计数，任何返回路径都经 defer 立即释放槽位 ----
+	if caller.apiKeyID != "" && caller.keyLimits.ConcurrencyLimit > 0 && deps.RateLimiter != nil {
+		release, acquired, err := deps.RateLimiter.AcquireConcurrency(ctx, "apikey:"+caller.apiKeyID, caller.keyLimits.ConcurrencyLimit)
+		if err != nil {
+			deps.Logger.Warn("密钥并发限流不可用，按 fail-open 放行", "error", err)
+		} else if !acquired {
+			c.Header("retry-after", "1")
+			spec.errorResponse(c, 429, "rate_limit_error", "该 API Key 并发请求超限，请稍后重试")
+			return
+		} else {
+			defer release()
+		}
+	}
+
 	// ---- 额度准入：只校验已结算余额，登记 request_id 幂等身份，不占用余额 ----
 	reservationID, _ := contracts.RandomUUIDv4()
 	// 流式与重试共用有界总寿命并保留结算窗口；请求身份持久化但金额恒为 0。
@@ -739,6 +762,13 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	switch reserveResult {
 	case store.ReserveDeniedAPIKey:
 		personalAPIKeyInvalid(c, spec.errorResponse)
+		return
+	case store.ReserveDeniedKeyQuota:
+		spec.errorResponse(c, 429, "rate_limit_error", "该 API Key 的总额度已用尽，请调整密钥额度或更换密钥")
+		return
+	case store.ReserveDeniedKeyWindow:
+		c.Header("retry-after", "300")
+		spec.errorResponse(c, 429, "rate_limit_error", "该 API Key 在当前时间窗口内的额度已用尽，请稍后重试")
 		return
 	case store.ReserveDenied:
 		if caller.apiKeyID != "" {
