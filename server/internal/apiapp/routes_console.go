@@ -1062,22 +1062,9 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
-		var policy *store.TeamPolicyRecord
-		if user.Role != store.RoleRoot {
-			membership, ok := selectedTeam(c, deps, false)
-			if !ok {
-				return
-			}
-			var err error
-			policy, err = deps.Store.GetTeamPolicy(c.Request.Context(), membership.Team.ID)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
-		}
-		models, err := deps.Store.ListModels(c.Request.Context(), user.Role == store.RoleRoot && c.Query("includeDisabled") == "1")
-		if err != nil {
-			internalError(c, deps, err)
+		// 可见性过滤抽成 visibleConsoleModels，「模型状态」复用同一份，保证两处目录一致。
+		models, ok := visibleConsoleModels(c, deps, user, user.Role == store.RoleRoot && c.Query("includeDisabled") == "1")
+		if !ok {
 			return
 		}
 		rows := make([]any, 0, len(models))
@@ -1085,9 +1072,6 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 			model := &models[i]
 			if user.Role == store.RoleRoot {
 				rows = append(rows, toPublicModel(model))
-				continue
-			}
-			if !store.TeamModelAllowed(policy, model.ModelID) {
 				continue
 			}
 			// 售价属于平台经营信息，普通用户目录只下发展示与排序所需字段。

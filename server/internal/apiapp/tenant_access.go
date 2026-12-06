@@ -108,7 +108,7 @@ func consoleAccessGuard(deps *Deps) gin.HandlerFunc {
 			(path == "/api-keys/:id/revoke" && c.Request.Method == "POST") ||
 			(path == "/api-keys/:id/limits" && c.Request.Method == "PATCH") ||
 			path == "/payments/orders" || path == "/payments/orders/:outTradeNo" || path == "/payments/orders/:outTradeNo/reconcile" ||
-			(read && (path == "/version" || path == "/teams" || path == "/users" || path == "/models" || path == "/devices" || path == "/quota-requests" || strings.HasPrefix(path, "/usage"))) ||
+			(read && (path == "/version" || path == "/teams" || path == "/users" || path == "/models" || path == "/model-status" || path == "/devices" || path == "/quota-requests" || strings.HasPrefix(path, "/usage"))) ||
 			path == "/models/:modelId/test" ||
 			path == "/devices/:id/revoke" || path == "/audit" || strings.HasPrefix(path, "/teams/:id")
 		if !allowed {
