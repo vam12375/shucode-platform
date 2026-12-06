@@ -8,7 +8,7 @@
 .polar-span-6 { grid-column: span 6; }
 .polar-span-5 { grid-column: span 5; }
 .polar-span-4 { grid-column: span 4; }
-.polar-panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 20px; background: linear-gradient(135deg, rgba(22,30,42,.65), rgba(12,16,22,.8)); box-shadow: 0 14px 44px rgba(0,0,0,.1), inset 0 1px rgba(255,255,255,.025); backdrop-filter: blur(20px); }
+.polar-panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 20px; background: rgba(17,23,32,.72); box-shadow: 0 14px 44px rgba(0,0,0,.1), inset 0 1px rgba(255,255,255,.025); backdrop-filter: blur(20px); }
 .polar-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
 .polar-panel-head h2 { font-family: var(--round, ui-rounded, system-ui); font-weight: 600; font-size: 14px; line-height: 1.5; letter-spacing: .01em; margin: 0; color: var(--ink); }
 .polar-panel-head p { font-size: 11.5px; line-height: 1.65; color: var(--muted); margin: 4px 0 0; }
