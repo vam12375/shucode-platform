@@ -59,6 +59,7 @@ func runSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 	t.Run("upstream-routes", func(t *testing.T) { testUpstreamRoutes(t, ctx, s) })
 	t.Run("upstream-route-protocol-policy", func(t *testing.T) { testUpstreamRouteProtocolPolicy(t, ctx, s) })
 	t.Run("ops-alerts", func(t *testing.T) { testOpsAlerts(t, ctx, s) })
+	t.Run("model-status", func(t *testing.T) { testModelStatus(t, ctx, s) })
 	t.Run("device-tokens", func(t *testing.T) { testDeviceTokens(t, ctx, s) })
 	t.Run("login-flows", func(t *testing.T) { testLoginFlows(t, ctx, s) })
 	t.Run("releases", func(t *testing.T) { testReleases(t, ctx, s) })

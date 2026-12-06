@@ -240,6 +240,9 @@ type PlatformStore interface {
 	// ---- ops / alerts ----
 	OpsOverview(ctx context.Context, since time.Time) (*OpsOverview, error)
 	OpsSeries(ctx context.Context, since time.Time, bucketMinutes int64) ([]OpsSeriesPoint, error)
+	// AggregateModelStatus:模型状态被动监控，按 (模型[, 渠道], UTC 时间桶) 聚合真实请求的成败与延迟分位；
+	// 空桶不返回，'aborted' 与非渠道原因的错误类型不计入分母，口径见 model_status.go。
+	AggregateModelStatus(ctx context.Context, filter ModelStatusFilter) ([]ModelStatusBucket, error)
 	ListAlertRules(ctx context.Context) ([]AlertRuleRecord, error)
 	UpsertAlertRule(ctx context.Context, input UpsertAlertRuleInput) (*AlertRuleRecord, error)
 	DeleteAlertRule(ctx context.Context, id string) (bool, error)
