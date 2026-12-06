@@ -19,10 +19,8 @@ const (
 	modelStatusOperationalPct = 95.0
 	modelStatusDegradedPct    = 80.0
 	modelStatusMinSamples     = 3
-	// 进程内短缓存：多人刷新同一窗口时只压一次库。
+	// 平台级全量聚合按窗口短时缓存。
 	modelStatusCacheTTL = 30 * time.Second
-	// 合法窗口之外的请求不落库，缓存键天然有界；此处再兜底限制条目数。
-	modelStatusCacheMaxEntries = 16
 )
 
 // modelStatusWindow 描述一个合法窗口：时长与桶宽共同决定固定的桶数。
@@ -86,7 +84,6 @@ type modelStatusSnapshot struct {
 	// 模型级桶（不分渠道）；providerBuckets 仅含渠道视图的快照才有值。
 	modelBuckets    map[string]map[int64]store.ModelStatusBucket
 	providerBuckets map[string]map[string]map[int64]store.ModelStatusBucket
-	withProviders   bool
 }
 
 type modelStatusEntry struct {
@@ -95,36 +92,8 @@ type modelStatusEntry struct {
 	expires  time.Time
 }
 
-type modelStatusCache struct {
-	mu      sync.Mutex
-	entries map[string]*modelStatusEntry
-}
-
-func newModelStatusCache() *modelStatusCache {
-	return &modelStatusCache{entries: map[string]*modelStatusEntry{}}
-}
-
-func (cache *modelStatusCache) entry(key string, now time.Time) *modelStatusEntry {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if entry, ok := cache.entries[key]; ok {
-		return entry
-	}
-	if len(cache.entries) >= modelStatusCacheMaxEntries {
-		for k, e := range cache.entries {
-			if !e.expires.After(now) {
-				delete(cache.entries, k)
-			}
-		}
-	}
-	entry := &modelStatusEntry{}
-	cache.entries[key] = entry
-	return entry
-}
-
 // load 返回未过期快照，否则回源一次并写回；回源失败不缓存。
-func (cache *modelStatusCache) load(key string, now time.Time, fill func() (*modelStatusSnapshot, error)) (*modelStatusSnapshot, error) {
-	entry := cache.entry(key, now)
+func (entry *modelStatusEntry) load(now time.Time, fill func() (*modelStatusSnapshot, error)) (*modelStatusSnapshot, error) {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 	if entry.snapshot != nil && entry.expires.After(now) {
@@ -142,7 +111,7 @@ func (cache *modelStatusCache) load(key string, now time.Time, fill func() (*mod
 func bucketStartUnix(t time.Time) int64 { return t.UTC().Unix() }
 
 // buildModelStatusSnapshot 对网格范围执行聚合；渠道视图额外按 provider 分组再查一次。
-func buildModelStatusSnapshot(ctx context.Context, deps *Deps, window modelStatusWindow, now time.Time, withProviders bool) (*modelStatusSnapshot, error) {
+func buildModelStatusSnapshot(ctx context.Context, deps *Deps, window modelStatusWindow, now time.Time, scope store.UsageFilter, withProviders bool) (*modelStatusSnapshot, error) {
 	// 桶按 Unix epoch 对齐；网格以包含 now 的桶为最后一格，向前取固定桶数，空桶由响应层补齐。
 	width := time.Duration(window.bucketMinutes) * time.Minute
 	lastStart := time.Unix(now.UTC().Unix()-now.UTC().Unix()%int64(width/time.Second), 0).UTC()
@@ -150,8 +119,11 @@ func buildModelStatusSnapshot(ctx context.Context, deps *Deps, window modelStatu
 	until := lastStart.Add(width)
 
 	snapshot := &modelStatusSnapshot{window: window, generatedAt: now.UTC(), since: since, until: until,
-		modelBuckets: map[string]map[int64]store.ModelStatusBucket{}, withProviders: withProviders}
-	rows, err := deps.Store.AggregateModelStatus(ctx, store.ModelStatusFilter{Since: since, Until: until, BucketMinutes: window.bucketMinutes})
+		modelBuckets: map[string]map[int64]store.ModelStatusBucket{}}
+	filter := store.ModelStatusFilter{
+		Since: since, Until: until, BucketMinutes: window.bucketMinutes, TeamID: scope.TeamID, UserID: scope.UserID,
+	}
+	rows, err := deps.Store.AggregateModelStatus(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +139,8 @@ func buildModelStatusSnapshot(ctx context.Context, deps *Deps, window modelStatu
 		return snapshot, nil
 	}
 	snapshot.providerBuckets = map[string]map[string]map[int64]store.ModelStatusBucket{}
-	providerRows, err := deps.Store.AggregateModelStatus(ctx, store.ModelStatusFilter{Since: since, Until: until, BucketMinutes: window.bucketMinutes, ByProvider: true})
+	filter.ByProvider = true
+	providerRows, err := deps.Store.AggregateModelStatus(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +268,10 @@ func visibleConsoleModels(c *gin.Context, deps *Deps, user *store.UserRecord, in
 
 func registerModelStatusRoutes(router *gin.Engine, deps *Deps) {
 	group := router.Group("/console/api")
-	cache := newModelStatusCache()
+	rootCache := make(map[string]*modelStatusEntry, len(modelStatusWindows))
+	for name := range modelStatusWindows {
+		rootCache[name] = &modelStatusEntry{}
+	}
 
 	group.GET("/model-status", func(c *gin.Context) {
 		ctx := c.Request.Context()
@@ -319,11 +295,22 @@ func registerModelStatusRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
+		// 精确计数会暴露请求活动，因此聚合前按「用量」的团队与成员授权裁剪。
+		var scope store.UsageFilter
+		if !scopeUsageFilter(c, deps, &scope) {
+			return
+		}
 		now := deps.Now().UTC()
-		key := window.name + "|providers=" + map[bool]string{true: "1", false: "0"}[withProviders]
-		snapshot, err := cache.load(key, now, func() (*modelStatusSnapshot, error) {
-			return buildModelStatusSnapshot(ctx, deps, window, now, withProviders)
-		})
+		load := func() (*modelStatusSnapshot, error) {
+			return buildModelStatusSnapshot(ctx, deps, window, now, scope, withProviders)
+		}
+		var snapshot *modelStatusSnapshot
+		var err error
+		if withProviders {
+			snapshot, err = rootCache[window.name].load(now, load)
+		} else {
+			snapshot, err = load()
+		}
 		if err != nil {
 			internalError(c, deps, err)
 			return

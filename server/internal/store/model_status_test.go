@@ -159,4 +159,42 @@ func testModelStatus(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err != nil || len(sixHours) != 1 || !sixHours[0].BucketStart.Equal(time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)) || sixHours[0].Success != 4 || sixHours[0].Errors != 2 {
 		t.Fatalf("360 分钟桶应对齐 epoch 并合并: %v %+v", err, sixHours)
 	}
+
+	// 同一团队的其他用户与同一用户的其他团队只能在授权范围内计入。
+	otherUser := mustUser(t, ctx, s, "model-status-other@test.local")
+	otherTeam, err := s.CreateTeam(ctx, CreateTeamInput{Name: "模型状态其他团队-" + suffix, QuotaCredits: "100.00000000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []struct{ teamID, userID string }{
+		{team.ID, otherUser.ID},
+		{otherTeam.ID, u.ID},
+	} {
+		id := uuid.NewString()
+		if err := s.InsertUsage(ctx, UsageRecord{
+			ID: id, RequestID: id, TeamID: scope.teamID, UserID: scope.userID, Model: modelA, UpstreamModel: modelA,
+			Status: UsageStatusError, ErrorType: "upstream_500", CreatedAt: base.Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	window.ModelIDs = []string{modelA}
+	for _, tc := range []struct {
+		name, teamID, userID string
+		errors               int64
+	}{
+		{"global", "", "", 4},
+		{"team", team.ID, "", 3},
+		{"user", "", u.ID, 3},
+		{"team-and-user", team.ID, u.ID, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filter := window
+			filter.TeamID, filter.UserID = tc.teamID, tc.userID
+			rows, err := s.AggregateModelStatus(ctx, filter)
+			if err != nil || len(rows) != 2 || rows[0].Success != 3 || rows[0].Errors != tc.errors {
+				t.Fatalf("聚合范围计数不符: %v %+v", err, rows)
+			}
+		})
+	}
 }

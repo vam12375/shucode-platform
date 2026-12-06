@@ -312,7 +312,61 @@ func TestModelStatusFollowsTeamModelPolicy(t *testing.T) {
 	}
 }
 
-func TestModelStatusCacheHoldsThirtySeconds(t *testing.T) {
+func TestModelStatusFollowsUsageScope(t *testing.T) {
+	f, now := modelStatusFixture(t)
+	const model = "scoped-model"
+	seedStatusModel(t, f, model, "团队隔离测试模型")
+	at := now.Add(-time.Minute)
+	insertStatusUsage(t, f, model, "", store.UsageStatusOk, "", 20, at)
+	for _, record := range []store.UsageRecord{
+		{TeamID: f.team.ID, UserID: f.admin.ID, Status: store.UsageStatusError, ErrorType: "upstream_500"},
+		{TeamID: f.otherTeam.ID, UserID: f.other.ID, Status: store.UsageStatusError, ErrorType: "upstream_500"},
+		{TeamID: f.otherTeam.ID, UserID: f.other.ID, Status: store.UsageStatusError, ErrorType: "upstream_500"},
+	} {
+		record.ID = uuid.NewString()
+		record.RequestID, record.Model, record.UpstreamModel, record.CreatedAt = record.ID, model, model, at
+		if err := f.store.InsertUsage(context.Background(), record); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	path := "/console/api/model-status?window=1h"
+	for _, tc := range []struct {
+		name, cookie     string
+		requests, errors float64
+	}{
+		{"root", f.rootCookie, 4, 3},
+		{"团队 A 管理员", f.adminCookie, 2, 1},
+		{"团队 B 管理员", f.otherCookie, 2, 2},
+		{"团队 A 成员", f.memberCookie, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := f.do("GET", path, tc.cookie, "")
+			if rec.Code != 200 {
+				t.Fatalf("查询失败: %d %s", rec.Code, rec.Body.String())
+			}
+			_, models := statusModels(t, rec.Body.String())
+			row := models[model]
+			if row["requests"] != tc.requests || row["errors"] != tc.errors {
+				t.Fatalf("窗口计数不符: %+v", row)
+			}
+			var requests, errors float64
+			for _, item := range row["buckets"].([]any) {
+				bucket := item.(map[string]any)
+				requests += bucket["requests"].(float64)
+				errors += bucket["errors"].(float64)
+			}
+			if requests != tc.requests || errors != tc.errors {
+				t.Fatalf("时间桶计数不符: requests=%v errors=%v", requests, errors)
+			}
+		})
+	}
+	if rec := f.do("GET", path+"&teamId="+f.otherTeam.ID, f.adminCookie, ""); rec.Code != 403 {
+		t.Fatalf("团队管理员不可指定其他团队: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestModelStatusCachesRootForThirtySeconds(t *testing.T) {
 	f, now := modelStatusFixture(t)
 	seedStatusModel(t, f, "cache-model", "缓存模型")
 	for i := 0; i < 3; i++ {
@@ -326,34 +380,26 @@ func TestModelStatusCacheHoldsThirtySeconds(t *testing.T) {
 		data, models := statusModels(t, rec.Body.String())
 		return models["cache-model"]["requests"].(float64), data["generatedAt"].(string)
 	}
-	first, generatedAt := requests(f.memberCookie)
+	first, generatedAt := requests(f.rootCookie)
 	if first != 3 {
 		t.Fatalf("首次应为 3: %v", first)
 	}
 	// 缓存期内新增的流量不可见，generatedAt 不变。
 	insertStatusUsage(t, f, "cache-model", "", store.UsageStatusOk, "", 10, now.Add(-time.Minute))
 	f.deps.Now = func() time.Time { return now.Add(10 * time.Second) }
-	if again, at := requests(f.memberCookie); again != 3 || at != generatedAt {
-		t.Fatalf("30 秒内应命中缓存: %v %s", again, at)
+	if again, at := requests(f.rootCookie); again != 3 || at != generatedAt {
+		t.Fatalf("root 在 30 秒内应命中缓存: %v %s", again, at)
 	}
-	// 另一个用户（同窗口、同是否含渠道）共享缓存键。
-	if shared, _ := requests(f.adminCookie); shared != 3 {
-		t.Fatalf("普通用户之间应共享缓存: %v", shared)
+	// 普通用户每次按自己的授权范围聚合，独立于 root 的缓存。
+	if member, at := requests(f.memberCookie); member != 4 || at == generatedAt {
+		t.Fatalf("成员应取得最新结果: %v %s", member, at)
 	}
-	// 含渠道（root）使用独立缓存键，不会拿到普通用户的缓存，反之亦然。
-	_, rootModels := statusModels(t, f.do("GET", "/console/api/model-status?window=1h", f.rootCookie, "").Body.String())
-	if rootModels["cache-model"]["requests"] != float64(4) {
-		t.Fatalf("root 缓存键独立，应看到最新的 4: %+v", rootModels["cache-model"])
-	}
-	if _, leaked := rootModels["cache-model"]["providers"]; !leaked {
-		t.Fatal("root 响应应带 providers")
-	}
-	if member, _ := requests(f.memberCookie); member != 3 {
-		t.Fatalf("root 请求不得污染普通用户缓存: %v", member)
+	if root, _ := requests(f.rootCookie); root != 3 {
+		t.Fatalf("成员查询后 root 应继续命中缓存: %v", root)
 	}
 	// 过期后重新聚合。
 	f.deps.Now = func() time.Time { return now.Add(31 * time.Second) }
-	if refreshed, _ := requests(f.memberCookie); refreshed != 4 {
+	if refreshed, _ := requests(f.rootCookie); refreshed != 4 {
 		t.Fatalf("缓存过期后应刷新为 4: %v", refreshed)
 	}
 }
@@ -371,7 +417,7 @@ func TestModelStatusCacheIsConcurrencySafeAndImmutable(t *testing.T) {
 		go func() {
 			defer func() { done <- struct{}{} }()
 			for j := 0; j < 5; j++ {
-				rec := f.do("GET", "/console/api/model-status?window=1h", f.memberCookie, "")
+				rec := f.do("GET", "/console/api/model-status?window=1h", f.rootCookie, "")
 				// goroutine 内不能调用 t.Fatal，解析失败按不一致计数。
 				var envelope struct {
 					Data struct {
@@ -403,8 +449,8 @@ func TestModelStatusCacheIsConcurrencySafeAndImmutable(t *testing.T) {
 		t.Fatalf("并发请求出现 %d 次不一致", failures.Load())
 	}
 	// 重复读取的响应字节完全一致，说明响应构建没有修改缓存快照。
-	a := f.do("GET", "/console/api/model-status?window=1h", f.memberCookie, "").Body.String()
-	b := f.do("GET", "/console/api/model-status?window=1h", f.memberCookie, "").Body.String()
+	a := f.do("GET", "/console/api/model-status?window=1h", f.rootCookie, "").Body.String()
+	b := f.do("GET", "/console/api/model-status?window=1h", f.rootCookie, "").Body.String()
 	if a != b {
 		t.Fatalf("同一缓存快照两次响应应一致:\n%s\n%s", a, b)
 	}

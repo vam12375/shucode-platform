@@ -14,10 +14,7 @@ import (
 //   - 桶起点用 date_bin 对齐 Unix epoch，返回 UTC 时间，不做上海墙钟换算；
 //   - 延迟分位只统计 status='ok' 且 latency_ms 非空的行。
 //
-// 查询靠 usage_records_created_at_id_idx (created_at DESC, id DESC) 做时间范围裁剪，无需新增索引
-// （0002 迁移已用它替换旧的 usage_records_created_at_idx）：
-// 调用方有 30 秒进程内缓存；root 视图每个窗口要做模型级与渠道级两次聚合，
-// 7 天窗口会扫描范围内全部行，靠缓存把压力限制在每 30 秒每个缓存键一次。
+// 查询复用现有的时间、团队和用户索引。root 视图按窗口缓存 30 秒，每次回源执行模型级与渠道级聚合。
 func (s *PostgresStore) AggregateModelStatus(ctx context.Context, filter ModelStatusFilter) ([]ModelStatusBucket, error) {
 	bucketMinutes := clampModelStatusBucketMinutes(filter.BucketMinutes)
 	interval := fmt.Sprintf("%d minutes", bucketMinutes)
@@ -53,9 +50,11 @@ func (s *PostgresStore) AggregateModelStatus(ctx context.Context, filter ModelSt
 		  AND status IN ('ok', 'error')
 		  AND (status = 'ok' OR COALESCE(error_type, '') <> ALL($4::text[]))
 		  AND (cardinality($5::text[]) = 0 OR model = ANY($5::text[]))
+		  AND ($6::uuid IS NULL OR team_id = $6::uuid)
+		  AND ($7::uuid IS NULL OR user_id = $7::uuid)
 		GROUP BY model, provider_key, bucket_start
 		ORDER BY bucket_start ASC, model ASC, provider_key ASC`,
-		interval, since, until, modelStatusExcludedErrorTypes, modelIDs)
+		interval, since, until, modelStatusExcludedErrorTypes, modelIDs, emptyToNil(filter.TeamID), emptyToNil(filter.UserID))
 	if err != nil {
 		return nil, err
 	}

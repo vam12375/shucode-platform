@@ -33,6 +33,10 @@ func (s *memoryStore) AggregateModelStatus(_ context.Context, filter ModelStatus
 	groups := map[key]*acc{}
 	for i := range s.usage {
 		record := &s.usage[i]
+		if (filter.TeamID != "" && record.TeamID != filter.TeamID) ||
+			(filter.UserID != "" && record.UserID != filter.UserID) {
+			continue
+		}
 		if record.Status != UsageStatusOk && record.Status != UsageStatusError {
 			continue
 		}

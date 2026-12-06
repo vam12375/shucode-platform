@@ -13,6 +13,8 @@ type ModelStatusFilter struct {
 	ByProvider bool
 	// ModelIDs 为空表示不过滤模型。
 	ModelIDs []string
+	// 团队和用户过滤独立生效，空值表示不限制对应维度。
+	TeamID, UserID string
 }
 
 // ModelStatusBucket 是一个 (模型[, 渠道], 时间桶) 的聚合结果；空桶不返回。
