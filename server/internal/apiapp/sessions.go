@@ -209,8 +209,8 @@ func authenticateDevice(ctx context.Context, deps *Deps, c *gin.Context) (*Authe
 	return auth, nil
 }
 
-// StartLoginFlowSweeper:定期删除过期登录流，避免匿名 init 无限写库。
-func StartLoginFlowSweeper(ctx context.Context, deps *Deps, interval time.Duration) {
+// StartExpirationSweeper:定期回收过期的登录流、分享投影与附件。
+func StartExpirationSweeper(ctx context.Context, deps *Deps, interval time.Duration) {
 	if interval <= 0 {
 		return
 	}
@@ -225,10 +225,14 @@ func StartLoginFlowSweeper(ctx context.Context, deps *Deps, interval time.Durati
 				count, err := deps.Store.DeleteExpiredLoginFlows(ctx, now.Add(-time.Hour))
 				if err != nil {
 					deps.Logger.Warn("过期登录流清理失败", "error", err)
-					continue
-				}
-				if count > 0 {
+				} else if count > 0 {
 					deps.Logger.Info("已清理过期登录流", slog.Int64("count", count))
+				}
+				count, err = deps.Store.DeleteExpiredConversationShares(ctx, now)
+				if err != nil {
+					deps.Logger.Warn("过期分享清理失败", "error", err)
+				} else if count > 0 {
+					deps.Logger.Info("已清理过期分享", slog.Int64("count", count))
 				}
 			}
 		}

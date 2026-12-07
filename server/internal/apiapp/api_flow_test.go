@@ -93,7 +93,7 @@ func newAPIFixtureWithSeed(t *testing.T, demoSeed bool) *apiFixture {
 
 	env := &Env{
 		Port: 8787, Host: "127.0.0.1", MemoryDB: true,
-		PublicAPIOrigin: "http://localhost:8787", PublicAppOrigin: "http://localhost:8787",
+		PublicAPIOrigin: "http://localhost:8787", PublicAppOrigin: "http://localhost:8787", PublicShareOrigin: "http://127.0.0.1:5173",
 		PlatformSecretKey: testSecretKey(), SecureCookies: false,
 		GatewayAPIType:    "openai-chat-completions",
 		GatewayAPIBaseURL: "https://gw.mendao.chat/v1",

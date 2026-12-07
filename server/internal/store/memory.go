@@ -27,6 +27,11 @@ type MemoryOptions struct {
 // 与 TS 版的关键差异:所有读写经互斥锁,返回值一律深拷贝(PG 快照语义),
 // 以规避 TS 内存实现「get* 返回原地引用」的别名陷阱(详见 AGENTS.md 已踩坑记录)。
 type memoryStore struct {
+	shareArtifacts            map[string]map[string]ConversationShareArtifact
+	conversationShares        map[string]ConversationShare
+	conversationShareCodes    map[string]string
+	conversationShareRequests map[conversationShareRequestKey]string
+
 	mu sync.Mutex
 
 	users                 map[string]UserRecord
@@ -82,6 +87,11 @@ type quotaAdjustmentRow struct {
 
 func NewMemoryStore(ctx context.Context, opts MemoryOptions) (*memoryStore, error) {
 	s := &memoryStore{
+		shareArtifacts:            map[string]map[string]ConversationShareArtifact{},
+		conversationShares:        map[string]ConversationShare{},
+		conversationShareCodes:    map[string]string{},
+		conversationShareRequests: map[conversationShareRequestKey]string{},
+
 		users:                 map[string]UserRecord{},
 		sessions:              map[string]SessionRecord{},
 		teams:                 map[string]TeamRecord{},

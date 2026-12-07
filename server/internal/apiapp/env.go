@@ -24,6 +24,7 @@ type Env struct {
 	AppSubject      string
 	// PublicMediaCDNOrigin:签名媒体的对外 origin；空值回退 PublicAPIOrigin，兼容已有部署。
 	PublicMediaCDNOrigin string
+	PublicShareOrigin    string
 	PublicAppOrigin      string
 	PlatformSecretKey    string
 	CookieDomain         string
@@ -127,6 +128,22 @@ func LoadPlatformEnv() (*Env, error) {
 	if err != nil {
 		return nil, fmt.Errorf("PUBLIC_APP_ORIGIN 非法: %v", err)
 	}
+	publicShareOrigin := strings.TrimSpace(os.Getenv("PUBLIC_SHARE_ORIGIN"))
+	if publicShareOrigin == "" {
+		api, _ := url.Parse(publicAPIOrigin)
+		if api.Hostname() == "localhost" || api.Hostname() == "127.0.0.1" || api.Hostname() == "::1" {
+			publicShareOrigin = "http://127.0.0.1:5173"
+		}
+	} else {
+		publicShareOrigin, err = normalizeOrigin(publicShareOrigin)
+		if err != nil {
+			return nil, fmt.Errorf("PUBLIC_SHARE_ORIGIN 非法: %w", err)
+		}
+		share, _ := url.Parse(publicShareOrigin)
+		if share.Scheme != "https" && share.Hostname() != "localhost" && share.Hostname() != "127.0.0.1" && share.Hostname() != "::1" {
+			return nil, fmt.Errorf("PUBLIC_SHARE_ORIGIN 仅允许 HTTPS 或本机 HTTP")
+		}
+	}
 	gatewayAPIBaseURL := strings.TrimRight(platformenv.EnvOr("GATEWAY_BASE_URL", "https://gw.mendao.chat"), "/")
 	gatewayAPIType := "openai-chat-completions"
 	if strings.TrimSpace(os.Getenv("GATEWAY_API_TYPE")) == "anthropic-messages" {
@@ -209,6 +226,7 @@ func LoadPlatformEnv() (*Env, error) {
 		AppSubject:           strings.TrimSpace(os.Getenv("APP_SUBJECT")),
 		PublicMediaCDNOrigin: publicMediaCDNOrigin,
 		PublicAppOrigin:      publicAppOrigin,
+		PublicShareOrigin:    publicShareOrigin,
 		PlatformSecretKey:    strings.TrimSpace(os.Getenv("PLATFORM_SECRET_KEY")),
 		CookieDomain:         strings.TrimSpace(os.Getenv("COOKIE_DOMAIN")),
 		SecureCookies:        strings.HasPrefix(publicAPIOrigin, "https:"),

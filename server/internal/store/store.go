@@ -9,6 +9,8 @@ import (
 // 与 ports.ts 的 PlatformStore 一一对应的存储端口。
 // api/gateway 只依赖本接口;PG 与内存实现由 conformance 测试夹紧同语义。
 type PlatformStore interface {
+	ConversationShareArtifactStore
+	ConversationShareStore
 	// ---- users ----
 	FindUserByEmail(ctx context.Context, email string) (*UserRecord, error)
 	FindUserByID(ctx context.Context, id string) (*UserRecord, error)

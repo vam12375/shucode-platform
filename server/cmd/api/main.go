@@ -236,7 +236,7 @@ func main() {
 	go deps.Media.Run(runCtx)
 	apiapp.StartAlertEvaluator(runCtx, deps, time.Minute)
 	apiapp.StartReservationSweeper(runCtx, deps, time.Minute)
-	apiapp.StartLoginFlowSweeper(runCtx, deps, 10*time.Minute)
+	apiapp.StartExpirationSweeper(runCtx, deps, 10*time.Minute)
 	apiapp.StartPaymentReconciler(runCtx, deps, time.Minute)
 	compensation.NewSettlementCompensator(platformStore, env.PendingSettlementDir, logger, time.Now).
 		Run(runCtx, 30*time.Second)
