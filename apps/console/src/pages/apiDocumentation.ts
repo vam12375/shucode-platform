@@ -271,8 +271,8 @@ const desktop: ApiDocSection = {
       responseStatus: "200 OK · application/json 或 304 Not Modified",
       response: envelope({
         envelope: {
-          schemaVersion: 1,
-          syncId: "ucfg_v2_9ab1cbe2161b23fb952370b77f4bb6766a39554e",
+          schemaVersion: 3,
+          syncId: "ucfg_v3_9ab1cbe2161b23fb952370b77f4bb6766a39554e",
           personalConfig: {
             providerConfigRules: {
               providerRules: [{
@@ -300,10 +300,6 @@ const desktop: ApiDocSection = {
             },
             providerOrder: ["platform:gateway"],
             defaultModelSelection: { providerId: "platform:gateway", modelId: "MODEL_ID" },
-          },
-          accountSettings: {
-            providerFamilyDomain: null,
-            providerFamilyConnectionSelections: {},
           },
           credentials: [],
         },

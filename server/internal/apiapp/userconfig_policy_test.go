@@ -143,6 +143,9 @@ func TestBuildUserConfigEnvelopeKeepsOneProviderAndPerModelProtocols(t *testing.
 		DefaultModelID: "anthropic-model",
 	}
 	envelope := buildUserConfigEnvelope(input)
+	if envelope["schemaVersion"] != 3 || len(envelope) != 4 || envelope["credentials"] == nil || envelope["syncId"] == nil {
+		t.Fatalf("invalid client provisioning v3 envelope: %v", envelope)
+	}
 	personal := envelope["personalConfig"].(map[string]any)
 	providerRules := personal["providerConfigRules"].(map[string]any)["providerRules"].([]any)
 	if len(providerRules) != 1 {

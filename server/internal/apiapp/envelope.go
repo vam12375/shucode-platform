@@ -16,7 +16,7 @@ import (
 const (
 	platformProviderID          = "platform:gateway"
 	platformProviderName        = "Mendao Platform"
-	userConfigProjectionVersion = 2
+	userConfigProjectionVersion = 3
 )
 
 type gatewayAPI struct {
@@ -116,14 +116,10 @@ func buildUserConfigEnvelope(input BuildUserConfigInput) map[string]any {
 		}
 	}
 	return map[string]any{
-		"schemaVersion":  1,
+		"schemaVersion":  3,
 		"syncId":         computeUserConfigSyncID(input),
 		"personalConfig": personalConfig,
-		"accountSettings": map[string]any{
-			"providerFamilyDomain":               nil,
-			"providerFamilyConnectionSelections": map[string]any{},
-		},
-		"credentials": []any{},
+		"credentials":    []any{},
 	}
 }
 
