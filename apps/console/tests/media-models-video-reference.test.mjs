@@ -1287,6 +1287,51 @@ test("Seedance Flash preset saves its token rates and distinct reference capacit
   assert.match(output.validateDrafts([{...draft,resolutions:["1080p"]}],[provider]),/Flash 仅支持 480p、720p/);
 });
 
+test("TokenEasy Flash preset keeps its relay protocol, reference limits and token prices", async () => {
+  const tokeneasyProvider = { id: "tokeneasy", name: "TokenEasy", baseUrl: "https://api.tokeneasy.com.cn/v1", enabled: true };
+  const f = await mountModels([], [provider, tokeneasyProvider]);
+  const tree = clickPreset(f, "TokenEasy Seedance 2.5 Flash");
+  assert.match(nodeText(tree), /10 图 \/ 5 视频 · 合计 15/);
+  assert.equal(nodes(tree, (node) => node.props?.["aria-label"] === "模型 TokenEasy Seedance 2.5 Flash 参考音频时长上限").length, 0);
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
+  assert.deepEqual(saved.map((m) => [m.id, m.resolutions[0]]), [
+    ["tokeneasy-seedance-2.5-flash-480p", "480p"],
+    ["tokeneasy-seedance-2.5-flash-720p", "720p"],
+  ]);
+  for (const model of saved) {
+    assert.equal(model.providerId, tokeneasyProvider.id);
+    assert.equal(model.adapter, "tokeneasy");
+    assert.equal(model.upstreamModel, "doubao-seedance-2-5-flash");
+    assert.equal(model.minDuration, 4);
+    assert.equal(model.maxDuration, 30);
+    assert.equal(model.billingUnit, "token");
+    assert.equal(model.generateAudio, true);
+    assert.equal(model.tokenCostMicroPerMillion, 3_450_000_000);
+    assert.equal(model.tokenPriceMicroPerMillion, 3_450_000_000);
+    assert.equal(model.videoReference.tokenCostMicroPerMillion, 2_100_000_000);
+    assert.equal(model.videoReference.tokenPriceMicroPerMillion, 2_100_000_000);
+    assert.equal(model.videoReference.maxDurationSeconds, 30);
+    assert.equal(model.videoReference.maxImages, 8);
+    assert.equal(model.videoReference.maxAudioSeconds, undefined);
+  }
+  const draft = output.draftsFromJson(JSON.stringify(saved))[0];
+  assert.equal(output.validateDrafts([draft], [tokeneasyProvider]), null);
+  assert.match(output.validateDrafts([{ ...draft, resolutions: ["1080p"] }], [tokeneasyProvider]), /仅支持 480p、720p/);
+  assert.match(output.validateDrafts([{ ...draft, minDuration: "3" }], [tokeneasyProvider]), /4–30/);
+  assert.match(output.validateDrafts([{ ...draft, upstreamModel: "unknown" }], [tokeneasyProvider]), /仅支持已接入/);
+  assert.match(output.validateDrafts([{ ...draft, billingUnit: "second" }], [tokeneasyProvider]), /按 Token/);
+  assert.match(output.validateDrafts([{ ...draft, videoReference: { ...draft.videoReference, maxAudioSeconds: "3" } }], [tokeneasyProvider]), /不支持参考音频输入/);
+  assert.match(output.validateDrafts([{ ...draft, videoReference: { ...draft.videoReference, tokenPriceCredits: "0" } }], [tokeneasyProvider]), /输入视频 Token 售价必须大于 0/);
+});
+
+test("TokenEasy Flash preset requires a matching enabled relay", async () => {
+  const f = await mountModels([], [provider, { ...provider, id: "disabled", baseUrl: "https://api.tokeneasy.com.cn/v1", enabled: false }]);
+  const tree = clickPreset(f, "TokenEasy Seedance 2.5 Flash");
+  assert.equal(nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.disabled, true);
+});
+
 const tokonProvider = { id: "neptune", name: "Neptune", baseUrl: "https://tokon.tech", enabled: true };
 const otherVideoProviders = [
   provider,
