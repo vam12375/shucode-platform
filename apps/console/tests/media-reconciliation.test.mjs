@@ -274,3 +274,30 @@ test("confirmed non-admission offers no audio field and never invokes generation
   assert.equal(JSON.parse(changes[0].options.body).outcome, "narration_not_accepted");
   assert.equal(JSON.parse(changes[0].options.body).value, "");
 });
+
+test("delivered video remains available for verified usage only", async () => {
+  const project = projectFixture();
+  project.status = "completed";
+  project.shots = [
+    { status: "succeeded", stage: "video", outputAssetId: "original", usagePending: true },
+    { status: "succeeded", stage: "video", outputAssetId: "settled" },
+  ];
+  const ui = await mountProject(project);
+  const buttons = nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对");
+  assert.equal(buttons.length, 1);
+  buttons[0].props.onClick();
+  let tree = ui.render();
+  const select = nodes(tree, (node) => node.type === "Select")[0];
+  assert.equal(select.props.value, "video_usage");
+  assert.deepEqual(Array.from(select.props.options, (option) => option.value), ["video_usage"]);
+  assert.match(nodeText(tree), /已交付/);
+  nodes(tree, (node) => node.type === "input")[0].props.onChange({ target: { value: "123" } });
+  nodes(tree, (node) => node.type === "textarea")[0].props.onChange({ target: { value: "已经核实本次任务用量" } });
+  tree = ui.render();
+  nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  await ui.settle();
+  const call = ui.calls.find(({ options }) => options);
+  assert.deepEqual(JSON.parse(call.options.body), {
+    version: 7, shot: 0, outcome: "video_usage", value: "", tokens: 123, reason: "已经核实本次任务用量",
+  });
+});

@@ -34,6 +34,8 @@ const OUTCOME_OPTIONS: Record<"image" | "video" | "narration", SelectOption[]> =
     { value: "not_accepted", label: "确认未受理，零扣关闭" },
   ],
 };
+// 已交付镜头仅待核实用量，替换任务号或关闭请求身份会损坏原计费关联。
+const VIDEO_USAGE_OPTIONS = OUTCOME_OPTIONS.video.filter(({ value }) => value === "video_usage");
 const ASYNC_IMAGE_OPTIONS: SelectOption[] = [
   { value: "image_task", label: "图片已受理，补录 task ID" },
   ...OUTCOME_OPTIONS.image,
@@ -72,12 +74,14 @@ export function reconciliationOutcomesForStage(
   asyncImage = false,
 ): ReconciliationOutcome[] {
   if (stage === "image") return asyncImage ? ASYNC_IMAGE_OUTCOMES : IMAGE_OUTCOMES;
+  if (stage === "video_usage") return ["video_usage"];
   if (stage === "video") return VIDEO_OUTCOMES;
   if (stage === "narration") return NARRATION_OUTCOMES;
   return [];
 }
 
 export function reconciliationOptionsForStage(stage?: string, asyncImage = false): SelectOption[] {
+  if (stage === "video_usage") return VIDEO_USAGE_OPTIONS;
   if (stage === "image" && asyncImage) return ASYNC_IMAGE_OPTIONS;
   if (stage === "image" || stage === "video" || stage === "narration") return OUTCOME_OPTIONS[stage];
   return [];
@@ -88,6 +92,7 @@ export function defaultReconciliationOutcome(
   asyncImage = false,
 ): ReconciliationOutcome | "" {
   if (stage === "image") return asyncImage ? "image_task" : "image_result";
+  if (stage === "video_usage") return "video_usage";
   if (stage === "video") return "video_task";
   if (stage === "narration") return "narration_result";
   return "";
@@ -97,7 +102,7 @@ export function reconciliationValueLabel(
   outcome: ReconciliationOutcome | "",
 ): string {
   if (outcome === "video_task") return "视频 Task ID";
-  if (outcome === "video_usage") return "Ark completion_tokens";
+  if (outcome === "video_usage") return "供应商确认的实际 token 数";
   if (outcome === "image_task") return "图片 Task ID";
   if (outcome === "image_result") return "图片结果 URL";
   if (outcome === "narration_result") return "全片独白音频 URL";

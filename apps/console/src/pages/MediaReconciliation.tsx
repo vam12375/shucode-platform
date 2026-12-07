@@ -28,6 +28,7 @@ import { formatShanghaiTime } from "../time.js";
 interface PendingShot {
   status: string;
   stage?: string;
+  usagePending?: boolean;
   attempt?: number;
   pendingChargeMicro?: number;
   reservedMicro?: number;
@@ -62,7 +63,9 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败";
 }
 
-function stageLabel(stage?: string): string {
+function stageLabel(shot: PendingShot): string {
+  if (shot.usagePending) return "已交付 · 用量待核对";
+  const stage = shot.stage;
   if (stage === "narration") return "全片独白";
   if (stage === "video") return "视频提交";
   if (stage === "image") return "图片生成";
@@ -79,7 +82,7 @@ function pendingRowsOf(projects: PendingProject[]): PendingRow[] {
     .flatMap((project) => {
       const rows = project.shots
         .map((shot, index) => ({ project, index, shot }))
-        .filter((row) => row.shot.status === "reconciliation_required");
+        .filter((row) => row.shot.status === "reconciliation_required" || (row.shot.status === "succeeded" && row.shot.usagePending));
       // 配音事实属于整个制作单，仅派生一个核对项，不能伪造某个视频镜头的状态。
       if (project.narration && ["unknown", "submitting"].includes(project.narration.status)) {
         rows.push({ project, index: -1, shot: { status: "reconciliation_required", stage: "narration" } });
@@ -102,8 +105,9 @@ function ReconcileDrawer({
   onDone: () => void;
 }) {
   const asyncImage = hasAsyncImageReconciliation(row.project);
+  const stage = row.shot.usagePending ? "video_usage" : row.shot.stage;
   const [outcome, setOutcome] = useState<ReconciliationOutcome | "">(() =>
-    defaultReconciliationOutcome(row.shot.stage, asyncImage),
+    defaultReconciliationOutcome(stage, asyncImage),
   );
   const [value, setValue] = useState("");
   const [tokens, setTokens] = useState("");
@@ -113,7 +117,7 @@ function ReconcileDrawer({
   const { project, shot } = row;
   const narration = shot.stage === "narration";
   const itemLabel = narration ? "全片独白" : `镜头 ${row.index + 1}`;
-  const outcomeOptions = reconciliationOptionsForStage(shot.stage, asyncImage);
+  const outcomeOptions = reconciliationOptionsForStage(stage, asyncImage);
   const stageSupported = outcomeOptions.length > 0;
 
   useEffect(() => {
@@ -126,13 +130,13 @@ function ReconcileDrawer({
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!isReconciliationOutcomeForStage(shot.stage, outcome, asyncImage)) {
+    if (!isReconciliationOutcomeForStage(stage, outcome, asyncImage)) {
       setError("任务阶段缺失或核对结果与阶段不匹配，无法提交。");
       return;
     }
     const tokenCount = outcome === "video_usage" ? Number(tokens) : 0;
     if (outcome === "video_usage" && (!Number.isSafeInteger(tokenCount) || tokenCount <= 0)) {
-      setError("请填写 Ark 返回的大于 0 的 completion_tokens。");
+      setError("请填写供应商确认的大于 0 的实际 token 数。");
       return;
     }
     setBusy(true);
@@ -192,11 +196,11 @@ function ReconcileDrawer({
             <h4 className="drawer-sec-title">制作单信息</h4>
             <p className="readout drawer-note">
               商品 <b>{project.brief.product}</b> · 版本 <b>v{project.version}</b> · 阶段{" "}
-              <b>{stageLabel(shot.stage)}</b>
+              <b>{stageLabel(shot)}</b>
             </p>
             {!narration ? <p className="readout drawer-note">
               尝试 <b>{shot.attempt ?? 1}</b> 次 · 本阶段待结算{" "}
-              <b>{credits(pendingMediaChargeMicro(shot))}</b> · 制作单报价{" "}
+              <b>{shot.usagePending ? "待用量确认" : credits(pendingMediaChargeMicro(shot))}</b> · 制作单报价{" "}
               <b>{credits(project.quoteMicro)}</b> · 本镜头已扣 <b>{credits(shot.chargedMicro ?? 0)}</b>
             </p> : <p className="readout drawer-note">配音请求 <b>{project.narration?.requestId}</b> · {project.brief.duration}s</p>}
             {!narration ? <p className="readout drawer-note">
@@ -208,7 +212,7 @@ function ReconcileDrawer({
 
           <form className="form-stack" onSubmit={(event) => void submit(event)}>
             <Notice>
-              {narration ? "请按配音请求 ID 核实供应商记录。补录的音频须对应同一完整脚本；平台验证后复用该音轨继续制作，不重新提交配音。配音是平台后期基础设施，本入口不新增客户扣费。" : "这是上游提交结果未知时的管理员异常恢复入口。本阶段尚未结算且不占余额；请先核实供应商记录。正常生成成功后由平台自动结算，普通用户无需核对，也不要重新发起生成。"}
+              {shot.usagePending ? "视频已交付。请按原任务核实实际 token 数，平台将按冻结费率结算一次。只有按秒账单时，请保留待核对状态。" : narration ? "请按配音请求 ID 核实供应商记录。补录的音频须对应同一完整脚本；平台验证后复用该音轨继续制作，不重新提交配音。配音是平台后期基础设施，本入口不新增客户扣费。" : "这是上游提交结果未知时的管理员异常恢复入口。本阶段尚未结算且不占余额；请先核实供应商记录。正常生成成功后由平台自动结算，普通用户无需核对，也不要重新发起生成。"}
             </Notice>
             {!stageSupported ? (
               <Notice tone="stop" k="无法恢复">
@@ -238,7 +242,7 @@ function ReconcileDrawer({
               </Notice>
             ) : outcome === "video_usage" ? (
               <label className="field">
-                <span className="field-label">Ark completion_tokens</span>
+                <span className="field-label">{reconciliationValueLabel(outcome)}</span>
                 <input
                   className="input num"
                   type="number"
@@ -355,7 +359,7 @@ export function MediaReconciliation({
 
         <div className="pane-b" style={{ paddingTop: 0 }}>
           <Notice>
-            此列表处理上游提交结果未知的镜头和全片独白。请按原请求核实结果，避免重复生成；正常制作不需要人工核对。
+            此列表显示受理结果待确认的镜头与全片独白，以及视频已交付、用量待核对的镜头。
           </Notice>
         </div>
 
@@ -375,7 +379,7 @@ export function MediaReconciliation({
               <div className="empty" style={{ margin: "8px auto" }}>
                 <h2>暂无待核对任务</h2>
                 <p>
-                  上游响应丢失、需要人工核实受理结果的镜头或独白会出现在这里。
+                  待确认受理结果或实际用量的任务会出现在这里。
                   <br />
                   正常制作与已结算镜头不会进入本列表。
                 </p>
@@ -405,8 +409,8 @@ export function MediaReconciliation({
                       <td className="num">
                         {row.index < 0 ? "全片独白" : `镜头 ${row.index + 1}`} · v{row.project.version}
                       </td>
-                      <td>{stageLabel(row.shot.stage)}</td>
-                      <td className="num">{credits(pendingMediaChargeMicro(row.shot))}</td>
+                      <td>{stageLabel(row.shot)}</td>
+                      <td className="num">{row.shot.usagePending ? "待用量确认" : credits(pendingMediaChargeMicro(row.shot))}</td>
                       <td className="num">{credits(row.shot.chargedMicro ?? 0)}</td>
                       <td className="readout">
                         {formatShanghaiTime(row.project.updatedAt).slice(5, 16)}
