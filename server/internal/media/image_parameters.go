@@ -24,6 +24,9 @@ func ModelAspectRatios(m Model) []string {
 	}
 	if m.Kind == "video" {
 		upstream := strings.TrimSpace(m.UpstreamModel)
+		if m.Adapter == tokenEasyAdapter && tokenEasySeedanceModel(m.UpstreamModel) {
+			return append([]string{"auto"}, fixedVideoRatios...)
+		}
 		if m.Adapter == "toapis" && toapisVideoModel(upstream) {
 			if upstream == "kling-4.0" {
 				return []string{"auto", "16:9", "9:16", "1:1", "21:9"}
@@ -161,6 +164,9 @@ func MaxReferenceImages(m Model) int {
 		return 10
 	}
 	if m.Kind == "video" {
+		if m.Adapter == tokenEasyAdapter && tokenEasySeedanceModel(m.UpstreamModel) {
+			return 1
+		}
 		return 2
 	}
 	if strings.Contains(m.UpstreamModel, "seedream-3-0") {

@@ -149,6 +149,10 @@ func SeedanceDurationRange(m Model) (int, int, bool) {
 		if toapisSeedanceModel(m.UpstreamModel) {
 			return 4, 15, true
 		}
+	case tokenEasyAdapter:
+		if tokenEasySeedanceModel(m.UpstreamModel) {
+			return tokenEasyMinDuration, tokenEasyMaxDuration, true
+		}
 	}
 	return 0, 0, false
 }
@@ -462,6 +466,7 @@ type Shot struct {
 	ReservedMicro          int64          `json:"reservedMicro,omitempty"`
 	ReleasedMicro          int64          `json:"releasedMicro,omitempty"`
 	// Token 结算：成功后先落实际 token 与费用，下载/重试/结算都复用同一份事实。
+	UsagePending             bool  `json:"usagePending,omitempty"`
 	ProviderUsageTokens      int64 `json:"providerUsageTokens,omitempty"`
 	TokenChargeMicro         int64 `json:"tokenChargeMicro,omitempty"`
 	TokenRateMicroPerMillion int64 `json:"tokenRateMicroPerMillion,omitempty"`
@@ -567,6 +572,7 @@ type ProjectView struct {
 	CancelRequested      bool                     `json:"cancelRequested"`
 }
 type ShotView struct {
+	UsagePending     bool           `json:"usagePending,omitempty"`
 	ImageOutputs     []ImageOutput  `json:"imageOutputs,omitempty"`
 	LastFrameAssetID string         `json:"lastFrameAssetId,omitempty"`
 	Plan             ShotPlan       `json:"plan"`
@@ -592,7 +598,7 @@ func (p Project) View() ProjectView {
 		if s.ProviderError != nil {
 			diagnostic = sanitizeProviderError(s.ProviderError.Code)
 		}
-		shots = append(shots, ShotView{ImageOutputs: outputs, Plan: s.Plan, Status: s.Status, Attempt: s.Attempt, VideoTaskID: publicVideoTaskID(s.VideoTaskID), ImageAssetID: s.ImageAssetID, OutputAssetID: s.OutputAssetID, LastFrameAssetID: s.LastFrameAssetID, Error: s.Error, ProviderError: diagnostic, ChargedMicro: s.ChargedMicro, QuoteMicro: s.QuoteMicro})
+		shots = append(shots, ShotView{UsagePending: s.UsagePending && s.Status == "succeeded", ImageOutputs: outputs, Plan: s.Plan, Status: s.Status, Attempt: s.Attempt, VideoTaskID: publicVideoTaskID(s.VideoTaskID), ImageAssetID: s.ImageAssetID, OutputAssetID: s.OutputAssetID, LastFrameAssetID: s.LastFrameAssetID, Error: s.Error, ProviderError: diagnostic, ChargedMicro: s.ChargedMicro, QuoteMicro: s.QuoteMicro})
 	}
 	snapshot := cloneTemplateSnapshot(p.TemplateSnapshot)
 	if frozenTemplateMatches(p.Brief, snapshot) && p.Brief.VideoModel != "" {
@@ -627,6 +633,7 @@ func (s Shot) pendingCharge() int64 {
 }
 
 func (s *Shot) clearPending() {
+	s.UsagePending = false
 	s.ImageNextQueryAt = time.Time{}
 	s.ReservationID = ""
 	s.PendingChargeMicro = 0

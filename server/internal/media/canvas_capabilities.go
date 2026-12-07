@@ -18,6 +18,19 @@ type CanvasCapabilities struct {
 
 // 能力来自明确适配的上游型号；旧目录的两图首尾帧能力不能冒充全能参考。
 func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
+	if m.Kind == "video" && m.Adapter == tokenEasyAdapter && tokenEasySeedanceModel(m.UpstreamModel) {
+		// 目录的 frames 模式同时承载纯文本、首帧入口；第二张尾帧由 TokenEasy 独立准入校验拒绝。
+		c := &CanvasCapabilities{
+			Modes: []string{"frames", "multimodal"}, MaxImages: tokenEasyMaxReferenceImages,
+			MaxTotalReferences: tokenEasyMaxReferenceImages + tokenEasyMaxReferenceVideos,
+			GenerateAudio:      m.GenerateAudio,
+		}
+		if m.VideoReference != nil && m.VideoReference.TokenPriceMicroPerMillion > 0 {
+			c.MaxVideos = tokenEasyMaxReferenceVideos
+			c.MaxVideoSeconds = min(tokenEasyMaxReferenceSeconds, m.VideoReference.MaxDurationSeconds)
+		}
+		return c
+	}
 	if m.Kind == "video" && m.Adapter == "toapis" && toapisWanModel(m.UpstreamModel) {
 		c := &CanvasCapabilities{Modes: []string{"frames", "multimodal"}, MaxImages: 10, MaxAudios: 5, MaxTotalReferences: 20, MaxVideoSeconds: 15, MaxAudioSeconds: 15, GenerateAudio: m.GenerateAudio}
 		if m.VideoReference != nil && m.VideoReference.PriceMicro > 0 {
@@ -79,6 +92,9 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 }
 
 func validateCanvasOptions(m Model, r CanvasRequest) error {
+	if m.Adapter == tokenEasyAdapter {
+		return validateTokenEasyCanvasInput(m, r, len(r.AssetIDs), len(r.VideoReferences), len(r.AudioAssetIDs))
+	}
 	if r.ReferenceMode == "" && r.GenerateAudio == nil && r.ReturnLastFrame == nil && len(r.AudioAssetIDs) == 0 {
 		return nil
 	}

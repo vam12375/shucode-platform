@@ -21,6 +21,7 @@ func TestProviderErrorOnlyAcceptsBoundedCodesAndKnownCategories(t *testing.T) {
 		{"AuthenticationError", "authentication"},
 		{"ModelNotOpen", "authentication"},
 		{"QuotaExceeded", "quota"},
+		{"10005", "quota"},
 		{"RateLimitExceeded", "rate_limit"},
 		{"ServiceUnavailable", "service_unavailable"},
 		{"FutureProviderError.V2", ""},

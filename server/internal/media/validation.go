@@ -50,7 +50,7 @@ func ValidateModels(models []Model) error {
 		unit := m.EffectiveBillingUnit()
 		ark25 := m.Adapter == "ark" && seedance25Model(m.UpstreamModel)
 		priceMissing := m.PriceMicro <= 0 && !(m.Kind == "video" && unit == BillingUnitToken && m.TokenPriceMicroPerMillion > 0)
-		if strings.TrimSpace(m.ID) == "" || strings.HasPrefix(m.ID, "mm_") || m.Name == "" || seen[m.ID] || m.ProviderID == "" || m.UpstreamModel == "" || (m.Adapter != "ark" && m.Adapter != "toapis") || m.PriceVersion == "" || m.PriceMicro < 0 || priceMissing || m.PriceMicro > maxMediaUnitPriceMicro || m.CostMicro < 0 || m.CostMicro > maxMediaUnitPriceMicro {
+		if strings.TrimSpace(m.ID) == "" || strings.HasPrefix(m.ID, "mm_") || m.Name == "" || seen[m.ID] || m.ProviderID == "" || m.UpstreamModel == "" || (m.Adapter != "ark" && m.Adapter != "toapis" && m.Adapter != tokenEasyAdapter) || m.PriceVersion == "" || m.PriceMicro < 0 || priceMissing || m.PriceMicro > maxMediaUnitPriceMicro || m.CostMicro < 0 || m.CostMicro > maxMediaUnitPriceMicro {
 			return ErrInvalid
 		}
 		if m.Kind == "image" && unit != "image" || m.Kind == "video" && unit != BillingUnitSecond && unit != BillingUnitRequest && unit != BillingUnitToken {
@@ -97,6 +97,9 @@ func ValidateModels(models []Model) error {
 			}
 		}
 		if m.Adapter == "toapis" && validateToAPIsModel(m) != nil {
+			return ErrInvalid
+		}
+		if m.Adapter == tokenEasyAdapter && validateTokenEasyModel(m) != nil {
 			return ErrInvalid
 		}
 		seen[m.ID] = true
@@ -259,6 +262,9 @@ func ValidateBrief(b Brief, models []Model, assets []Asset) error {
 		return e
 	}
 	if m.Adapter == "toapis" && validateToAPIsModel(m) != nil {
+		return ErrInvalid
+	}
+	if m.Adapter == tokenEasyAdapter && validateTokenEasyModel(m) != nil {
 		return ErrInvalid
 	}
 	// 旧nativeAudio字段是兼容提示；实际参数仅由模型GenerateAudio能力决定。

@@ -62,7 +62,7 @@ func (s *Service) ValidateAgentGeneration(ctx context.Context, team string, requ
 		if request.Duration != 0 || !slices.Contains(ImageResolutions(model), request.Resolution) || len(request.AssetIDs) > MaxReferenceImages(model) {
 			return Model{}, 0, ErrInvalid
 		}
-	} else if !slices.Contains(model.Resolutions, request.Resolution) || !model.DurationSupported(request.Duration) || len(request.AssetIDs) > 2 {
+	} else if !slices.Contains(model.Resolutions, request.Resolution) || !model.DurationSupported(request.Duration) || len(request.AssetIDs) > MaxReferenceImages(model) {
 		return Model{}, 0, ErrInvalid
 	}
 	policy, err := s.Repo.Store.GetTeamPolicy(ctx, team)

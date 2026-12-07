@@ -186,6 +186,18 @@ func (p Provider) SubmitWithReferenceImages(ctx context.Context, m Model, b Brie
 	if referenceVideo != "" && (m.VideoReference == nil || len(images) > m.VideoReference.MaxImages || len(images) == 0 && !(toapisVideoOnlyReference(m))) {
 		return "", fmt.Errorf("video_reference_unsupported")
 	}
+	if p.Adapter == tokenEasyAdapter {
+		r := CanvasRequest{Kind: "video", ReferenceMode: b.ReferenceMode, Prompt: s.Prompt, Resolution: b.Resolution, AspectRatio: b.AspectRatio, Duration: s.Duration}
+		var videos, audios []string
+		if referenceVideo != "" {
+			videos = append(videos, referenceVideo)
+			r.ReferenceMode = "multimodal"
+		}
+		if len(referenceAudio) > 0 && referenceAudio[0] != "" {
+			audios = referenceAudio
+		}
+		return p.submitTokenEasy(ctx, m, r, images, videos, audios)
+	}
 	if b.ReferenceMode == "multimodal" || toapisWanModel(m.UpstreamModel) && m.Adapter == "toapis" && len(referenceAudio) > 0 && referenceAudio[0] != "" {
 		// 单张图片也属于参考集合；原 videoContent 按有无参考视频选择角色，会误把纯图请求写成首尾帧。
 		r := CanvasRequest{Kind: "video", ReferenceMode: "multimodal", Prompt: s.Prompt, Resolution: b.Resolution, AspectRatio: b.AspectRatio, Duration: s.Duration, AssetIDs: uniqueReferenceImageIDs(videoProductAssetIDs(b))}
@@ -236,13 +248,17 @@ func (p Provider) Query(ctx context.Context, id string) (ProviderResult, error) 
 	if p.Adapter == "toapis" {
 		return p.queryToAPIs(ctx, id)
 	}
-	if p.Adapter != "" && p.Adapter != "ark" {
+	if p.Adapter != "" && p.Adapter != "ark" && p.Adapter != tokenEasyAdapter {
 		return out, ErrInvalid
 	}
 	if strings.ContainsAny(id, "/?#") {
 		return out, ErrInvalid
 	}
-	diagnostic, e := p.requestDiagnostic(ctx, "GET", "/contents/generations/tasks/"+id, nil, &out)
+	path := "/contents/generations/tasks/"
+	if p.Adapter == tokenEasyAdapter {
+		path = tokenEasyVideoPath + "/"
+	}
+	diagnostic, e := p.requestDiagnostic(ctx, "GET", path+id, nil, &out)
 	out.Error.Diagnostic = diagnostic
 	return out, e
 }
@@ -275,6 +291,13 @@ func (p Provider) CanvasImage(ctx context.Context, m Model, r CanvasRequest, ima
 func (p Provider) CanvasVideo(ctx context.Context, m Model, r CanvasRequest, images []string, referenceVideos ...string) (string, error) {
 	if err := validateCanvasOptions(m, r); err != nil {
 		return "", err
+	}
+	if p.Adapter == tokenEasyAdapter {
+		var videos []string
+		if len(referenceVideos) > 0 && referenceVideos[0] != "" {
+			videos = referenceVideos
+		}
+		return p.submitTokenEasy(ctx, m, r, images, videos, nil)
 	}
 	video := ""
 	if len(referenceVideos) > 0 && referenceVideos[0] != "" {

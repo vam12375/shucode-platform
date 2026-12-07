@@ -73,7 +73,8 @@ func sanitizeProviderError(code string) *ProviderError {
 	case "ModelNotOpen":
 		// 火山官方错误码指明上游账号未开通模型；复用授权分类，避免新增枚举破坏旧客户端严格校验。
 		category = "authentication"
-	case "QuotaExceeded", "AccountOverdue":
+	case "QuotaExceeded", "AccountOverdue", "10005":
+		// TokenEasy 的 10005 表示供应商租户余额不足，归入现有上游配额分类。
 		category = "quota"
 	case "RateLimitExceeded":
 		category = "rate_limit"

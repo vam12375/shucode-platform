@@ -441,6 +441,34 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return s.failVideoReference(ctx, p, index, shot, "video_reference_unsupported")
 		}
 	}
+	if kind == "video" && m.Adapter == tokenEasyAdapter {
+		request := CanvasRequest{Kind: "video", Resolution: p.Brief.Resolution, AspectRatio: p.Brief.AspectRatio, Duration: submissionPlan.Duration}
+		images, videos, audios := 1, 0, 0
+		if referenceVideoURL != "" {
+			videos = 1
+		}
+		if referenceAudioURL != "" {
+			audios = 1
+		}
+		if isDirect {
+			request = directRequest
+			images, videos, audios = len(request.AssetIDs), len(request.VideoReferences), len(request.AudioAssetIDs)
+		} else if p.Brief.ImageAnalysisFirst && shot.Plan.Creative != nil && shot.Plan.Creative.Source == "generated" {
+			images = 0
+		} else if replacementImageIDs != nil || videos > 0 {
+			request.ReferenceMode = submissionBrief.ReferenceMode
+			if replacementImageIDs != nil {
+				images = len(replacementImageIDs)
+			}
+			if videos > 0 {
+				request.ReferenceMode = "multimodal"
+			}
+		}
+		if validateTokenEasyCanvasInput(m, request, images, videos, audios) != nil {
+			// 已冻结制作单也要在扣费准入前拒绝确定不支持的请求，避免挂入未知结果核对。
+			return s.failVideoReference(ctx, p, index, shot, "provider_input_unsupported")
+		}
+	}
 	amount := m.PriceMicro
 	if seedream55Model(m) {
 		request := directRequest
