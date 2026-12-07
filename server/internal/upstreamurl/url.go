@@ -9,19 +9,27 @@ import (
 
 var versionSuffix = regexp.MustCompile(`(?i)/v[0-9]+$`)
 
-const tokonOrigin = "https://tokon.tech"
+const TokonOrigin = "https://tokon.tech"
+
+// IsTokonBase 只接受已知的 Tokon 根和 API 前缀。
+func IsTokonBase(baseURL string) bool {
+	switch strings.TrimRight(baseURL, "/") {
+	case TokonOrigin, TokonOrigin + "/v1", TokonOrigin + "/api/v3":
+		return true
+	}
+	return false
+}
 
 // Join 将协议路径拼到供应商的服务根或版本化 API 前缀。
 func Join(baseURL, path string) string {
 	base := strings.TrimRight(baseURL, "/")
 	// Tokon 模型目录与 Ark 视频任务位于不同版本前缀，按同一前缀拼接会让其中一个接口返回 404。
-	switch base {
-	case tokonOrigin, tokonOrigin + "/v1", tokonOrigin + "/api/v3":
+	if IsTokonBase(base) {
 		if path == "/v1/models" || path == "/models" {
-			return tokonOrigin + "/v1/models"
+			return TokonOrigin + "/v1/models"
 		}
 		if path == "/contents/generations/tasks" || strings.HasPrefix(path, "/contents/generations/tasks/") {
-			return tokonOrigin + "/api/v3" + path
+			return TokonOrigin + "/api/v3" + path
 		}
 	}
 	parsed, err := url.Parse(base)

@@ -8,6 +8,7 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/routepool"
 	"github.com/vam12375/shucode-platform/server/internal/store"
+	"net/http"
 	"reflect"
 	"strconv"
 	"time"
@@ -469,18 +470,28 @@ func (s *Service) Tick(ctx context.Context) {
 			_ = s.releaseFixedFee(ctx, p.TeamID, p.UserID, *p.AnalysisFee)
 			continue
 		}
-		if p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
+		legacy := p.legacyCanvasUsageShot()
+		settlement := p.confirmedCanvasUsageShot()
+		if legacy < 0 && settlement < 0 && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
 			continue
 		}
 		if p.LeaseOwner != "" && p.LeaseUntil.After(time.Now()) {
 			continue
 		}
 		claimed, e := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
+			if legacy >= 0 {
+				v.resumeLegacyCanvasVideo(legacy)
+			}
 			v.LeaseOwner = s.WorkerID
 			v.LeaseUntil = time.Now().Add(workerLeaseDuration(v.Brief.Resolution))
 			return nil
 		})
 		if e != nil {
+			continue
+		}
+		if settlement >= 0 {
+			// 管理员证据已在 CAS 中固化。账本与项目写入之间退出时沿用原身份结算。
+			_, _ = s.settleCanvasVideoUsage(ctx, claimed, settlement)
 			continue
 		}
 		// 所有付费请求前先持久化 submitting；崩溃后只查询已知任务，不盲目重发。
@@ -546,8 +557,8 @@ func (s *Service) workerUpdate(ctx context.Context, p *Project, fn func(*Project
 	}
 	return nil, ErrConflict
 }
-func (s *Service) storeOutput(ctx context.Context, team, rawURL string, kind string) (Asset, error) {
-	a, e := s.Blobs.Download(ctx, team, rawURL, kind)
+func (s *Service) storeOutput(ctx context.Context, team, rawURL, kind string, fetch func(*http.Request) (*http.Response, error)) (Asset, error) {
+	a, e := s.Blobs.downloadWithID(ctx, team, uuid.NewString(), rawURL, kind, fetch)
 	if e != nil {
 		return a, e
 	}

@@ -25,11 +25,27 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 		return s.reconcileNarration(ctx, team, id, r)
 	}
 	p, err := s.Mutate(ctx, team, id, r.Version, func(p *Project) error {
-		if p.Status != "reconciliation_required" || p.LeaseUntil.After(time.Now()) || r.Shot < 0 || r.Shot >= len(p.Shots) {
+		if p.LeaseUntil.After(time.Now()) || r.Shot < 0 || r.Shot >= len(p.Shots) {
 			return ErrConflict
 		}
 		shot := &p.Shots[r.Shot]
-		if shot.Status != "reconciliation_required" {
+		legacyUsage := p.legacyCanvasUsageShot() == r.Shot
+		if legacyUsage || (shot.UsagePending && shot.Status == "succeeded" && shot.OutputAssetID != "") {
+			if r.Outcome != "video_usage" {
+				return ErrConflict
+			}
+			if err := acceptCanvasVideoUsage(p, shot, r.Tokens); err != nil {
+				return err
+			}
+			if legacyUsage {
+				p.resumeLegacyCanvasVideo(r.Shot)
+				return nil
+			}
+			p.LeaseOwner = s.WorkerID
+			p.LeaseUntil = time.Now().Add(time.Minute)
+			return nil
+		}
+		if p.Status != "reconciliation_required" || shot.Status != "reconciliation_required" {
 			return ErrConflict
 		}
 		switch r.Outcome {
@@ -66,6 +82,13 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 		return nil, err
 	}
 	shot := p.Shots[r.Shot]
+	if r.Outcome == "video_usage" && p.Canvas != nil && (shot.Status == "video_ready" || shot.Status == "video_running") {
+		// 历史待交付结果已由 CAS 写入真实用量，worker 按原保存、结算流程继续。
+		return p, nil
+	}
+	if shot.UsagePending && shot.Status == "succeeded" {
+		return s.settleCanvasVideoUsage(ctx, p, r.Shot)
+	}
 	if r.Outcome == "not_accepted" {
 		if err = s.Repo.Store.ReleaseReservationByID(ctx, shot.ReservationID, time.Now()); err != nil {
 			return nil, fmt.Errorf("reconciliation_release_pending")

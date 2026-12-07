@@ -105,6 +105,10 @@ func (b Blobs) Download(ctx context.Context, team, rawURL, kind string) (Asset, 
 }
 
 func (b Blobs) DownloadWithID(ctx context.Context, team, id, rawURL, kind string) (Asset, error) {
+	return b.downloadWithID(ctx, team, id, rawURL, kind, b.Client.Do)
+}
+
+func (b Blobs) downloadWithID(ctx context.Context, team, id, rawURL, kind string, fetch func(*http.Request) (*http.Response, error)) (Asset, error) {
 	if file, err := os.Open(b.Path(team, id)); err == nil {
 		defer file.Close()
 		head := make([]byte, 512)
@@ -123,7 +127,7 @@ func (b Blobs) DownloadWithID(ctx context.Context, team, id, rawURL, kind string
 	if e != nil {
 		return Asset{}, e
 	}
-	resp, e := b.Client.Do(req)
+	resp, e := fetch(req)
 	if e != nil {
 		return Asset{}, e
 	}

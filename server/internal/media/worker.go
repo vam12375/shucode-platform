@@ -70,7 +70,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		}
 		return next
 	}
-	downloadVideo := func(rawURL string) error {
+	downloadVideo := func(model Model, rawURL string) error {
 		latest, err := s.Repo.Get(ctx, p.TeamID, p.ID)
 		if err != nil {
 			return err
@@ -81,7 +81,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		saved := latest.Shots[index]
 		videoID := saved.OutputAssetID
 		if videoID == "" {
-			a, err := s.storeOutput(ctx, p.TeamID, rawURL, "video")
+			a, err := s.storeVideoOutput(ctx, p.TeamID, rawURL, saved.VideoTaskID, model)
 			if err != nil {
 				if update(func(v *Shot) { v.Status = "video_ready"; v.Error = "result_download_failed" }) == nil {
 					return ErrConflict
@@ -103,7 +103,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				})
 				return err
 			}
-			tail, err := s.storeOutput(ctx, p.TeamID, saved.LastFrameResultURL, "image")
+			tail, err := s.storeOutput(ctx, p.TeamID, saved.LastFrameResultURL, "image", s.Blobs.Client.Do)
 			if err != nil {
 				if update(func(v *Shot) { v.Status = "video_ready"; v.Error = "last_frame_download_failed" }) == nil {
 					return ErrConflict
@@ -116,6 +116,10 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			v.OutputAssetID = videoID
 			v.LastFrameAssetID = tailID
 			v.Status = "video_saved"
+			if v.UsagePending {
+				// 缺少用量不会改变已保存的生成结果。原准入身份保留给财务核对，后续镜头继续执行。
+				v.Status = "succeeded"
+			}
 			v.Error = ""
 		}) == nil {
 			return ErrConflict
@@ -316,7 +320,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return s.saveSeedream55Outputs(ctx, p, index, shot)
 		}
 		// 生图返回 URL 已代表供应商完成；下载失败仅重试落盘，成功保存后再结算，不能重复生成。
-		a, err := s.storeOutput(ctx, p.TeamID, shot.ResultURL, "image")
+		a, err := s.storeOutput(ctx, p.TeamID, shot.ResultURL, "image", s.Blobs.Client.Do)
 		if err != nil {
 			if update(func(v *Shot) { v.Error = "result_download_failed" }) == nil {
 				return ErrConflict
@@ -330,7 +334,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 	}
 	if shot.Status == "video_ready" && shot.ResultURL != "" {
 		// 已观察到成功的 task 不应再依赖供应商查询；先保存 URL 后直接重试媒体下载。
-		return downloadVideo(shot.ResultURL)
+		return downloadVideo(m, shot.ResultURL)
 	}
 	provider, e := s.Provider(ctx, m)
 	if e != nil {
@@ -379,14 +383,14 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}
 			return nil
 		case "succeeded":
-			_, _, tokenBilling := mediaVideoTokenRates(p, m)
+			rate, costRate, tokenBilling := mediaVideoTokenRates(p, m)
 			tokenBilling = tokenBilling && m.Kind == "video"
 			// ToAPIs Seedance 2.5 的销售口径是 total_tokens；Ark 旧参考模型仍沿用 completion_tokens。
 			tokens := resultUsageTokens(result, tokenBilling && m.Adapter == "toapis" && m.EffectiveBillingUnit() == BillingUnitToken)
 			if tokens <= 0 {
 				tokens = shot.ProviderUsageTokens
 			}
-			if tokenBilling && tokens <= 0 {
+			if tokenBilling && tokens <= 0 && (p.Canvas == nil || !ValidURL(result.Content.VideoURL)) {
 				// 成功但供应商未返回 usage：不估算扣费，保留任务等待 root 补录 token。
 				if _, err := s.workerUpdate(ctx, p, func(v *Project) {
 					v.Status = "reconciliation_required"
@@ -399,14 +403,14 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				}
 				return nil
 			}
-			charge, rate, costRate := int64(0), int64(0), int64(0)
+			charge := int64(0)
 			if tokenBilling {
-				rate, costRate, _ = mediaVideoTokenRates(p, m)
 				charge = videoTokenChargeMicro(tokens, rate)
 			}
 			if update(func(v *Shot) {
 				v.ResultURL = result.Content.VideoURL
 				v.LastFrameResultURL = result.Content.LastFrameURL
+				v.UsagePending = tokenBilling && tokens <= 0
 				v.ProviderUsageTokens = tokens
 				v.TokenChargeMicro = charge
 				v.TokenRateMicroPerMillion = rate
@@ -416,7 +420,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}) == nil {
 				return ErrConflict
 			}
-			return downloadVideo(result.Content.VideoURL)
+			return downloadVideo(m, result.Content.VideoURL)
 		default:
 			if update(func(v *Shot) { v.Error = "provider_status_unknown" }) == nil {
 				return ErrConflict

@@ -545,7 +545,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 		}
 		pending := []media.Project{}
 		for _, p := range all {
-			if p.Status == "reconciliation_required" || media.NarrationNeedsReconciliation(p) {
+			if p.Status == "reconciliation_required" || p.HasPendingVideoUsage() || media.NarrationNeedsReconciliation(p) {
 				pending = append(pending, p)
 			}
 		}
