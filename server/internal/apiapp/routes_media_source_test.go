@@ -82,7 +82,7 @@ func TestAnalysisModelUsesExistingAllowedDeepSeekCapabilities(t *testing.T) {
 	if response.Code != 200 {
 		t.Fatalf("vision DeepSeek: %d %s", response.Code, response.Body.String())
 	}
-	envelope := dataOf(t, response)["envelope"].(map[string]any)
+	envelope := requireProvisioningVersion(t, response, 1)
 	personal := envelope["personalConfig"].(map[string]any)
 	if personal["defaultModelSelection"].(map[string]any)["modelId"] != "deepseek-vision" || response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("wrong vision model: %s", response.Body.String())
@@ -94,11 +94,12 @@ func TestAnalysisModelUsesExistingAllowedDeepSeekCapabilities(t *testing.T) {
 	if len(modelRules) != 1 || modelRules[0].(map[string]any)["config"].(map[string]any)["displayName"] != "DeepSeek V4.1 Flash" || modelRules[0].(map[string]any)["apiType"] != string(store.ProtocolOpenAIChatCompletions) {
 		t.Fatalf("analysis preflight must carry the catalog display name: %s", response.Body.String())
 	}
-	response = sourceRequest(f, token, "GET", "/api/v1/media/analysis-model?vision=0", nil)
-	if response.Code != 200 || dataOf(t, response)["envelope"].(map[string]any)["personalConfig"].(map[string]any)["defaultModelSelection"].(map[string]any)["modelId"] != "deepseek-text" {
-		t.Fatalf("text DeepSeek: %d %s", response.Code, response.Body.String())
+	response = sourceRequest(f, token, "GET", "/api/v1/media/analysis-model?vision=0&provisioningVersion=3", nil)
+	modern := requireProvisioningVersion(t, response, 3)
+	textSelection := modern["personalConfig"].(map[string]any)["defaultModelSelection"].(map[string]any)
+	if textSelection["modelId"] != "deepseek-text" {
+		t.Fatalf("text DeepSeek: %s", response.Body.String())
 	}
-	textSelection := dataOf(t, response)["envelope"].(map[string]any)["personalConfig"].(map[string]any)["defaultModelSelection"].(map[string]any)
 	textOptions, _ := textSelection["options"].(map[string]any)
 	if textOptions["reasoningLevel"] != "high" {
 		t.Fatalf("adaptation preflight must explicitly select high: %s", response.Body.String())

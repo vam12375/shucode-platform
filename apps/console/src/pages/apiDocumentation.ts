@@ -266,8 +266,9 @@ const desktop: ApiDocSection = {
       auth: deviceAuth,
       parameters: [
         parameter("Header", "If-None-Match", "ETag", false, "填写上次响应中的 ETag。内容相同时返回 304，响应体为空。"),
+        parameter("Query", "provisioningVersion", "1 | 3", false, "省略时返回 v1。传入 3 返回 v3，各版本使用独立 ETag。"),
       ],
-      request: curl("$MENDAO_API_ORIGIN/api/v1/client/user-config", "-i", deviceHeader),
+      request: curl("$MENDAO_API_ORIGIN/api/v1/client/user-config?provisioningVersion=3", "-i", deviceHeader),
       responseStatus: "200 OK · application/json 或 304 Not Modified",
       response: envelope({
         envelope: {
@@ -306,6 +307,7 @@ const desktop: ApiDocSection = {
       }),
       errors: billingErrors,
       notes: [
+        "v1 信封包含 accountSettings，v3 信封省略该字段。",
         "模型实际使用的协议以对应 providerModelRules 项的 apiType 为准。",
         "响应包含设备凭据时，凭据位于供应商规则的 config.access.apiKey。",
       ],

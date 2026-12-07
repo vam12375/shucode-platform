@@ -1,4 +1,14 @@
 {
+  "provisioningVersions": [
+    { "values": [], "version": 1 },
+    { "values": ["1"], "version": 1 },
+    { "values": ["3"], "version": 3 },
+    { "values": [""], "version": 0 },
+    { "values": ["2"], "version": 0 },
+    { "values": ["4"], "version": 0 },
+    { "values": ["3", "3"], "version": 0 },
+    { "values": ["3", "1"], "version": 0 }
+  ],
   "pricingVersions": [
     {
       "entries": [],

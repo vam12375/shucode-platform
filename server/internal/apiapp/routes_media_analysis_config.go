@@ -18,6 +18,10 @@ func registerMediaAnalysisConfigRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
+		version, ok := requestedProvisioningVersion(c)
+		if !ok {
+			return
+		}
 		ctx := c.Request.Context()
 		p, err := deps.Media.Repo.Get(ctx, membership.Team.ID, c.Param("id"))
 		if err != nil {
@@ -89,6 +93,7 @@ func registerMediaAnalysisConfigRoutes(router *gin.Engine, deps *Deps) {
 			GatewayAPI:     gatewayAPI{Type: deps.Env.GatewayAPIType, BaseURL: deps.Env.GatewayAPIBaseURL},
 			Models:         []userConfigModel{{ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol, ConfigMode: model.ConfigMode, Config: canonicalModelConfig(model.ModelConfig)}},
 			DefaultModelID: model.ModelID, ProviderName: "Mendao Video Analysis",
+			ProvisioningVersion: version,
 		})
 
 		envelope = withPlatformAccessToken(envelope, auth.PlaintextToken)
@@ -109,7 +114,11 @@ func registerMediaAnalysisConfigRoutes(router *gin.Engine, deps *Deps) {
 		setSourceAnalysisReasoning(envelope)
 		// ticket 有效期随签发更新；内容身份也必须变化，避免客户端跳过新scope。
 		digest := sha256.Sum256([]byte(providerID + ":" + ticket))
-		envelope["syncId"] = "ucfg_" + hex.EncodeToString(digest[:])[:40]
+		prefix := "ucfg_"
+		if version == 3 {
+			prefix = "ucfg_v3_"
+		}
+		envelope["syncId"] = prefix + hex.EncodeToString(digest[:])[:40]
 		c.JSON(200, okData(gin.H{"providerId": providerID, "envelope": envelope}))
 	})
 }

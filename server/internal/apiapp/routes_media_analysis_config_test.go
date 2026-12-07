@@ -59,7 +59,7 @@ func TestAnalysisConfigIssuesSingleModelScopedProviderAndKeepsNormalConfig(t *te
 	if data["providerId"] != providerID {
 		t.Fatalf("wrong scoped provider: %v", data["providerId"])
 	}
-	envelope := data["envelope"].(map[string]any)
+	envelope := requireProvisioningVersion(t, w, 1)
 	personal := envelope["personalConfig"].(map[string]any)
 	if personal["defaultModelSelection"].(map[string]any)["options"].(map[string]any)["reasoningLevel"] != "high" {
 		t.Fatalf("legacy reference analysis must explicitly select high: %s", w.Body.String())
@@ -94,6 +94,11 @@ func TestAnalysisConfigIssuesSingleModelScopedProviderAndKeepsNormalConfig(t *te
 	second := requestAnalysisConfig(f, token, p.ID, "model-a")
 	if second.Code != 200 || dataOf(t, second)["envelope"].(map[string]any)["syncId"] == envelope["syncId"] {
 		t.Fatal("refreshed scope must change config content identity")
+	}
+	path := "/api/v1/media/projects/" + p.ID + "/analysis-config?modelId=model-a&provisioningVersion=3"
+	modern := requireProvisioningVersion(t, sourceRequest(f, token, "GET", path, nil), 3)
+	if !strings.HasPrefix(modern["syncId"].(string), "ucfg_v3_") {
+		t.Fatal("v3 分析 scope 必须使用独立的同步标识")
 	}
 	normal := requestUserConfig(f, token, "")
 	if normal.Code != 200 || strings.Contains(normal.Body.String(), media.AnalysisScopeHeader) || strings.Contains(normal.Body.String(), providerID) {

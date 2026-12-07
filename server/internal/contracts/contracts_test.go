@@ -8,6 +8,10 @@ import (
 )
 
 type fixturesFile struct {
+	ProvisioningVersions []struct {
+		Values  []string `json:"values"`
+		Version int      `json:"version"`
+	} `json:"provisioningVersions"`
 	DeviceTokens []struct {
 		Token string `json:"token"`
 		Valid bool   `json:"valid"`
@@ -35,6 +39,15 @@ type fixturesFile struct {
 		Body map[string]any `json:"body"`
 		Ok   bool           `json:"ok"`
 	} `json:"initRequests"`
+}
+
+func TestProvisioningVersionFixtures(t *testing.T) {
+	for _, tc := range loadFixtures(t).ProvisioningVersions {
+		version, ok := ParseProvisioningVersion(tc.Values)
+		if version != tc.Version || ok != (tc.Version != 0) {
+			t.Fatalf("Provisioning 版本 %q: 得到 %d (ok=%v)，期望 %d", tc.Values, version, ok, tc.Version)
+		}
+	}
 }
 
 func loadFixtures(t *testing.T) fixturesFile {

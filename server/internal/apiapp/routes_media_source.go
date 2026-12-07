@@ -77,6 +77,10 @@ func registerMediaSourceRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		rawVision := c.Query("vision")
+		version, ok := requestedProvisioningVersion(c)
+		if !ok {
+			return
+		}
 		if rawVision != "0" && rawVision != "1" {
 			c.JSON(400, fail(400, "analysis_vision_required"))
 			return
@@ -117,7 +121,13 @@ func registerMediaSourceRoutes(router *gin.Engine, deps *Deps) {
 			if !available {
 				continue
 			}
-			envelope := buildUserConfigEnvelope(BuildUserConfigInput{UserID: auth.User.ID, TeamID: membership.Team.ID, DeviceTokenID: auth.Device.ID, GatewayAPI: gatewayAPI{Type: deps.Env.GatewayAPIType, BaseURL: deps.Env.GatewayAPIBaseURL}, Models: []userConfigModel{{ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol, ConfigMode: model.ConfigMode, Config: canonicalModelConfig(model.ModelConfig)}}, DefaultModelID: model.ModelID, ProviderName: "Mendao Video Analysis"})
+			envelope := buildUserConfigEnvelope(BuildUserConfigInput{
+				UserID: auth.User.ID, TeamID: membership.Team.ID, DeviceTokenID: auth.Device.ID,
+				GatewayAPI:     gatewayAPI{Type: deps.Env.GatewayAPIType, BaseURL: deps.Env.GatewayAPIBaseURL},
+				Models:         []userConfigModel{{ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol, ConfigMode: model.ConfigMode, Config: canonicalModelConfig(model.ModelConfig)}},
+				DefaultModelID: model.ModelID, ProviderName: "Mendao Video Analysis",
+				ProvisioningVersion: version,
+			})
 
 			setSourceAnalysisReasoning(envelope)
 			c.JSON(200, okData(gin.H{"envelope": withPlatformAccessToken(envelope, auth.PlaintextToken)}))

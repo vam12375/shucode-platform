@@ -14,9 +14,9 @@ import (
 // 客户端按同一 schema 校验后写入 personal 层;出站前必须保持字段集合与语义完全一致。
 
 const (
-	platformProviderID          = "platform:gateway"
-	platformProviderName        = "Mendao Platform"
-	userConfigProjectionVersion = 3
+	platformProviderID         = "platform:gateway"
+	platformProviderName       = "Mendao Platform"
+	legacyUserConfigProjection = 2
 )
 
 type gatewayAPI struct {
@@ -35,13 +35,14 @@ type userConfigModel struct {
 }
 
 type BuildUserConfigInput struct {
-	UserID         string
-	TeamID         string
-	DeviceTokenID  string
-	GatewayAPI     gatewayAPI
-	Models         []userConfigModel
-	DefaultModelID string
-	ProviderName   string
+	UserID              string
+	TeamID              string
+	DeviceTokenID       string
+	GatewayAPI          gatewayAPI
+	Models              []userConfigModel
+	DefaultModelID      string
+	ProviderName        string
+	ProvisioningVersion int
 }
 
 func effectiveModelProtocol(model userConfigModel, defaultProtocol string) string {
@@ -115,12 +116,21 @@ func buildUserConfigEnvelope(input BuildUserConfigInput) map[string]any {
 			"modelId":    input.DefaultModelID,
 		}
 	}
-	return map[string]any{
-		"schemaVersion":  3,
+	envelope := map[string]any{
+		"schemaVersion":  input.ProvisioningVersion,
 		"syncId":         computeUserConfigSyncID(input),
 		"personalConfig": personalConfig,
 		"credentials":    []any{},
 	}
+	// 已发布客户端严格校验 v1/v2 和 accountSettings，只有明确请求 v3 才发送精简信封。
+	if input.ProvisioningVersion != 3 {
+		envelope["schemaVersion"] = 1
+		envelope["accountSettings"] = map[string]any{
+			"providerFamilyDomain":               nil,
+			"providerFamilyConnectionSelections": map[string]any{},
+		}
+	}
+	return envelope
 }
 
 // withPlatformAccessToken:把设备 token 写入网关 Provider 的 config.access.apiKey
@@ -233,5 +243,9 @@ func computeUserConfigSyncID(input BuildUserConfigInput) string {
 		return "ucfg_invalid"
 	}
 	sum := sha256.Sum256(raw)
-	return fmt.Sprintf("ucfg_v%d_%s", userConfigProjectionVersion, hex.EncodeToString(sum[:])[:40])
+	projectionVersion := legacyUserConfigProjection
+	if input.ProvisioningVersion == 3 {
+		projectionVersion = 3
+	}
+	return fmt.Sprintf("ucfg_v%d_%s", projectionVersion, hex.EncodeToString(sum[:])[:40])
 }

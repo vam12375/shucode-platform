@@ -57,7 +57,11 @@ func newUserConfigPolicyFixture(t *testing.T) (*apiFixture, string, string) {
 }
 
 func requestUserConfig(f *apiFixture, token, etag string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest("GET", "/api/v1/client/user-config", nil)
+	return requestUserConfigQuery(f, token, etag, "")
+}
+
+func requestUserConfigQuery(f *apiFixture, token, etag, query string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", "/api/v1/client/user-config"+query, nil)
 	req.Header.Set("authorization", "Bearer "+token)
 	if etag != "" {
 		req.Header.Set("if-none-match", etag)
@@ -65,6 +69,59 @@ func requestUserConfig(f *apiFixture, token, etag string) *httptest.ResponseReco
 	rec := httptest.NewRecorder()
 	f.engine.ServeHTTP(rec, req)
 	return rec
+}
+
+func requireProvisioningVersion(t *testing.T, rec *httptest.ResponseRecorder, version float64) map[string]any {
+	t.Helper()
+	if rec.Code != 200 {
+		t.Fatalf("Provisioning 响应状态 %d，期望 200", rec.Code)
+	}
+	envelope := dataOf(t, rec)["envelope"].(map[string]any)
+	if envelope["schemaVersion"] != version {
+		t.Fatalf("schemaVersion = %v，期望 %v", envelope["schemaVersion"], version)
+	}
+	account, hasAccount := envelope["accountSettings"].(map[string]any)
+	credentials, hasCredentials := envelope["credentials"].([]any)
+	if !hasCredentials || len(credentials) != 0 {
+		t.Fatal("信封 credentials 必须为空数组")
+	}
+	if version == 1 {
+		selection, hasSelection := account["providerFamilyConnectionSelections"].(map[string]any)
+		domain, hasDomain := account["providerFamilyDomain"]
+		if !hasAccount || len(account) != 2 || !hasSelection || len(selection) != 0 || !hasDomain || domain != nil {
+			t.Fatal("v1 信封必须保留旧版 accountSettings")
+		}
+	} else if _, exists := envelope["accountSettings"]; exists {
+		t.Fatal("v3 信封不得包含 accountSettings")
+	}
+	return envelope
+}
+
+func TestUserConfigProvisioningVersionAndETag(t *testing.T) {
+	f, token, _ := newUserConfigPolicyFixture(t)
+	legacy := requestUserConfig(f, token, "")
+	legacyEnvelope := requireProvisioningVersion(t, legacy, 1)
+	legacyETag := legacy.Header().Get("ETag")
+	if !strings.HasPrefix(legacyEnvelope["syncId"].(string), "ucfg_v2_") || legacyETag == "" {
+		t.Fatal("默认请求必须保留旧版 syncId 及缓存校验")
+	}
+	if w := requestUserConfigQuery(f, token, legacyETag, "?provisioningVersion=1"); w.Code != 304 {
+		t.Fatalf("显式 v1 应命中默认请求的 ETag，得到 %d", w.Code)
+	}
+	const v3Query = "?provisioningVersion=3"
+	modern := requestUserConfigQuery(f, token, legacyETag, v3Query)
+	modernEnvelope := requireProvisioningVersion(t, modern, 3)
+	modernETag := modern.Header().Get("ETag")
+	if !strings.HasPrefix(modernEnvelope["syncId"].(string), "ucfg_v3_") || modernETag == "" || modernETag == legacyETag {
+		t.Fatal("v3 必须有独立的 syncId 和 ETag")
+	}
+	if w := requestUserConfigQuery(f, token, modernETag, v3Query); w.Code != 304 {
+		t.Fatalf("同一 v3 配置应返回 304，得到 %d", w.Code)
+	}
+	requireProvisioningVersion(t, requestUserConfig(f, token, modernETag), 1)
+	if w := requestUserConfigQuery(f, token, "", "?provisioningVersion=3&provisioningVersion=1"); w.Code != 400 || !strings.Contains(w.Body.String(), "provisioning_version_unsupported") {
+		t.Fatalf("冲突版本参数应返回 400，得到 %d", w.Code)
+	}
 }
 
 func TestUserConfigModelPolicyAndEmptyCatalog(t *testing.T) {
@@ -134,7 +191,8 @@ func TestUserConfigSyncIDDoesNotEncodeModelPrices(t *testing.T) {
 
 func TestBuildUserConfigEnvelopeKeepsOneProviderAndPerModelProtocols(t *testing.T) {
 	input := BuildUserConfigInput{
-		GatewayAPI: gatewayAPI{Type: string(store.ProtocolOpenAIChatCompletions), BaseURL: "https://gateway.example/v1"},
+		ProvisioningVersion: 3,
+		GatewayAPI:          gatewayAPI{Type: string(store.ProtocolOpenAIChatCompletions), BaseURL: "https://gateway.example/v1"},
 		Models: []userConfigModel{
 			{ModelID: "chat-model", Protocol: store.ProtocolOpenAIChatCompletions},
 			{ModelID: "responses-model", Protocol: store.ProtocolOpenAIResponses},

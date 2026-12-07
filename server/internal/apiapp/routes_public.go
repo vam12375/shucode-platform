@@ -144,6 +144,15 @@ func registerReleaseRoutes(router *gin.Engine, deps *Deps) {
 
 // ---- user-config ----
 
+func requestedProvisioningVersion(c *gin.Context) (int, bool) {
+	values, _ := c.GetQueryArray(contracts.ProvisioningVersionQuery)
+	if version, ok := contracts.ParseProvisioningVersion(values); ok {
+		return version, true
+	}
+	c.JSON(400, fail(400, "provisioning_version_unsupported"))
+	return 0, false
+}
+
 func registerUserConfigRoutes(router *gin.Engine, deps *Deps) {
 	router.GET(contracts.UserConfigAPIPath, func(c *gin.Context) {
 		ctx := c.Request.Context()
@@ -154,6 +163,10 @@ func registerUserConfigRoutes(router *gin.Engine, deps *Deps) {
 		}
 		if auth == nil {
 			c.JSON(401, fail(401, "凭据无效或已吊销"))
+			return
+		}
+		version, ok := requestedProvisioningVersion(c)
+		if !ok {
 			return
 		}
 		// 配置与网关使用同一消费账户；个人模式不依赖组织成员关系。
@@ -181,9 +194,10 @@ func registerUserConfigRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		input := BuildUserConfigInput{
-			UserID:        auth.User.ID,
-			TeamID:        membership.Team.ID,
-			DeviceTokenID: auth.Device.ID,
+			UserID:              auth.User.ID,
+			TeamID:              membership.Team.ID,
+			DeviceTokenID:       auth.Device.ID,
+			ProvisioningVersion: version,
 			GatewayAPI: gatewayAPI{
 				Type:    deps.Env.GatewayAPIType,
 				BaseURL: deps.Env.GatewayAPIBaseURL,
