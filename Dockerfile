@@ -34,7 +34,7 @@ RUN go build -trimpath -ldflags "-s -w" -o /out/api ./cmd/api \
  && go build -trimpath -ldflags "-s -w" -o /out/migrate ./cmd/migrate \
  && go build -trimpath -ldflags "-s -w" -o /out/seed ./cmd/seed
 
-FROM alpine:3.21@sha256:ce64758a109eb420d874a118f87920e625e12d3634e03b4a5573fd9f6e5d3507 AS runtime
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
 RUN apk add --no-cache ca-certificates curl ffmpeg font-noto-cjk \
  && addgroup -S app \
  && adduser -S -G app app \
