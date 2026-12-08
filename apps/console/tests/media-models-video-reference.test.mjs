@@ -273,7 +273,11 @@ test("shared configuration must stay identical across tiers of one card", () => 
   assert.match(output.validateDrafts(drafts, [provider]), /共享配置不一致/);
 });
 
-async function mountModels(models, providers = [provider]) {
+async function mountModels(
+  models,
+  providers = [provider],
+  catalogHeaders = (options) => ({ ETag: options ? '"catalog-2"' : '"catalog-1"' }),
+) {
   const states = new Map();
   const effects = [];
   const calls = [];
@@ -314,7 +318,7 @@ async function mountModels(models, providers = [provider]) {
         calls.push({ path, options });
         if (options && mutationError) throw mutationError;
         return { data: options ? JSON.parse(options.body) : models,
-          response: { headers: new Headers({ ETag: options ? '"catalog-2"' : '"catalog-1"' }) } };
+          response: { headers: new Headers(catalogHeaders(options)) } };
       } };
       if (name === "../components/Feedback.js") return { toastErr() {}, toastOk() {} };
       if (name === "../components/Select.js") return { Select: "Select" };
@@ -444,6 +448,26 @@ test("failed duration conversion save remains dirty and can be discarded", async
   tree = await f.settle();
   assert.match(nodeText(tree), /旧枚举/);
   assert.equal(nodes(tree, (node) => node.props?.type === "range").length, 0);
+});
+
+test("two catalog saves use the application version even when the proxy weakens ETag", async () => {
+  let version = 1;
+  const f = await mountModels([model], [provider], (options) => {
+    if (options?.method === "PUT") version++;
+    return { "X-Media-Catalog-Version": `"catalog-${version}"`, ETag: `W/"catalog-${version}"` };
+  });
+  let tree = f.render();
+  for (const value of ["1.36", "3.39"]) {
+    nodes(tree, (node) => (node.props?.["aria-label"] ?? "").endsWith("售价"))[0].props.onChange({ target: { value } });
+    tree = f.render();
+    const save = nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0];
+    assert.equal(save.props.disabled, false);
+    save.props.onClick();
+    tree = await f.settle();
+    assert.match(nodeText(tree), /配置已同步/);
+  }
+  const saves = f.calls.filter((call) => call.options?.method === "PUT");
+  assert.deepEqual(saves.map((call) => call.options.headers["If-Match"]), ['"catalog-1"', '"catalog-2"']);
 });
 
 test("a stale catalog keeps the local draft and blocks another whole-catalog write until reloaded", async () => {
@@ -1340,7 +1364,7 @@ const otherVideoProviders = [
   { ...tokonProvider, id: "other", baseUrl: "https://tokon.tech.example" },
 ];
 
-test("both Tokon presets save seven token-priced tiers to the enabled video provider", async () => {
+test("Tokon presets keep 2.0 on token and price 2.5 by output second", async () => {
   const f = await mountModels([], [...otherVideoProviders, tokonProvider]);
   let tree = clickPreset(f, "Tokon Seedance 2.0");
   tree = clickPreset(f, "Tokon Seedance 2.5", tree);
@@ -1353,7 +1377,8 @@ test("both Tokon presets save seven token-priced tiers to the enabled video prov
   const saved = JSON.parse(request.options.body);
   const seedance20 = "doubao-seedance-2-0-260128";
   const seedance25 = "doubao-seedance-2-5-260628";
-  assert.deepEqual(saved.map((tier) => [
+  const tokenTiers = saved.filter((tier) => tier.upstreamModel === seedance20);
+  assert.deepEqual(tokenTiers.map((tier) => [
     tier.upstreamModel, tier.resolutions[0], tier.tokenCostMicroPerMillion,
     tier.videoReference?.tokenCostMicroPerMillion,
   ]), [
@@ -1361,18 +1386,144 @@ test("both Tokon presets save seven token-priced tiers to the enabled video prov
     [seedance20, "720p", 4_140_000_000, 2_520_000_000],
     [seedance20, "1080p", 4_590_000_000, 2_790_000_000],
     [seedance20, "4k", 2_340_000_000, 1_440_000_000],
-    [seedance25, "480p", 6_300_000_000, 3_780_000_000],
-    [seedance25, "720p", 6_300_000_000, 3_780_000_000],
-    [seedance25, "1080p", 6_300_000_000, 3_780_000_000],
   ]);
   for (const tier of saved) {
     assert.equal(tier.providerId, tokonProvider.id);
     assert.equal(tier.adapter, "ark");
+  }
+  for (const tier of tokenTiers) {
     assert.equal(tier.billingUnit, "token");
     for (const rate of [tier, tier.videoReference]) {
       assert.ok(Math.abs(rate.tokenPriceMicroPerMillion - rate.tokenCostMicroPerMillion / 0.7) < 1);
     }
   }
+  const secondTiers = saved.filter((tier) => tier.upstreamModel === seedance25);
+  assert.deepEqual(secondTiers.map((tier) => [tier.resolutions[0], tier.costMicro, tier.priceMicro]), [
+    ["480p", 60_000_000, 90_000_000],
+    ["720p", 136_000_000, 200_000_000],
+    ["1080p", 339_000_000, 500_000_000],
+  ]);
+  for (const tier of secondTiers) {
+    assert.equal(tier.billingUnit ?? "second", "second");
+    assert.equal(tier.priceVersion, "v2");
+    assert.equal(tier.videoReference.maxDurationSeconds, 30);
+    assert.equal(tier.videoReference.maxImages, 8);
+    assert.equal(tier.videoReference.costMicro, tier.costMicro);
+    assert.equal(tier.videoReference.priceMicro, tier.priceMicro);
+    assert.equal(tier.tokenPriceMicroPerMillion, undefined);
+    assert.equal(tier.videoReference.tokenPriceMicroPerMillion, 0);
+  }
+});
+
+function tokonLegacyTier(resolution) {
+  return {
+    ...model,
+    id: `tokon-seedance-2.5-${resolution}`,
+    name: `Tokon Seedance 2.5 ${resolution}`,
+    upstreamModel: "doubao-seedance-2-5-260628",
+    providerId: tokonProvider.id,
+    resolutions: [resolution],
+    costMicro: 0,
+    priceMicro: 0,
+    billingUnit: "token",
+    tokenCostMicroPerMillion: 6_300_000_000,
+    tokenPriceMicroPerMillion: 9_000_000_000,
+    videoReference: { ...capability, maxDurationSeconds: 30, maxAudioSeconds: 12 },
+  };
+}
+
+test("Tokon reference pricing follows the selected tier and keeps legacy token overrides editable", async () => {
+  const f = await mountModels([], [tokonProvider]);
+  let tree = clickPreset(f, "Tokon Seedance 2.5");
+  assert.match(nodeText(tree), /参考视频与普通视频使用同档每输出秒价格/);
+  assert.doesNotMatch(nodeText(tree), /输入视频 Token 成本|Token 毛利|旧按秒口径/);
+  const legacy = tokonLegacyTier("720p");
+  const migrated = { ...tokonLegacyTier("480p"), billingUnit: "second", tokenPriceMicroPerMillion: 0, tokenCostMicroPerMillion: 0, costMicro: 60_000_000, priceMicro: 90_000_000, videoReference: { ...legacy.videoReference, tokenPriceMicroPerMillion: 0, tokenCostMicroPerMillion: 0 } };
+  const mixed = { ...tokonLegacyTier("1080p"), billingUnit: "second", tokenPriceMicroPerMillion: 0, tokenCostMicroPerMillion: 0, costMicro: 339_000_000, priceMicro: 500_000_000 };
+  const existing = await mountModels([migrated, legacy, mixed], [tokonProvider]);
+  tree = existing.render();
+  const input = (label) => nodes(tree, (node) => node.props?.["aria-label"] === label)[0];
+  assert.equal(input("模型 Tokon Seedance 2.5 480p 输入视频 Token 成本 credit/1M token"), undefined);
+  for (const resolution of ["720p", "1080p"]) {
+    assert.ok(input(`模型 Tokon Seedance 2.5 ${resolution} 输入视频 Token 成本 credit/1M token`));
+    input(`预览 ${resolution} 档`).props.onChange();
+    tree = existing.render();
+    assert.ok(input("模型 Tokon Seedance 2.5 视频参考 token 售价"));
+  }
+  input("模型 Tokon Seedance 2.5 视频参考 token 售价").props.onChange({target:{value:"7"}});
+  tree = existing.render();
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await existing.settle();
+  const saved = JSON.parse(existing.calls.find((call) => call.options?.method === "PUT").options.body);
+  assert.deepEqual(saved.map((tier) => tier.videoReference.tokenPriceMicroPerMillion), [0, capability.tokenPriceMicroPerMillion, 700_000_000]);
+});
+
+test("switching only one Tokon tier to seconds removes both token rates and preserves its reference capabilities", async () => {
+  const f = await mountModels([tokonLegacyTier("480p"), tokonLegacyTier("720p")], [tokonProvider]);
+  let tree = f.render();
+  const field = (label) => nodes(tree, (node) => [node.props?.ariaLabel, node.props?.["aria-label"]].includes(`模型 Tokon Seedance 2.5 480p ${label}`))[0];
+  field("计费单位").props.onChange("second");
+  tree = f.render();
+  field("成本价").props.onChange({ target: { value: "0.6" } });
+  field("售价").props.onChange({ target: { value: "0.9" } });
+  tree = f.render();
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  tree = await f.settle();
+  const request = f.calls.find((call) => call.options?.method === "PUT");
+  assert.ok(request, nodes(tree, (node) => node.type === "Notice").map(nodeText).join(" "));
+  const [converted, legacy] = JSON.parse(request.options.body);
+  assert.equal(converted.tokenCostMicroPerMillion, undefined);
+  assert.equal(converted.tokenPriceMicroPerMillion, undefined);
+  assert.equal(converted.videoReference.tokenCostMicroPerMillion, 0);
+  assert.equal(converted.videoReference.tokenPriceMicroPerMillion, 0);
+  assert.equal(converted.videoReference.maxAudioSeconds, 12);
+  assert.equal(converted.videoReference.costMicro, 60_000_000);
+  assert.equal(converted.videoReference.priceMicro, 90_000_000);
+  assert.equal(legacy.billingUnit, "token");
+  assert.equal(legacy.tokenPriceMicroPerMillion, 9_000_000_000);
+  assert.equal(legacy.videoReference.tokenPriceMicroPerMillion, capability.tokenPriceMicroPerMillion);
+});
+
+test("filling a partial Tokon family keeps the old SKU and prices only its new SKUs by second", async () => {
+  const legacy = tokonLegacyTier("480p");
+  const f = await mountModels([legacy], [tokonProvider]);
+  const tree = clickPreset(f, "Tokon Seedance 2.5");
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options?.method === "PUT").options.body);
+  assert.equal(saved.length, 3);
+  assert.equal(saved[0].billingUnit, "token");
+  assert.equal(saved[0].tokenPriceMicroPerMillion, legacy.tokenPriceMicroPerMillion);
+  assert.equal(saved[0].videoReference.tokenPriceMicroPerMillion, legacy.videoReference.tokenPriceMicroPerMillion);
+  for (const tier of saved.slice(1)) {
+    assert.equal(tier.billingUnit ?? "second", "second");
+    assert.equal(tier.priceVersion, legacy.priceVersion);
+    assert.equal(tier.tokenPriceMicroPerMillion, undefined);
+    assert.equal(tier.videoReference.maxAudioSeconds, 12);
+    assert.equal(tier.videoReference.maxImages, legacy.videoReference.maxImages);
+    assert.equal(tier.videoReference.tokenPriceMicroPerMillion, 0);
+    assert.equal(tier.videoReference.priceMicro, tier.priceMicro);
+  }
+  assert.deepEqual(saved.slice(1).map((tier) => [tier.costMicro, tier.priceMicro]), [[136_000_000, 200_000_000], [339_000_000, 500_000_000]]);
+});
+
+test("editing one legacy per-second model validates stale top-level token fields separately from reference token pricing", () => {
+  const draft = validDraft();
+  assert.equal(output.validateDrafts([draft], [provider]), null);
+  assert.match(output.validateDrafts([{ ...draft, tokenPriceCredits: "20" }], [provider]), /按 Token.*普通 Token/);
+});
+
+test("a partial family with mixed reference billing can save new second-priced tiers and retain the existing override", async () => {
+  const existing = { ...tokonLegacyTier("480p"), billingUnit: "second", costMicro: 50_000_000, priceMicro: 75_000_000, tokenCostMicroPerMillion: 0, tokenPriceMicroPerMillion: 0 };
+  const f = await mountModels([existing], [tokonProvider]);
+  const tree = clickPreset(f, "Tokon Seedance 2.5");
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options?.method === "PUT").options.body);
+  assert.equal(saved[0].videoReference.tokenPriceMicroPerMillion, capability.tokenPriceMicroPerMillion);
+  assert.deepEqual(saved.slice(1).map((tier) => [tier.priceMicro, tier.videoReference.priceMicro, tier.videoReference.tokenPriceMicroPerMillion]), [
+    [200_000_000, 200_000_000, 0], [500_000_000, 500_000_000, 0],
+  ]);
 });
 
 test("Tokon presets require an enabled Tokon video provider even when Ark is enabled", async () => {

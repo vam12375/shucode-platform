@@ -137,10 +137,15 @@ const TOKON_SEEDANCE_PRESETS = {
   "seedance25": {
     name: "Tokon Seedance 2.5",
     upstreamModel: "doubao-seedance-2-5-260628",
-    billingUnit: "token",
+    billingUnit: "second",
+    priceVersion: "v2",
     minDuration: DEFAULT_MIN_DURATION,
     maxDuration: SEEDANCE_25_MAX_DURATION,
-    tiers: ["480p", "720p", "1080p"].map((resolution) => tokonSeedanceTier("2.5", resolution, 63, 37.8)),
+    tiers: [
+      { id: "tokon-seedance-2.5-480p", resolution: "480p", costCredits: "0.6", priceCredits: "0.9" },
+      { id: "tokon-seedance-2.5-720p", resolution: "720p", costCredits: "1.36", priceCredits: "2" },
+      { id: "tokon-seedance-2.5-1080p", resolution: "1080p", costCredits: "3.39", priceCredits: "5" },
+    ],
   },
 } as const;
 
@@ -742,7 +747,7 @@ function sharedConfiguration(draft: MediaModelDraft): Partial<MediaModelDraft> {
 
 function sharedFields(draft: MediaModelDraft): Record<string, unknown> {
   const vr = draft.videoReference?.enabled ? draft.videoReference : null;
-  const fields: Record<string, unknown> = {
+  return {
     类型: draft.kind,
     上游供应商: draft.providerId,
     上游模型: draft.upstreamModel.trim(),
@@ -757,12 +762,17 @@ function sharedFields(draft: MediaModelDraft): Record<string, unknown> {
     视频参考图上限: vr?.maxImages.trim() ?? null,
     参考音频时长上限: vr ? (vr.maxAudioSeconds ?? "0").trim() : null,
   };
-  // Legacy/Ark reference token rates remain shared. Seedance 2.5 rates are SKU-specific.
-  if (draft.billingUnit !== "token") {
-    fields["视频参考 token 成本"] = vr?.tokenCostCredits.trim() ?? null;
-    fields["视频参考 token 售价"] = vr?.tokenPriceCredits.trim() ?? null;
-  }
-  return fields;
+}
+
+function isTokonSeedance25Tier(draft: MediaModelDraft): boolean {
+  const preset = TOKON_SEEDANCE_PRESETS.seedance25;
+  return draft.adapter === "ark" && draft.upstreamModel === preset.upstreamModel && preset.tiers.some((tier) => tier.id === draft.id);
+}
+
+function usesTokonReferenceSecondPrice(draft: MediaModelDraft): boolean {
+  const reference = draft.videoReference;
+  return isTokonSeedance25Tier(draft) && draft.billingUnit === "second"
+    && Number(reference?.tokenPriceCredits ?? 0) === 0 && Number(reference?.tokenCostCredits ?? 0) === 0;
 }
 
 function sharedConflicts(drafts: MediaModelDraft[]): string[] {
@@ -770,9 +780,17 @@ function sharedConflicts(drafts: MediaModelDraft[]): string[] {
   if (!lead) return [];
   const fields = sharedFields(lead);
   const others = drafts.slice(1).map(sharedFields);
-  return Object.keys(fields).filter((field) =>
+  const conflicts = Object.keys(fields).filter((field) =>
     others.some((other) => JSON.stringify(other[field]) !== JSON.stringify(fields[field])),
   );
+  // 同一组 Tokon 2.5 可包含保留原参考 Token 价的旧档和新秒价档，两者无需共享参考单价。
+  const sharedRates = drafts.flatMap((draft) => {
+    return !isTokonSeedance25Tier(draft) && draft.billingUnit !== "token" && draft.videoReference?.enabled ? [draft.videoReference] : [];
+  });
+  for (const [key, label] of [["tokenCostCredits", "视频参考 token 成本"], ["tokenPriceCredits", "视频参考 token 售价"]] as const) {
+    if (new Set(sharedRates.map((reference) => reference[key].trim())).size > 1) conflicts.push(label);
+  }
+  return conflicts;
 }
 
 export interface DraftProblem {
@@ -976,6 +994,8 @@ function tierProblem(
         return `「${label}」${field}需在${field === "Token 售价" ? "大于 0 且" : ""}0–1000 credit/1M token 之间。`;
       }
     }
+  } else if (Number(draft.tokenCostCredits ?? 0) !== 0 || Number(draft.tokenPriceCredits ?? 0) !== 0) {
+    return `「${label}」仅按 Token 计费的档位可以配置普通 Token 费率。`;
   }
   if (!/^\d+(\.\d{1,8})?$/.test(draft.priceCredits.trim()) && !(draft.billingUnit === "token" && draft.priceCredits.trim() === "")) {
     return `「${label}」单价格式不正确（credit，最多 8 位小数）。`;
@@ -1371,13 +1391,18 @@ function familyChange(
   return current === previous.value ? "unchanged" : "modified";
 }
 
+function readCatalogVersion(response: Response): string | null {
+  // 代理压缩会改写 ETag。优先使用目录服务的逻辑版本，旧服务仍可使用原强 ETag。
+  return response.headers.get("X-Media-Catalog-Version") ?? response.headers.get("ETag");
+}
+
 export function MediaModelsPage() {
   const [drafts, setDrafts] = useState<MediaModelDraft[]>([]);
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [catalogETag, setCatalogETag] = useState<string | null>(null);
+  const [catalogVersion, setCatalogVersion] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [jsonText, setJsonText] = useState("");
@@ -1399,17 +1424,17 @@ export function MediaModelsPage() {
   // 展开状态由调用方传入：挂载时无既往状态，放弃修改时带上当前展开的卡片。
   const load = useCallback(async (previousExpanded: Set<string> = new Set()) => {
     setLoading(true);
-    setCatalogETag(null);
+    setCatalogVersion(null);
     try {
       const [catalog, providerData] = await Promise.all([
         apiWithResponse<MediaModel[]>("/media/models"),
         api<{ providers: ProviderOption[] }>("/providers"),
       ]);
-      const etag = catalog.response.headers.get("ETag");
-      if (!etag) throw new Error("未取得媒体目录版本，请重新读取。");
+      const version = readCatalogVersion(catalog.response);
+      if (!version) throw new Error("未取得媒体目录版本，请重新读取。");
       const next = assignFamilyIds(catalog.data.map(toDraft));
       const families = groupFamilies(next);
-      setCatalogETag(etag);
+      setCatalogVersion(version);
       setDrafts(next);
       setProviders(providerData.providers);
       // 只有一张卡时直接展开；多卡时保持折叠，展开过的卡片按身份认回。
@@ -1691,6 +1716,7 @@ export function MediaModelsPage() {
       );
       const familyId = existingFamily?.familyId ?? nextFamilyId();
       const before = additions.length;
+      const tokonSecond = source === "tokon" && family === "seedance25";
       for (const tier of preset.tiers) {
         const tierPricing = tier as typeof tier & {
           costCredits?: string;
@@ -1756,7 +1782,7 @@ export function MediaModelsPage() {
           tokenPriceCredits: tierPricing.tokenPriceCredits ?? (repairsArkSeedance25 ? "" : "0"),
           generateAudio: family !== "minimax" && family !== "kling",
           priceCredits: tierPricing.priceCredits ?? "",
-          priceVersion: "v1",
+          priceVersion: "priceVersion" in preset ? preset.priceVersion : "v1",
           ...(family === "wan" ? {
             videoReference: {
               enabled: true,
@@ -1777,7 +1803,7 @@ export function MediaModelsPage() {
                 })),
               }
             : {}),
-          ...("videoReferenceTokenPriceCredits" in tierPricing ? {
+          ...("videoReferenceTokenPriceCredits" in tierPricing || tokonSecond ? {
             videoReference: {
               enabled: true,
               maxDurationSeconds: referenceMaxDuration,
@@ -1801,6 +1827,15 @@ export function MediaModelsPage() {
           } : {}),
           // 补档必须继承卡片共享配置；默认值会与旧枚举、音频或价格版本冲突并阻塞保存。
           ...(existingFamily ? sharedConfiguration(existingFamily) : {}),
+          // 旧卡片可能还含 Token 档位；补齐的 Tokon 2.5 档位使用本档秒价，仅继承原参考能力。
+          ...(tokonSecond && existingFamily ? {
+            billingUnit: "second",
+            tokenCostCredits: "0",
+            tokenPriceCredits: "0",
+            videoReference: existingFamily.videoReference && {
+              ...existingFamily.videoReference, tokenCostCredits: "0", tokenPriceCredits: "0",
+            },
+          } : {}),
           ...(repairsArkSeedance25 ? { upstreamModel: preset.upstreamModel } : {}),
           ...(existingFamily && "videoReferenceTokenPriceCredits" in tierPricing ? {
             videoReference: {
@@ -2009,7 +2044,7 @@ export function MediaModelsPage() {
   };
 
   const save = async (): Promise<void> => {
-    if (!catalogETag || loading || busy) return;
+    if (!catalogVersion || loading || busy) return;
     const problem = findDraftProblem(drafts, providers);
     if (problem) {
       setError(problem.message);
@@ -2024,10 +2059,10 @@ export function MediaModelsPage() {
     try {
       const saved = await apiWithResponse<MediaModel[]>("/media/models", {
         method: "PUT",
-        headers: { "If-Match": catalogETag },
+        headers: { "If-Match": catalogVersion },
         body: JSON.stringify(drafts.map(toApiModel)),
       });
-      setCatalogETag(saved.response.headers.get("ETag"));
+      setCatalogVersion(readCatalogVersion(saved.response));
       const next = assignFamilyIds(saved.data.map(toDraft));
       setDrafts(next);
       setExpandedFamilies(expandMatching(next, previousExpanded));
@@ -2037,7 +2072,7 @@ export function MediaModelsPage() {
       toastOk("新制作单将使用本次媒体模型配置", "已保存");
     } catch (saveError) {
       const conflict = (saveError as ApiError).code === 409;
-      if (conflict) setCatalogETag(null);
+      if (conflict) setCatalogVersion(null);
       const message = conflict ? "媒体目录已更新。本地草稿已保留，可在 JSON 批量编辑中复制后重新读取。" : errorMessage(saveError);
       setError(message);
       toastErr(message, "保存失败");
@@ -2169,7 +2204,7 @@ export function MediaModelsPage() {
       return (candidates.length ? candidates : [undefined]).map((provider) => ({
         key: `tokon-${family}-${provider?.id ?? ""}`,
         label: candidates.length > 1 ? `${preset.name} · ${provider?.name}` : preset.name,
-        title: `加入 ${preset.name} 的 ${preset.tiers.map((tier) => tier.resolution).join(" / ")} 档位并预填 30% 毛利售价`,
+        title: `加入 ${preset.name} 的 ${preset.tiers.map((tier) => tier.resolution).join(" / ")} 档位并预填${preset.billingUnit === "second" ? "每秒成本和售价" : " 30% 毛利售价"}`,
         run: () => addVideoPresets("tokon", family, provider?.id),
       }));
     }),
@@ -2501,7 +2536,7 @@ export function MediaModelsPage() {
                 <button
                   className="btn"
                   type="button"
-                  disabled={busy || !dirty || !catalogETag}
+                  disabled={busy || !dirty || !catalogVersion}
                   onClick={() => void save()}
                 >
                   {busy ? "保存中…" : "保存配置"}
@@ -2509,7 +2544,7 @@ export function MediaModelsPage() {
                 <button
                   className="btn btn-ghost"
                   type="button"
-                  disabled={busy || (!dirty && !!catalogETag)}
+                  disabled={busy || (!dirty && !!catalogVersion)}
                   onClick={() => {
                     void load(expandedKeysOf(drafts, expandedFamilies));
                   }}
@@ -2705,6 +2740,9 @@ function MediaFamilyCard({
       ? "按实际 Token 结算"
       : (saleMicro > 0 ? trimNumber((saleMicro * duration) / MICRO_CREDITS_PER_CREDIT) : "—");
   const reference = preview.videoReference?.enabled ? preview.videoReference : null;
+  const referenceSecondPrice = usesTokonReferenceSecondPrice(preview);
+  const showReferenceTokenColumns = tiers.some((tier) => tier.videoReference?.enabled && !usesTokonReferenceSecondPrice(tier));
+  const previewIndex = indexes[tiers.indexOf(preview)];
   const referenceCost = previewMicro(reference?.tokenCostCredits);
   const referencePrice = previewMicro(reference?.tokenPriceCredits);
   const referenceMargin =
@@ -3002,7 +3040,7 @@ function MediaFamilyCard({
                 <th className="num">Token 成本 / 1M</th>
                 <th className="num">Token 售价 / 1M</th>
               </> : null}
-              {tiers.some((tier) => tier.videoReference?.enabled) ? <>
+              {showReferenceTokenColumns ? <>
                 <th className="num">输入视频 Token 成本 / 1M</th>
                 <th className="num">输入视频 Token 售价 / 1M</th>
               </> : null}
@@ -3023,7 +3061,7 @@ function MediaFamilyCard({
               // 按秒和按次模型使用单位售价/成本。此前新增 Token 计费时误将其直接隐藏为“—”。
               const price = previewMicro(ratesPerToken ? tier.tokenPriceCredits : tier.priceCredits);
               const cost = previewMicro(ratesPerToken ? tier.tokenCostCredits : tier.costCredits);
-              const videoReferenceEnabled = tier.videoReference?.enabled === true;
+              const editableReferenceTokens = tier.videoReference?.enabled && !usesTokonReferenceSecondPrice(tier) && (ratesPerToken || !isToapis);
               const billingUnitName = billingUnit === "token" ? "token" : billingUnit === "request" ? "次" : isVideo ? "秒" : "张";
               return (
                 <tr key={`${familyId}-${index}`} className={selected ? "is-preview" : ""}>
@@ -3071,6 +3109,13 @@ function MediaFamilyCard({
                       onChange={(value) => onUpdateTier(index, {
                         billingUnit: value as MediaBillingUnit,
                         ...(value !== "request" ? { requestPriceTiers: undefined } : {}),
+                        // 切换后隐藏的普通 Token 费率会导致 API 拒绝；旧参考费率还会覆盖新秒价。
+                        ...(billingUnit === "token" && value !== "token" ? {
+                          tokenCostCredits: "0", tokenPriceCredits: "0",
+                          ...(tier.videoReference ? { videoReference: {
+                            ...tier.videoReference, tokenCostCredits: "0", tokenPriceCredits: "0",
+                          } } : {}),
+                        } : {}),
                       })}
                       options={BILLING_UNIT_OPTIONS}
                     />
@@ -3107,12 +3152,12 @@ function MediaFamilyCard({
                       {ratesPerToken ? <input className="media-price-input num" inputMode="decimal" aria-label={`模型 ${name} ${label} Token 售价 credit/1M token`} value={tier.tokenPriceCredits} disabled={busy} onChange={(event) => onUpdateTier(index, { tokenPriceCredits: event.target.value })} /> : <span className="readout">—</span>}
                     </td>
                   </> : null}
-                  {tiers.some((item) => item.videoReference?.enabled) ? <>
+                  {showReferenceTokenColumns ? <>
                     <td className="num">
-                      {videoReferenceEnabled && (ratesPerToken || !isToapis) ? <input className="media-price-input num" inputMode="decimal" aria-label={`模型 ${name} ${label} 输入视频 Token 成本 credit/1M token`} value={tier.videoReference?.tokenCostCredits ?? "0"} disabled={busy} onChange={(event) => onUpdateTier(index, { videoReference: { ...tier.videoReference!, tokenCostCredits: event.target.value } })} /> : <span className="readout">—</span>}
+                      {editableReferenceTokens ? <input className="media-price-input num" inputMode="decimal" aria-label={`模型 ${name} ${label} 输入视频 Token 成本 credit/1M token`} value={tier.videoReference?.tokenCostCredits ?? "0"} disabled={busy} onChange={(event) => onUpdateTier(index, { videoReference: { ...tier.videoReference!, tokenCostCredits: event.target.value } })} /> : <span className="readout">—</span>}
                     </td>
                     <td className="num">
-                      {videoReferenceEnabled && (ratesPerToken || !isToapis) ? <input className="media-price-input num" inputMode="decimal" aria-label={`模型 ${name} ${label} 输入视频 Token 售价 credit/1M token`} value={tier.videoReference?.tokenPriceCredits ?? "0"} disabled={busy} onChange={(event) => onUpdateTier(index, { videoReference: { ...tier.videoReference!, tokenPriceCredits: event.target.value } })} /> : <span className="readout">—</span>}
+                      {editableReferenceTokens ? <input className="media-price-input num" inputMode="decimal" aria-label={`模型 ${name} ${label} 输入视频 Token 售价 credit/1M token`} value={tier.videoReference?.tokenPriceCredits ?? "0"} disabled={busy} onChange={(event) => onUpdateTier(index, { videoReference: { ...tier.videoReference!, tokenPriceCredits: event.target.value } })} /> : <span className="readout">—</span>}
                     </td>
                   </> : null}
                   <td className="num media-margin">
@@ -3455,7 +3500,9 @@ function MediaFamilyCard({
             <span>
               <strong>启用视频参考</strong>
               <span className="video-reference-note">
-                {" "}整卡共享 · 原片段 + 替换图 · {isToapis
+                {" "}整卡共享 · 原片段 + 替换图 · {referenceSecondPrice
+                  ? "参考视频与普通视频使用同档每输出秒价格"
+                  : isToapis
                   ? preview.billingUnit === "request"
                     ? "按每次请求固定价格结算"
                     : preview.billingUnit === "token"
@@ -3549,13 +3596,13 @@ function MediaFamilyCard({
                   />
                   <span className="video-reference-note">0 = 不发送原片音轨；{wan ? "Wan 3.0 参考音频合计上限 15 秒" : arkSeedance25 ? "Ark 2.5 单段上限 30 秒" : "Ark 2.0 单段上限 15 秒"}</span>
                 </label> : null}
-                {!isToapis ? <label className="field">
+                {!isToapis && !referenceSecondPrice ? <label className="field">
                   <span className="field-label">Token 成本（Credit/1M token）</span>
-                  <input className="input num" inputMode="decimal" aria-label={`模型 ${name} 视频参考 token 成本`} value={reference.tokenCostCredits} disabled={busy} onChange={(event) => onUpdateTier(indexes[0], { videoReference: { ...reference, tokenCostCredits: event.target.value } })} />
+                  <input className="input num" inputMode="decimal" aria-label={`模型 ${name} 视频参考 token 成本`} value={reference.tokenCostCredits} disabled={busy} onChange={(event) => onUpdateTier(previewIndex, { videoReference: { ...reference, tokenCostCredits: event.target.value } })} />
                 </label> : null}
-                {!isToapis ? <label className="field">
+                {!isToapis && !referenceSecondPrice ? <label className="field">
                   <span className="field-label">Token 售价（Credit/1M token）</span>
-                  <input className="input num" inputMode="decimal" aria-label={`模型 ${name} 视频参考 token 售价`} value={reference.tokenPriceCredits} disabled={busy} onChange={(event) => onUpdateTier(indexes[0], { videoReference: { ...reference, tokenPriceCredits: event.target.value } })} />
+                  <input className="input num" inputMode="decimal" aria-label={`模型 ${name} 视频参考 token 售价`} value={reference.tokenPriceCredits} disabled={busy} onChange={(event) => onUpdateTier(previewIndex, { videoReference: { ...reference, tokenPriceCredits: event.target.value } })} />
                 </label> : null}
               </div>
               {isToapis ? (
@@ -3636,6 +3683,10 @@ function MediaFamilyCard({
                       </tbody>
                     </table>
                   </div>
+                </div>
+              ) : referenceSecondPrice ? (
+                <div className="media-vr-summary">
+                  <span>{tierLabel(preview)} · 成本 <b>{preview.costCredits || "0"}</b> / 售价 <b>{preview.priceCredits || "0"}</b> credit/秒</span>
                 </div>
               ) : (
                 <div className="media-vr-summary">
