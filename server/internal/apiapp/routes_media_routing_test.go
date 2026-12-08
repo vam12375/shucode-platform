@@ -3,6 +3,7 @@ package apiapp
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -27,26 +28,41 @@ func TestMediaCatalogRoutePoolRoundTripAndProviderValidation(t *testing.T) {
 		Routes: []media.ModelRoute{{ProviderID: first.ID, Priority: 100, Weight: 2, Enabled: true}, {ProviderID: second.ID, Priority: 200, Weight: 1, Enabled: false}},
 	}
 	const path = "/console/api/media/models"
-	initial := f.do("GET", path, f.rootCookie, "").Header().Get("ETag")
-	if initial == "" {
+	initialResponse := f.do("GET", path, f.rootCookie, "")
+	initial := initialResponse.Header().Get("X-Media-Catalog-Version")
+	if initial == "" || initial != initialResponse.Header().Get("ETag") {
 		t.Fatal("媒体目录缺少初始版本")
 	}
-	save := func(etag string) int {
+	save := func(version string) *httptest.ResponseRecorder {
 		t.Helper()
 		raw, _ := json.Marshal([]media.Model{model})
 		return f.doForge("PUT", path, f.rootCookie, string(raw), map[string]string{
-			"Origin": f.deps.Env.PublicAPIOrigin, "Sec-Fetch-Site": "same-origin", "If-Match": etag,
-		}).Code
+			"Origin": f.deps.Env.PublicAPIOrigin, "Sec-Fetch-Site": "same-origin", "If-Match": version,
+		})
 	}
-	if code := save(""); code != 428 {
+	if code := save("").Code; code != 428 {
 		t.Fatalf("目录写入必须提供版本: %d", code)
 	}
-	if code := save(initial); code != 200 {
-		t.Fatalf("valid pool rejected: %d", code)
+	if code := save("W/" + initial).Code; code != 409 {
+		t.Fatalf("弱 ETag 不可用作目录写入版本: %d", code)
+	}
+	firstSave := save(initial)
+	if firstSave.Code != 200 {
+		t.Fatalf("valid pool rejected: %d", firstSave.Code)
+	}
+	firstVersion := firstSave.Header().Get("X-Media-Catalog-Version")
+	if firstVersion == "" || firstVersion != firstSave.Header().Get("ETag") || firstVersion == initial {
+		t.Fatal("首次保存未返回新目录版本")
+	}
+	model.PriceMicro++
+	secondSave := save(firstVersion)
+	if secondSave.Code != 200 {
+		t.Fatalf("目录连续保存失败: %d", secondSave.Code)
 	}
 	response := f.do("GET", path, f.rootCookie, "")
-	current := response.Header().Get("ETag")
-	if current == initial || save(initial) != 409 {
+	current := response.Header().Get("X-Media-Catalog-Version")
+	if current == "" || current == firstVersion || current != response.Header().Get("ETag") ||
+		current != secondSave.Header().Get("X-Media-Catalog-Version") || save(firstVersion).Code != 409 {
 		t.Fatal("旧目录覆盖了已保存配置")
 	}
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"weight":2`) || !strings.Contains(response.Body.String(), second.ID) {
@@ -63,7 +79,7 @@ func TestMediaCatalogRoutePoolRoundTripAndProviderValidation(t *testing.T) {
 		}
 	}
 	model.Routes[1].ProviderID = uuid.NewString()
-	if code := save(current); code != 400 {
+	if code := save(current).Code; code != 400 {
 		t.Fatalf("missing route provider accepted: %d", code)
 	}
 	stored, _ = f.deps.Media.Repo.Models(ctx)
@@ -71,7 +87,7 @@ func TestMediaCatalogRoutePoolRoundTripAndProviderValidation(t *testing.T) {
 		t.Fatal("invalid save replaced the existing catalog")
 	}
 	model.Routes[1].ProviderID = first.ID
-	if code := save(current); code != 400 && code != 422 {
+	if code := save(current).Code; code != 400 && code != 422 {
 		t.Fatalf("duplicate route provider accepted: %d", code)
 	}
 }

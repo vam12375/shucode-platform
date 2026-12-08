@@ -102,14 +102,15 @@ func TestConsoleCORS(t *testing.T) {
 		!strings.Contains(preflight.Header().Get("Access-Control-Allow-Headers"), "if-match") {
 		t.Fatalf("CORS 预检不符: %d %v", preflight.Code, preflight.Header())
 	}
-	// 独立域名的浏览器必须能读取目录 ETag，才能在下次写入时携带 If-Match。
+	// 独立域名的浏览器必须能读取目录版本，才能在写入时携带 If-Match。
 	catalog := httptest.NewRecorder()
 	req = httptest.NewRequest("GET", "/console/api/media/models", nil)
 	req.Header.Set("origin", f.deps.Env.PublicConsoleOrigin)
 	req.Header.Set("cookie", f.loginAdmin())
 	engine.ServeHTTP(catalog, req)
 	if catalog.Code != 200 || catalog.Header().Get("ETag") == "" ||
-		catalog.Header().Get("Access-Control-Expose-Headers") != "ETag" {
+		catalog.Header().Get("X-Media-Catalog-Version") != catalog.Header().Get("ETag") ||
+		!strings.Contains(catalog.Header().Get("Access-Control-Expose-Headers"), "X-Media-Catalog-Version") {
 		t.Fatalf("跨域控制台无法读取目录版本: %d %v", catalog.Code, catalog.Header())
 	}
 	// 非 /console/api 路径不附加 CORS 头。

@@ -461,8 +461,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, e)
 			return
 		}
-		c.Header("ETag", mediaCatalogETag(raw))
-		c.Header("Cache-Control", "no-store")
+		setMediaCatalogHeaders(c, raw)
 		c.JSON(200, okData(consoleMediaModels(models)))
 	})
 	router.PUT("/console/api/media/models", func(c *gin.Context) {
@@ -530,8 +529,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		writeAudit(c.Request.Context(), deps, actor, "media.models.update", "media_catalog", media.ConfigKey, gin.H{"modelCount": len(models)})
-		c.Header("ETag", mediaCatalogETag(data))
-		c.Header("Cache-Control", "no-store")
+		setMediaCatalogHeaders(c, data)
 		c.JSON(200, okData(consoleMediaModels(models)))
 	})
 	router.GET("/console/api/media/projects", func(c *gin.Context) {
@@ -569,6 +567,17 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 		c.JSON(200, okData(p))
 	})
 }
+
+const mediaCatalogVersionHeader = "X-Media-Catalog-Version"
+
+func setMediaCatalogHeaders(c *gin.Context, raw []byte) {
+	version := mediaCatalogETag(raw)
+	// 代理压缩会把强 ETag 改为弱标签，目录写入版本须独立透传，才能按原快照做条件更新。
+	c.Header(mediaCatalogVersionHeader, version)
+	c.Header("ETag", version)
+	c.Header("Cache-Control", "no-store")
+}
+
 func mediaCatalogETag(raw []byte) string {
 	return `"media-models-` + displayVersion(json.RawMessage(raw)) + `"`
 }
