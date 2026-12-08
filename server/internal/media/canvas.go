@@ -23,6 +23,7 @@ type CanvasRequest struct {
 	ImageOptions       *ImageOptions          `json:"imageOptions,omitempty"`
 	ReferenceMode      string                 `json:"referenceMode,omitempty"`
 	AudioAssetIDs      []string               `json:"audioAssetIds,omitempty"`
+	Seed               *int64                 `json:"seed,omitempty"`
 	GenerateAudio      *bool                  `json:"generateAudio,omitempty"`
 	ReturnLastFrame    *bool                  `json:"returnLastFrame,omitempty"`
 	Kind               string                 `json:"kind"`

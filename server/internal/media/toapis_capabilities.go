@@ -11,6 +11,7 @@ type toapisModelCapability struct {
 	referenceMaxBytes int64
 	maxImages         int
 	maxVideos         int
+	maxAudios         int
 }
 
 func toapisMiniMaxModel(upstream string) bool {
@@ -21,8 +22,16 @@ func toapisWanModel(upstream string) bool {
 	return upstream == "wan3.0-video" || upstream == "wan3.0-video-prime"
 }
 
+func toapisMagiModel(upstream string) bool {
+	return upstream == "magi-2"
+}
+
+func isToAPIsMagi(m Model) bool {
+	return m.Kind == "video" && m.Adapter == "toapis" && toapisMagiModel(m.UpstreamModel)
+}
+
 func toapisVideoOnlyReference(m Model) bool {
-	return m.Adapter == "toapis" && (m.UpstreamModel == "kling-4.0" || toapisWanModel(m.UpstreamModel))
+	return m.Adapter == "toapis" && (m.UpstreamModel == "kling-4.0" || toapisWanModel(m.UpstreamModel) || toapisMagiModel(m.UpstreamModel))
 }
 
 func toapisModelCapabilities(upstream string) (toapisModelCapability, bool) {
@@ -44,6 +53,8 @@ func toapisModelCapabilities(upstream string) (toapisModelCapability, bool) {
 		// reference video.  The model has no request-level audio toggle, so
 		// callers must omit generate_audio (see provider_toapis.go).
 		return toapisModelCapability{resolutions: []string{"720p", "1080p"}, minDuration: 3, maxDuration: 30, videoReference: true, nativeAudioToggle: false, referenceMaxBytes: 100 << 20, maxImages: 10, maxVideos: 5}, true
+	case "magi-2":
+		return toapisModelCapability{resolutions: []string{"1080p"}, minDuration: 4, maxDuration: 30, videoReference: true, nativeAudioToggle: true, referenceMaxBytes: 100 << 20, maxImages: 10, maxVideos: 5, maxAudios: 5}, true
 	case "MiniMax-H3":
 		return toapisModelCapability{resolutions: []string{"768p", "2K"}, minDuration: 4, maxDuration: 15, videoReference: true, nativeAudioToggle: false, referenceMaxBytes: 50_000_000, maxImages: 2, maxVideos: 3}, true
 	case "MiniMax-H3-Max":

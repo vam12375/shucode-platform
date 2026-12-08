@@ -30,7 +30,7 @@ const OUTCOME_OPTIONS: Record<"image" | "video" | "narration", SelectOption[]> =
   ],
   video: [
     { value: "video_task", label: "视频已受理，补录 task ID" },
-    { value: "video_usage", label: "视频已完成但缺 usage，补录 token" },
+    { value: "video_usage", label: "视频已完成，补录实际用量" },
     { value: "not_accepted", label: "确认未受理，零扣关闭" },
   ],
 };
@@ -47,7 +47,7 @@ const ASYNC_IMAGE_MODELS = new Set([
 ]);
 
 export interface ImageReconciliationProject {
-  brief?: { imageModel?: string };
+  brief?: { imageModel?: string; videoModel?: string };
   canvas?: { kind: string; modelId: string };
   models?: readonly {
     id: string;
@@ -55,6 +55,18 @@ export interface ImageReconciliationProject {
     adapter?: string;
     upstreamModel: string;
   }[];
+}
+
+export function hasMagiVideoReconciliation(
+  project: ImageReconciliationProject,
+): boolean {
+  // 只能依据制作单冻结的 SKU 判断，避免当前目录变更后把旧账单按错模型核对。
+  const modelID = project.canvas
+    ? project.canvas.kind === "video" ? project.canvas.modelId : undefined
+    : project.brief?.videoModel;
+  if (!modelID) return false;
+  const model = project.models?.find((item) => item.id === modelID);
+  return model?.kind === "video" && model.adapter === "toapis" && model.upstreamModel === "magi-2";
 }
 
 export function hasAsyncImageReconciliation(
@@ -100,9 +112,10 @@ export function defaultReconciliationOutcome(
 
 export function reconciliationValueLabel(
   outcome: ReconciliationOutcome | "",
+  magiVideo = false,
 ): string {
   if (outcome === "video_task") return "视频 Task ID";
-  if (outcome === "video_usage") return "供应商确认的实际 token 数";
+  if (outcome === "video_usage") return magiVideo ? "供应商确认的实际输出秒数" : "供应商确认的实际 token 数";
   if (outcome === "image_task") return "图片 Task ID";
   if (outcome === "image_result") return "图片结果 URL";
   if (outcome === "narration_result") return "全片独白音频 URL";
@@ -111,9 +124,10 @@ export function reconciliationValueLabel(
 
 export function reconciliationValuePlaceholder(
   outcome: ReconciliationOutcome | "",
+  magiVideo = false,
 ): string {
   if (outcome === "video_task") return "供应商返回的视频任务 ID";
-  if (outcome === "video_usage") return "例如 108900";
+  if (outcome === "video_usage") return magiVideo ? "例如 5（4–30 秒）" : "例如 108900";
   if (outcome === "image_task") return "供应商返回的图片任务 ID";
   if (outcome === "image_result") return "可直接下载的图片结果地址";
   if (outcome === "narration_result") return "经供应商核实可直接下载的音频结果地址";

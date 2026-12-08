@@ -1296,6 +1296,34 @@ test("Wan 3.0 presets save both models with exact resolution prices and referenc
   assert.match(output.validateDrafts([{ ...draft, billingUnit: "token" }], [toapisProvider]), /按秒/);
 });
 
+test("MAGI-2 preset saves per-second pricing for multimodal references", async () => {
+  const toapisProvider = { id: "toapis", name: "ToAPIs", baseUrl: "https://toapis.cn/v1", enabled: true };
+  const f = await mountModels([], [provider, toapisProvider]);
+  let tree = clickPreset(f, "ToAPIs MAGI-2");
+  assert.match(nodeText(tree), /10 图 \/ 5 视频 \/ 5 音频/);
+  for (const [field, initialValue, value] of [["成本价", "0", "0.2"], ["售价", "", "0.5"]]) {
+    const [input] = nodes(tree, (node) => node.type === "input" && (node.props?.["aria-label"] ?? "").endsWith(field));
+    assert.equal(input.props.value, initialValue);
+    input.props.onChange({ target: { value } });
+  }
+  tree = f.render();
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
+  assert.deepEqual(saved.map((m) => [m.upstreamModel, m.resolutions[0], m.costMicro, m.priceMicro]), [
+    ["magi-2", "1080p", 20_000_000, 50_000_000],
+  ]);
+  assert.equal(saved[0].minDuration, 4);
+  assert.equal(saved[0].maxDuration, 30);
+  assert.equal(saved[0].generateAudio, true);
+  assert.equal(saved[0].videoReference.maxDurationSeconds, 30);
+  assert.equal(saved[0].videoReference.maxImages, 10);
+  assert.equal(saved[0].videoReference.maxAudioSeconds, 30);
+  assert.equal(saved[0].videoReference.costMicro, 20_000_000);
+  assert.equal(saved[0].videoReference.priceMicro, 50_000_000);
+  assert.equal(output.validateDrafts([output.toDraft(saved[0])], [toapisProvider]), null);
+});
+
 test("Seedance Flash preset saves its token rates and distinct reference capacity", async () => {
   const f=await mountModels([]);
   let tree=clickPreset(f,"火山 Seedance 2.5 Flash");

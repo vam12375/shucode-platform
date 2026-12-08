@@ -13,6 +13,8 @@ type CanvasCapabilities struct {
 	MaxVideoSeconds    int      `json:"maxVideoSeconds"`
 	MaxAudioSeconds    int      `json:"maxAudioSeconds"`
 	GenerateAudio      bool     `json:"generateAudio"`
+	AudioOnlyReference bool     `json:"audioOnlyReference,omitempty"`
+	Seed               bool     `json:"seed,omitempty"`
 	ReturnLastFrame    bool     `json:"returnLastFrame"`
 }
 
@@ -36,6 +38,23 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 		if m.VideoReference != nil && m.VideoReference.PriceMicro > 0 {
 			c.MaxVideos = 5
 			c.MaxVideoSeconds = min(15, m.VideoReference.MaxDurationSeconds)
+		}
+		return c
+	}
+	if isToAPIsMagi(m) {
+		upstream, _ := toapisModelCapabilities(m.UpstreamModel)
+		c := &CanvasCapabilities{
+			Modes: []string{"frames", "multimodal"}, MaxImages: upstream.maxImages,
+			MaxTotalReferences: upstream.maxImages + upstream.maxVideos + upstream.maxAudios,
+			GenerateAudio:      true, Seed: true,
+		}
+		if ref := m.VideoReference; ref != nil {
+			c.MaxImages = min(c.MaxImages, ref.MaxImages)
+			c.MaxVideos, c.MaxVideoSeconds = upstream.maxVideos, ref.MaxDurationSeconds
+			if ref.MaxAudioSeconds > 0 {
+				c.MaxAudios, c.MaxAudioSeconds = upstream.maxAudios, ref.MaxAudioSeconds
+				c.AudioOnlyReference = true
+			}
 		}
 		return c
 	}
@@ -92,6 +111,12 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 }
 
 func validateCanvasOptions(m Model, r CanvasRequest) error {
+	if isToAPIsMagi(m) {
+		return validateMagiInput(m, r, len(r.AssetIDs), len(r.VideoReferences), len(r.AudioAssetIDs))
+	}
+	if r.Seed != nil {
+		return ErrInvalid
+	}
 	if m.Adapter == tokenEasyAdapter {
 		return validateTokenEasyCanvasInput(m, r, len(r.AssetIDs), len(r.VideoReferences), len(r.AudioAssetIDs))
 	}

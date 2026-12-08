@@ -28,6 +28,9 @@ func ModelAspectRatios(m Model) []string {
 			return append([]string{"auto"}, fixedVideoRatios...)
 		}
 		if m.Adapter == "toapis" && toapisVideoModel(upstream) {
+			if toapisMagiModel(upstream) {
+				return slices.Clone(fixedVideoRatios)
+			}
 			if upstream == "kling-4.0" {
 				return []string{"auto", "16:9", "9:16", "1:1", "21:9"}
 			}

@@ -270,8 +270,24 @@ const TOAPIS_WAN_PRESETS = [
   },
 ] as const;
 
+// MAGI-2 输出固定 1080p，按成功输出秒数计费；参考素材不增加费用。
+const TOAPIS_MAGI_PRESETS = [{
+  upstreamModel: "magi-2",
+  name: "ToAPIs MAGI-2",
+  minDuration: 4,
+  maxDuration: 30,
+  tiers: [{
+    id: "toapis-magi-2-1080p",
+    resolution: "1080p",
+  }],
+}] as const;
+
 function isWanModel(upstream: string): boolean {
   return TOAPIS_WAN_PRESETS.some((preset) => preset.upstreamModel === upstream.trim());
+}
+
+function isMagiModel(upstream: string): boolean {
+  return upstream.trim() === "magi-2";
 }
 
 const TOAPIS_MINIMAX_CAPABILITIES: Record<string, { resolutions: readonly string[]; minDuration: number; videoReference: boolean }> = {
@@ -497,6 +513,7 @@ function modelResolutions(draft: MediaModelDraft): readonly string[] {
   }
   if (draft.adapter === "toapis") {
     if (isWanModel(draft.upstreamModel)) return ["480p", "720p", "1080p"];
+    if (isMagiModel(draft.upstreamModel)) return ["1080p"];
     const minimax = minimaxCapability(draft.upstreamModel.trim());
     if (minimax) return minimax.resolutions;
     const seedance25 = TOAPIS_SEEDANCE_25_PRESETS.find((preset) => preset.upstreamModel === draft.upstreamModel.trim());
@@ -627,8 +644,7 @@ export function toDraft(model: MediaModel): MediaModelDraft {
               : {}),
             tokenCostCredits: priceInputValue(model.videoReference.tokenCostMicroPerMillion ?? 0),
             tokenPriceCredits: priceInputValue(model.videoReference.tokenPriceMicroPerMillion ?? 0),
-            // Kling 4.0 的 ToAPIs SKU 按「是否输入视频」独立定价；历史 Ark/ToAPIs
-            // 条目仍沿用主档位价格，避免旧目录被加载后凭空出现第二套价格来源。
+            // Kling 4.0 使用独立参考费率。
             ...(model.adapter === "toapis" && model.upstreamModel.trim() === "kling-4.0"
               ? {
                   costCredits: priceInputValue(model.videoReference.costMicro ?? model.costMicro ?? 0),
@@ -705,7 +721,7 @@ export function toApiModel(draft: MediaModelDraft): MediaModel {
             ...(Number(draft.videoReference.maxAudioSeconds || "0") > 0
               ? { maxAudioSeconds: Number(draft.videoReference.maxAudioSeconds) }
               : {}),
-            // 输入视频旧目录沿用档位主价格；Kling 分支在上方写入独立参考费率。
+            // 输入视频旧目录沿用档位主价格；Kling 使用独立参考费率。
             costMicro: draft.adapter === "toapis" && upstreamModel === "kling-4.0"
               ? parseCreditsToMicro(draft.videoReference.costCredits ?? draft.costCredits ?? "0")
               : costMicro,
@@ -944,15 +960,17 @@ function tierProblem(
       const minimax = minimaxCapability(upstreamModel);
       const kling = upstreamModel === "kling-4.0";
       const wan = isWanModel(upstreamModel);
-      if (!minimax && !kling && !wan && !TOAPIS_SEEDANCE_PRESETS.some((preset) => preset.upstreamModel === upstreamModel) && !TOAPIS_SEEDANCE_25_PRESETS.some((preset) => preset.upstreamModel === upstreamModel)) {
-        return `「${label}」ToAPIs 仅支持已接入的 Seedance 2.0 / 2.5、Kling 4.0、Wan 3.0 和 MiniMax H3 系列视频模型。`;
+      const magi = isMagiModel(upstreamModel);
+      if (!minimax && !kling && !wan && !magi && !TOAPIS_SEEDANCE_PRESETS.some((preset) => preset.upstreamModel === upstreamModel) && !TOAPIS_SEEDANCE_25_PRESETS.some((preset) => preset.upstreamModel === upstreamModel)) {
+        return `「${label}」ToAPIs 仅支持已接入的 Seedance 2.0 / 2.5、Kling 4.0、Wan 3.0、MiniMax H3 和 MAGI-2 视频模型。`;
       }
       if (draft.resolutions.some((resolution) => !modelResolutions(draft).includes(resolution))) {
         return `「${label}」分辨率不受该 ToAPIs 模型支持。`;
       }
       if (wan && draft.billingUnit !== "second") return `「${label}」Wan 3.0 使用按秒计费。`;
+      if (magi && draft.billingUnit !== "second") return `「${label}」MAGI-2 按成功输出秒数计费。`;
       const minDuration = wan ? 2 : kling ? TOAPIS_KLING_CAPABILITY.minDuration : minimax?.minDuration ?? 4;
-      const maxDuration = wan ? 30 : kling
+      const maxDuration = wan || magi ? 30 : kling
         ? TOAPIS_KLING_CAPABILITY.maxDuration
         : minimax
           ? 15
@@ -963,7 +981,7 @@ function tierProblem(
       if ((minimax || kling) && draft.generateAudio) return `「${label}」该模型音频由模型决定，不支持生成音频开关。`;
       if (minimax && !minimax.videoReference && draft.videoReference?.enabled) return `「${label}」MiniMax H3 Max Turbo 不支持视频参考。`;
       // 输出时长上限不等于参考片段上限：Seedance 2.5 输出可到 30 秒，参考片段仍限 15 秒。
-      const referenceMaxDuration = kling ? TOAPIS_KLING_CAPABILITY.maxDuration : 15;
+      const referenceMaxDuration = kling || magi ? 30 : 15;
       if (draft.videoReference?.enabled && Number(draft.videoReference.maxDurationSeconds) > referenceMaxDuration) {
         return `「${label}」ToAPIs 视频参考片段上限为 ${referenceMaxDuration} 秒。`;
       }
@@ -1056,11 +1074,12 @@ function tierProblem(
     if (draft.kind !== "video") return `「${label}」只有视频模型可以启用视频参考。`;
     const klingReference = draft.adapter === "toapis" && draft.upstreamModel.trim() === "kling-4.0";
     const wanReference = adapter === "toapis" && isWanModel(upstreamModel);
+    const magiReference = adapter === "toapis" && isMagiModel(upstreamModel);
     const arkSeedance25Reference = adapter === "ark" && isArkSeedance25(upstreamModel);
     const tokeneasyReference = adapter === "tokeneasy";
     const referenceMinDuration = arkSeedance25Reference || tokeneasyReference ? 2 : 1;
-    const referenceMaxDuration = wanReference ? 15 : klingReference || arkSeedance25Reference || tokeneasyReference ? 30 : 90;
-    const referenceMaxImages = klingReference || wanReference ? 10 : 8;
+    const referenceMaxDuration = wanReference ? 15 : klingReference || magiReference || arkSeedance25Reference || tokeneasyReference ? 30 : 90;
+    const referenceMaxImages = klingReference || wanReference || magiReference ? 10 : 8;
     if (!/^\d+$/.test(draft.videoReference.maxDurationSeconds.trim())) {
       return `「${label}」视频参考片段上限必须为 ${referenceMinDuration}–${referenceMaxDuration} 秒的整数。`;
     }
@@ -1663,9 +1682,9 @@ export function MediaModelsPage() {
     return ark?.id ?? providers.find((provider) => provider.enabled)?.id ?? providers[0]?.id ?? "";
   };
 
-  const addVideoPresets = (source: "ark" | "toapis" | "tokon" | "tokeneasy", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" = "seedance", relayProviderId?: string): void => {
+  const addVideoPresets = (source: "ark" | "toapis" | "tokon" | "tokeneasy", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" | "magi" = "seedance", relayProviderId?: string): void => {
     const adapter = source === "tokon" ? "ark" : source;
-    const familyName = family === "wan" ? "Wan 3.0 / Prime" : family === "minimax" ? "MiniMax H3" : family === "seedance25flash" ? "Seedance 2.5 Flash" : family === "seedance25" ? "Seedance 2.5" : family === "seedance25ext" ? "Seedance 2.5 Ext" : family === "kling" ? "Kling 4.0" : "Seedance 2.0";
+    const familyName = family === "wan" ? "Wan 3.0 / Prime" : family === "magi" ? "MAGI-2" : family === "minimax" ? "MiniMax H3" : family === "seedance25flash" ? "Seedance 2.5 Flash" : family === "seedance25" ? "Seedance 2.5" : family === "seedance25ext" ? "Seedance 2.5 Ext" : family === "kling" ? "Kling 4.0" : "Seedance 2.0";
     const toapisProvider = providers.find((provider) => {
       try {
         return provider.enabled && ["toapis.com", "toapis.cn", "api.toapis.com", "api.toapis.cn"].includes(new URL(provider.baseUrl).hostname);
@@ -1702,8 +1721,10 @@ export function MediaModelsPage() {
           ? TOAPIS_SEEDANCE_25_PRESETS.filter((preset) => preset.upstreamModel === "seedance-2.5-ext")
           : family === "kling"
             ? TOAPIS_KLING_PRESETS
+            : family === "magi"
+              ? TOAPIS_MAGI_PRESETS
             : adapter === "toapis" ? TOAPIS_SEEDANCE_PRESETS : SEEDANCE_PRESETS;
-    const referenceMaxDuration = family === "seedance25flash" || (source === "tokon" && family === "seedance25") ? "30" : "15";
+    const referenceMaxDuration = family === "seedance25flash" || family === "magi" || (source === "tokon" && family === "seedance25") ? "30" : "15";
     for (const preset of presets) {
       const repairsArkSeedance25 = source === "ark" && family === "seedance25";
       const existingFamily = drafts.find(
@@ -1775,7 +1796,7 @@ export function MediaModelsPage() {
           adapter,
           resolutions: [tier.resolution],
           minDuration: String(family === "minimax" ? TOAPIS_MINIMAX_CAPABILITIES[preset.upstreamModel]!.minDuration : "minDuration" in preset ? preset.minDuration : DEFAULT_MIN_DURATION),
-          maxDuration: String(family === "kling" ? 30 : "maxDuration" in preset ? preset.maxDuration : DEFAULT_MAX_DURATION),
+          maxDuration: String(family === "kling" || family === "magi" ? 30 : "maxDuration" in preset ? preset.maxDuration : DEFAULT_MAX_DURATION),
           costCredits: tierPricing.costCredits ?? "0",
           billingUnit: "billingUnit" in preset ? preset.billingUnit : "second",
           tokenCostCredits: tierPricing.tokenCostCredits ?? (repairsArkSeedance25 ? "" : "0"),
@@ -1823,6 +1844,17 @@ export function MediaModelsPage() {
               tokenPriceCredits: "0",
               costCredits: tierPricing.videoReferenceCostCredits ?? "0",
               priceCredits: tierPricing.videoReferencePriceCredits ?? "0",
+            },
+          } : {}),
+          ...(family === "magi" ? {
+            videoReference: {
+              enabled: true,
+              maxDurationSeconds: "30",
+              maxImages: "10",
+              maxSegments: "1",
+              maxAudioSeconds: "30",
+              tokenCostCredits: "0",
+              tokenPriceCredits: "0",
             },
           } : {}),
           // 补档必须继承卡片共享配置；默认值会与旧枚举、音频或价格版本冲突并阻塞保存。
@@ -2258,6 +2290,11 @@ export function MediaModelsPage() {
       label: "ToAPIs Wan 3.0 / Prime",
       title: "加入 Wan 3.0 与 Prime 两款六档（2–30 秒，按秒计费），预填成本与售价",
       run: () => addVideoPresets("toapis", "wan"),
+    },
+    {
+      label: "ToAPIs MAGI-2",
+      title: "加入 MAGI-2 1080p 档位（4–30 秒，按秒计费，含图片/视频/音频多模态参考）",
+      run: () => addVideoPresets("toapis", "magi"),
     },
     {
       label: "ToAPIs GPT Image",
@@ -2705,6 +2742,7 @@ function MediaFamilyCard({
   const minimax = isToapis ? minimaxCapability(lead.upstreamModel.trim()) : undefined;
   const kling = isToapis && lead.upstreamModel.trim() === "kling-4.0";
   const wan = isToapis && isWanModel(lead.upstreamModel);
+  const magi = isToapis && isMagiModel(lead.upstreamModel);
   const resolutions = modelResolutions(lead);
   const name = familyNameOf(lead);
   const tiers = indexes.map((index) => drafts[index]);
@@ -2983,11 +3021,11 @@ function MediaFamilyCard({
               : "保存后由平台同步支持比例"}
           </span>
         </div>
-        {seedance25 || isTokeneasy ? (
+        {seedance25 || isTokeneasy || magi ? (
           <div className="field">
             <span className="field-label">参考素材上限</span>
             <span className="readout" aria-label={`模型 ${name} 参考素材上限`}>
-              {isTokeneasy ? "10 图 / 5 视频 · 合计 15（首帧与多模态参考）" : arkSeedance25Flash ? "10 图 / 5 视频 / 5 音频 · 合计 20" : "30 图 / 10 视频 / 10 音频 · 合计 50"}
+              {magi ? "10 图 / 5 视频 / 5 音频 · 合计 20（4–30 秒）" : isTokeneasy ? "10 图 / 5 视频 · 合计 15（首帧与多模态参考）" : arkSeedance25Flash ? "10 图 / 5 视频 / 5 音频 · 合计 20" : "30 图 / 10 视频 / 10 音频 · 合计 50"}
             </span>
           </div>
         ) : null}
@@ -3487,9 +3525,10 @@ function MediaFamilyCard({
                     ? lead.videoReference ?? {
                         enabled: true,
                         // 2.5 的输入上限独立于旧 2.0 默认值，避免把 30 秒参考片误限为 15 秒。
-                        maxDurationSeconds: arkSeedance25 || isTokeneasy ? "30" : "15",
-                        maxImages: "8",
+                        maxDurationSeconds: arkSeedance25 || isTokeneasy || magi ? "30" : "15",
+                        maxImages: magi ? "10" : "8",
                         maxSegments: "1",
+                        ...(magi ? { maxAudioSeconds: "30" } : {}),
                         tokenCostCredits: isToapis ? "0" : "",
                         tokenPriceCredits: isToapis ? "0" : "",
                       }
@@ -3522,7 +3561,7 @@ function MediaFamilyCard({
                     type="number"
                     inputMode="numeric"
                     min={2}
-                    max={isToapis ? (kling ? 30 : 15) : arkSeedance25 || isTokeneasy ? 30 : 90}
+                    max={isToapis ? (kling || magi ? 30 : 15) : arkSeedance25 || isTokeneasy ? 30 : 90}
                     step={1}
                     aria-label={`模型 ${name} 视频参考时长上限`}
                     value={reference.maxDurationSeconds}
@@ -3544,7 +3583,7 @@ function MediaFamilyCard({
                     type="number"
                     inputMode="numeric"
                     min={1}
-                    max={kling || wan ? 10 : 8}
+                    max={kling || wan || magi ? 10 : 8}
                     step={1}
                     aria-label={`模型 ${name} 视频参考图上限`}
                     value={reference.maxImages}
@@ -3576,7 +3615,7 @@ function MediaFamilyCard({
                   />
                   <span className="video-reference-note">1 = 仅整段；多段只在事实镜头边界自动拆分</span>
                 </label>
-                {!isTokeneasy && (!isToapis || wan) ? <label className="field">
+                {!isTokeneasy && (!isToapis || wan || magi) ? <label className="field">
                   <span className="field-label">参考音频上限（秒）</span>
                   <input
                     className="input num"
@@ -3594,7 +3633,7 @@ function MediaFamilyCard({
                       })
                     }
                   />
-                  <span className="video-reference-note">0 = 不发送原片音轨；{wan ? "Wan 3.0 参考音频合计上限 15 秒" : arkSeedance25 ? "Ark 2.5 单段上限 30 秒" : "Ark 2.0 单段上限 15 秒"}</span>
+                  <span className="video-reference-note">0 = 不发送原片音轨；{wan ? "Wan 3.0 参考音频合计上限 15 秒" : magi ? "MAGI-2 参考音频合计上限 30 秒" : arkSeedance25 ? "Ark 2.5 单段上限 30 秒" : "Ark 2.0 单段上限 15 秒"}</span>
                 </label> : null}
                 {!isToapis && !referenceSecondPrice ? <label className="field">
                   <span className="field-label">Token 成本（Credit/1M token）</span>
@@ -3608,13 +3647,15 @@ function MediaFamilyCard({
               {isToapis ? (
                 <div role="group" aria-label={`模型 ${name} 视频参考价格`}>
                   <p className="video-reference-note">
-                    {preview.billingUnit === "request"
+                    {magi
+                      ? "MAGI-2 参考图片、视频和音频不单独计费，沿用输出秒数计价。"
+                      : preview.billingUnit === "request"
                       ? "无论镜头时长或是否输入视频，均按每次请求的固定价格结算。"
                       : preview.billingUnit === "token"
                         ? "输入视频的实际用量按本档输入视频 Token 费率结算；上方按秒价格仅作预算参考。"
                         : "视频参考按输出秒数计费，与上方档位共用成本价和售价。"}
                   </p>
-                  <div className="table-scroll">
+                  {!magi ? <div className="table-scroll">
                     <table className="table media-tier-table">
                       <thead>
                         <tr>
@@ -3682,7 +3723,7 @@ function MediaFamilyCard({
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </div> : null}
                 </div>
               ) : referenceSecondPrice ? (
                 <div className="media-vr-summary">

@@ -123,6 +123,10 @@ func (p Provider) CanvasMultimodalVideo(ctx context.Context, m Model, r CanvasRe
 		r.ReferenceMode = "multimodal"
 		return p.submitTokenEasy(ctx, m, r, images, videos, audios)
 	}
+	if p.Adapter == "toapis" && toapisMagiModel(m.UpstreamModel) {
+		r.ReferenceMode = "multimodal"
+		return p.submitToAPIsMagi(ctx, m, r, images, videos, audios)
+	}
 	if m.Adapter == "toapis" && toapisWanModel(m.UpstreamModel) && (validateToAPIsModel(m) != nil || !m.DurationSupported(r.Duration) || !toapisResolutionSupported(m.UpstreamModel, r.Resolution) || !slices.Contains(m.Resolutions, r.Resolution) || !slices.Contains(ModelAspectRatios(m), r.AspectRatio)) {
 		return "", ErrInvalid
 	}

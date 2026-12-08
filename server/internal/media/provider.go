@@ -198,7 +198,8 @@ func (p Provider) SubmitWithReferenceImages(ctx context.Context, m Model, b Brie
 		}
 		return p.submitTokenEasy(ctx, m, r, images, videos, audios)
 	}
-	if b.ReferenceMode == "multimodal" || toapisWanModel(m.UpstreamModel) && m.Adapter == "toapis" && len(referenceAudio) > 0 && referenceAudio[0] != "" {
+	if b.ReferenceMode == "multimodal" || isToAPIsMagi(m) && referenceVideo != "" ||
+		toapisWanModel(m.UpstreamModel) && m.Adapter == "toapis" && len(referenceAudio) > 0 && referenceAudio[0] != "" {
 		// 单张图片也属于参考集合；原 videoContent 按有无参考视频选择角色，会误把纯图请求写成首尾帧。
 		r := CanvasRequest{Kind: "video", ReferenceMode: "multimodal", Prompt: s.Prompt, Resolution: b.Resolution, AspectRatio: b.AspectRatio, Duration: s.Duration, AssetIDs: uniqueReferenceImageIDs(videoProductAssetIDs(b))}
 		videos, audios := []string{}, []string{}
@@ -211,7 +212,6 @@ func (p Provider) SubmitWithReferenceImages(ctx context.Context, m Model, b Brie
 		return p.CanvasMultimodalVideo(ctx, m, r, images, videos, audios)
 	}
 	if p.Adapter == "toapis" {
-		// ToAPIs 的多模态协议没有参考音频槽位，目录校验已拒绝该能力声明。
 		return p.submitToAPIs(ctx, m, CanvasRequest{Prompt: s.Prompt, Resolution: b.Resolution, AspectRatio: b.AspectRatio, Duration: s.Duration}, images, referenceVideo)
 	}
 	if p.Adapter != "" && p.Adapter != "ark" {
@@ -231,15 +231,18 @@ func (p Provider) SubmitWithReferenceImages(ctx context.Context, m Model, b Brie
 }
 
 type ProviderResult struct {
-	Status  string                `json:"status"`
-	Error   providerErrorResponse `json:"error"`
-	Content struct {
+	Status        string                `json:"status"`
+	BillingStatus string                `json:"billingStatus,omitempty"`
+	Error         providerErrorResponse `json:"error"`
+	Content       struct {
 		VideoURL     string `json:"video_url"`
 		LastFrameURL string `json:"last_frame_url"`
 	} `json:"content"`
 	Usage struct {
-		CompletionTokens int64 `json:"completion_tokens"`
-		TotalTokens      int64 `json:"total_tokens"`
+		CompletionTokens int64  `json:"completion_tokens"`
+		TotalTokens      int64  `json:"total_tokens"`
+		ChargeType       string `json:"charge_type,omitempty"`
+		OutputSeconds    int64  `json:"output_seconds"`
 	} `json:"usage"`
 }
 
@@ -301,7 +304,7 @@ func (p Provider) CanvasVideo(ctx context.Context, m Model, r CanvasRequest, ima
 	}
 	video := ""
 	if len(referenceVideos) > 0 && referenceVideos[0] != "" {
-		if m.VideoReference == nil || len(images) > m.VideoReference.MaxImages || len(images) == 0 && !(toapisVideoOnlyReference(m)) {
+		if !toapisMagiModel(m.UpstreamModel) && (m.VideoReference == nil || len(images) > m.VideoReference.MaxImages || len(images) == 0 && !(toapisVideoOnlyReference(m))) {
 			return "", fmt.Errorf("video_reference_unsupported")
 		}
 		video = referenceVideos[0]

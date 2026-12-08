@@ -449,6 +449,7 @@ type Shot struct {
 	Attempt                int            `json:"attempt"`
 	VideoTaskID            string         `json:"videoTaskId,omitempty"`
 	ImageTaskID            string         `json:"imageTaskId,omitempty"`
+	VideoNextQueryAt       time.Time      `json:"videoNextQueryAt,omitempty"`
 	ImageNextQueryAt       time.Time      `json:"imageNextQueryAt,omitempty"`
 	ReferenceVideoAssetID  string         `json:"referenceVideoAssetId,omitempty"`
 	ReferenceAudioAssetID  string         `json:"referenceAudioAssetId,omitempty"`
@@ -466,8 +467,10 @@ type Shot struct {
 	ReservedMicro          int64          `json:"reservedMicro,omitempty"`
 	ReleasedMicro          int64          `json:"releasedMicro,omitempty"`
 	// Token 结算：成功后先落实际 token 与费用，下载/重试/结算都复用同一份事实。
-	UsagePending             bool  `json:"usagePending,omitempty"`
-	ProviderUsageTokens      int64 `json:"providerUsageTokens,omitempty"`
+	UsagePending        bool  `json:"usagePending,omitempty"`
+	ProviderUsageTokens int64 `json:"providerUsageTokens,omitempty"`
+	// 按秒模型（如 ToAPIs MAGI-2）按上游终态返回的实际输出秒数结算。
+	ProviderOutputSeconds    int64 `json:"providerOutputSeconds,omitempty"`
 	TokenChargeMicro         int64 `json:"tokenChargeMicro,omitempty"`
 	TokenRateMicroPerMillion int64 `json:"tokenRateMicroPerMillion,omitempty"`
 	TokenCostMicroPerMillion int64 `json:"tokenCostMicroPerMillion,omitempty"`
@@ -635,6 +638,7 @@ func (s Shot) pendingCharge() int64 {
 func (s *Shot) clearPending() {
 	s.UsagePending = false
 	s.ImageNextQueryAt = time.Time{}
+	s.VideoNextQueryAt = time.Time{}
 	s.ReservationID = ""
 	s.PendingChargeMicro = 0
 	s.ReservedMicro = 0
@@ -642,6 +646,7 @@ func (s *Shot) clearPending() {
 	s.Stage = ""
 	s.ProviderID = ""
 	s.ProviderUsageTokens = 0
+	s.ProviderOutputSeconds = 0
 	s.TokenChargeMicro = 0
 	s.TokenRateMicroPerMillion = 0
 	s.TokenCostMicroPerMillion = 0

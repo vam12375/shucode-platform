@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func nextImageQueryAt(now time.Time) time.Time {
+func nextProviderQueryAt(now time.Time) time.Time {
 	return now.Add(5*time.Second + time.Duration(rand.Int64N(int64(5*time.Second))))
 }
 
@@ -26,7 +26,7 @@ func (s *Service) pollImage(ctx context.Context, p *Project, index int, shot Sho
 		return err
 	}
 	// 查询前先保存时刻；重启、临时错误和新 worker 都遵守同一限频事实，不能在恢复时突发轮询。
-	if err := update(func(v *Shot) { v.ImageNextQueryAt = nextImageQueryAt(time.Now()) }); err != nil {
+	if err := update(func(v *Shot) { v.ImageNextQueryAt = nextProviderQueryAt(time.Now()) }); err != nil {
 		return err
 	}
 	result, err := provider.QueryImage(ctx, shot.ImageTaskID)

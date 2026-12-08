@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/vam12375/shucode-platform/server/internal/store"
@@ -344,6 +345,15 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return s.pollImage(ctx, p, index, shot, provider)
 	}
 	if shot.Status == "video_running" || shot.Status == "video_ready" {
+		magi := isToAPIsMagi(m)
+		if magi {
+			if shot.VideoNextQueryAt.After(time.Now()) {
+				return nil
+			}
+			if update(func(v *Shot) { v.VideoNextQueryAt = nextProviderQueryAt(time.Now()) }) == nil {
+				return ErrConflict
+			}
+		}
 		result, e := provider.Query(ctx, shot.VideoTaskID)
 		if e != nil {
 			if e.Error() == "provider_http_401" || e.Error() == "provider_http_403" || e.Error() == "provider_http_404" {
@@ -358,11 +368,18 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}
 			if _, err := s.workerUpdate(ctx, p, func(v *Project) {
 				v.Shots[index].Error = "provider_query_retrying"
+				var upstream *providerHTTPError
+				if magi && errors.As(e, &upstream) && upstream.status == 429 && upstream.retryAfterAt.After(v.Shots[index].VideoNextQueryAt) {
+					v.Shots[index].VideoNextQueryAt = upstream.retryAfterAt
+				}
 				recordProviderDiagnostic(v, index, "video_query", providerDiagnosticFrom(e))
 			}); err != nil {
 				return ErrConflict
 			}
 			return nil
+		}
+		if magi && result.BillingStatus == "refunded" {
+			result.Status = "failed"
 		}
 		switch result.Status {
 		case "queued", "running":
@@ -383,6 +400,22 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}
 			return nil
 		case "succeeded":
+			if magi {
+				// 完成生成与供应商确认扣费是两个状态。待结算继续查询，缺失或无效用量交由人工核对。
+				if result.BillingStatus == "pending" {
+					return nil
+				}
+				seconds := result.Usage.OutputSeconds
+				if result.BillingStatus != "settled" || result.Usage.ChargeType != "per_second" || !validMagiSeconds(seconds) {
+					_, err := s.workerUpdate(ctx, p, func(v *Project) {
+						v.Status, v.Error = "reconciliation_required", "provider_usage_missing"
+						ss := &v.Shots[index]
+						ss.ResultURL = result.Content.VideoURL
+						ss.Status, ss.Error = v.Status, v.Error
+					})
+					return err
+				}
+			}
 			rate, costRate, tokenBilling := mediaVideoTokenRates(p, m)
 			tokenBilling = tokenBilling && m.Kind == "video"
 			// ToAPIs Seedance 2.5 的销售口径是 total_tokens；Ark 旧参考模型仍沿用 completion_tokens。
@@ -412,6 +445,9 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				v.LastFrameResultURL = result.Content.LastFrameURL
 				v.UsagePending = tokenBilling && tokens <= 0
 				v.ProviderUsageTokens = tokens
+				if magi {
+					v.ProviderOutputSeconds = result.Usage.OutputSeconds
+				}
 				v.TokenChargeMicro = charge
 				v.TokenRateMicroPerMillion = rate
 				v.TokenCostMicroPerMillion = costRate
@@ -441,7 +477,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		replacementImageIDs = uniqueReferenceImageIDs(videoProductAssetIDs(submissionBrief))
 	} else if kind == "video" && isWholeVideoReferenceExecution(p) {
 		replacementImageIDs = wholeReferenceImageIDs(p, shot)
-		if len(replacementImageIDs) == 0 || len(replacementImageIDs) > m.VideoReference.MaxImages {
+		if m.VideoReference == nil || len(replacementImageIDs) == 0 || len(replacementImageIDs) > m.VideoReference.MaxImages {
 			return s.failVideoReference(ctx, p, index, shot, "video_reference_unsupported")
 		}
 	}
@@ -473,6 +509,31 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return s.failVideoReference(ctx, p, index, shot, "provider_input_unsupported")
 		}
 	}
+	if isToAPIsMagi(m) && kind == "video" {
+		request := CanvasRequest{Prompt: submissionPlan.Prompt, Resolution: p.Brief.Resolution, AspectRatio: p.Brief.AspectRatio, Duration: submissionPlan.Duration}
+		imageCount := 1
+		videoCount, audioCount := 0, 0
+		if referenceVideoURL != "" {
+			videoCount = 1
+		}
+		if referenceAudioURL != "" {
+			audioCount = 1
+		}
+		if isDirect {
+			request = directRequest
+			imageCount, videoCount, audioCount = len(request.AssetIDs), len(request.VideoReferences), len(request.AudioAssetIDs)
+		} else if p.Brief.ImageAnalysisFirst && shot.Plan.Creative != nil && shot.Plan.Creative.Source == "generated" {
+			imageCount, videoCount, audioCount = 0, 0, 0
+		} else if replacementImageIDs != nil {
+			imageCount = len(replacementImageIDs)
+			if globalReferences || videoCount > 0 {
+				request.ReferenceMode = "multimodal"
+			}
+		}
+		if validateMagiInput(m, request, imageCount, videoCount, audioCount) != nil {
+			return s.failVideoReference(ctx, p, index, shot, "provider_input_unsupported")
+		}
+	}
 	amount := m.PriceMicro
 	if seedream55Model(m) {
 		request := directRequest
@@ -496,10 +557,6 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			videoModel, findErr := FindModel(p.Models, modelID, "video")
 			if findErr != nil || videoModel.VideoReference == nil {
 				return s.failVideoReference(ctx, p, index, shot, "video_reference_unsupported")
-			}
-			resolution, aspectRatio := p.Brief.Resolution, p.Brief.AspectRatio
-			if isDirect {
-				resolution, aspectRatio = directRequest.Resolution, directRequest.AspectRatio
 			}
 			amount = mediaVideoReferenceQuoteMicro(videoModel, videoModel.VideoReference, resolution, aspectRatio, shot.Plan.Duration)
 		}
@@ -589,7 +646,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		if update(func(v *Shot) {
 			if submission.TaskID != "" {
 				v.ImageTaskID, v.Status = submission.TaskID, "image_running"
-				v.ImageNextQueryAt = nextImageQueryAt(time.Now())
+				v.ImageNextQueryAt = nextProviderQueryAt(time.Now())
 			} else {
 				v.ResultURL, v.Status = submission.URL, "image_generated"
 			}
@@ -642,7 +699,12 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 	if e != nil {
 		return s.submissionFailure(ctx, p, index, shot, e)
 	}
-	if update(func(v *Shot) { v.VideoTaskID = id; v.Status = "video_running" }) == nil {
+	if update(func(v *Shot) {
+		v.VideoTaskID, v.Status = id, "video_running"
+		if isToAPIsMagi(m) {
+			v.VideoNextQueryAt = nextProviderQueryAt(time.Now())
+		}
+	}) == nil {
 		return ErrConflict
 	}
 	return nil

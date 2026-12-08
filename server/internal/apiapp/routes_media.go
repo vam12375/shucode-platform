@@ -264,6 +264,11 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			}
 			if p.TeamID == m.Team.ID {
 				if p.Canvas != nil {
+					// 旧客户端会因一条纯音频任务拒绝整个概览，已声明新版画布契约的客户端可读取完整历史。
+					canvas := p.Canvas
+					if c.GetHeader("X-Mendao-Canvas-Version") != "2" && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
+						continue
+					}
 					generations = append(generations, s.ProjectView(ctx, &p))
 				} else {
 					projects = append(projects, s.ProjectView(ctx, &p))

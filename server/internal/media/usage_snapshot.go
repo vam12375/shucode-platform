@@ -23,6 +23,9 @@ func mediaUnitUsage(record store.UsageRecord, p *Project, shot Shot, model Model
 		unit = model.EffectiveBillingUnit()
 		if unit == BillingUnitSecond {
 			quantity = int64(shot.Plan.Duration)
+			if shot.ProviderOutputSeconds > 0 {
+				quantity = shot.ProviderOutputSeconds
+			}
 		}
 		if unit == BillingUnitToken {
 			unit = "token"
@@ -54,6 +57,9 @@ func mediaUnitUsage(record store.UsageRecord, p *Project, shot Shot, model Model
 	if quantity <= 0 {
 		record.PriceSnapshot.Cost.Reason = "invalid_usage"
 		return record
+	}
+	if unit == BillingUnitSecond && shot.ProviderOutputSeconds > 0 {
+		record.CreditsMicro = saleMicro * quantity
 	}
 	if unit == "token" {
 		quantity = shot.ProviderUsageTokens

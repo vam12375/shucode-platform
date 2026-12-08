@@ -28,6 +28,9 @@ func (p Project) legacyCanvasUsageShot() int {
 	if p.Canvas == nil || p.Canvas.Kind != "video" || p.Status != "reconciliation_required" || p.Error != "provider_usage_missing" {
 		return -1
 	}
+	if model, err := FindModel(p.Models, p.Canvas.ModelID, "video"); err == nil && isToAPIsMagi(model) {
+		return -1
+	}
 	for i, shot := range p.Shots {
 		if shot.Status == "succeeded" {
 			continue

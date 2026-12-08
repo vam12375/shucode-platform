@@ -15,6 +15,7 @@ import { Chip, Notice } from "../components/StatusChip.js";
 import {
   defaultReconciliationOutcome,
   hasAsyncImageReconciliation,
+  hasMagiVideoReconciliation,
   isReconciliationOutcomeForStage,
   pendingMediaChargeMicro,
   reconciliationOptionsForStage,
@@ -28,6 +29,7 @@ import { formatShanghaiTime } from "../time.js";
 interface PendingShot {
   status: string;
   stage?: string;
+  error?: string;
   usagePending?: boolean;
   attempt?: number;
   pendingChargeMicro?: number;
@@ -65,6 +67,7 @@ function errorMessage(error: unknown): string {
 
 function stageLabel(shot: PendingShot): string {
   if (shot.usagePending) return "已交付 · 用量待核对";
+  if (shot.error === "provider_usage_missing") return "用量待核对";
   const stage = shot.stage;
   if (stage === "narration") return "全片独白";
   if (stage === "video") return "视频提交";
@@ -105,7 +108,8 @@ function ReconcileDrawer({
   onDone: () => void;
 }) {
   const asyncImage = hasAsyncImageReconciliation(row.project);
-  const stage = row.shot.usagePending ? "video_usage" : row.shot.stage;
+  const magiVideo = hasMagiVideoReconciliation(row.project);
+  const stage = row.shot.usagePending || (magiVideo && row.shot.error === "provider_usage_missing") ? "video_usage" : row.shot.stage;
   const [outcome, setOutcome] = useState<ReconciliationOutcome | "">(() =>
     defaultReconciliationOutcome(stage, asyncImage),
   );
@@ -134,9 +138,9 @@ function ReconcileDrawer({
       setError("任务阶段缺失或核对结果与阶段不匹配，无法提交。");
       return;
     }
-    const tokenCount = outcome === "video_usage" ? Number(tokens) : 0;
-    if (outcome === "video_usage" && (!Number.isSafeInteger(tokenCount) || tokenCount <= 0)) {
-      setError("请填写供应商确认的大于 0 的实际 token 数。");
+    const usageValue = outcome === "video_usage" ? Number(tokens) : 0;
+    if (outcome === "video_usage" && (!Number.isSafeInteger(usageValue) || (magiVideo ? usageValue < 4 || usageValue > 30 : usageValue <= 0))) {
+      setError(magiVideo ? "请填写供应商确认的实际输出秒数（4–30 的整数）。" : "请填写供应商确认的大于 0 的实际 token 数。");
       return;
     }
     setBusy(true);
@@ -149,7 +153,8 @@ function ReconcileDrawer({
           shot: row.index,
           outcome,
           value: outcome === "video_usage" || outcome === "narration_not_accepted" || outcome === "not_accepted" ? "" : value,
-          tokens: tokenCount,
+          tokens: magiVideo ? 0 : usageValue,
+          ...(magiVideo && outcome === "video_usage" ? { outputSeconds: usageValue } : {}),
           reason,
         }),
       });
@@ -200,7 +205,7 @@ function ReconcileDrawer({
             </p>
             {!narration ? <p className="readout drawer-note">
               尝试 <b>{shot.attempt ?? 1}</b> 次 · 本阶段待结算{" "}
-              <b>{shot.usagePending ? "待用量确认" : credits(pendingMediaChargeMicro(shot))}</b> · 制作单报价{" "}
+              <b>{stage === "video_usage" ? "待用量确认" : credits(pendingMediaChargeMicro(shot))}</b> · 制作单报价{" "}
               <b>{credits(project.quoteMicro)}</b> · 本镜头已扣 <b>{credits(shot.chargedMicro ?? 0)}</b>
             </p> : <p className="readout drawer-note">配音请求 <b>{project.narration?.requestId}</b> · {project.brief.duration}s</p>}
             {!narration ? <p className="readout drawer-note">
@@ -212,7 +217,7 @@ function ReconcileDrawer({
 
           <form className="form-stack" onSubmit={(event) => void submit(event)}>
             <Notice>
-              {shot.usagePending ? "视频已交付。请按原任务核实实际 token 数，平台将按冻结费率结算一次。只有按秒账单时，请保留待核对状态。" : narration ? "请按配音请求 ID 核实供应商记录。补录的音频须对应同一完整脚本；平台验证后复用该音轨继续制作，不重新提交配音。配音是平台后期基础设施，本入口不新增客户扣费。" : "这是上游提交结果未知时的管理员异常恢复入口。本阶段尚未结算且不占余额；请先核实供应商记录。正常生成成功后由平台自动结算，普通用户无需核对，也不要重新发起生成。"}
+              {stage === "video_usage" ? (magiVideo ? "请核实 ToAPIs 确认的实际输出秒数（4–30 秒）。平台按冻结费率结算后交付视频。" : "视频已交付。请按原任务核实实际 token 数，平台将按冻结费率结算一次。") : narration ? "请按配音请求 ID 核实供应商记录。补录的音频须对应同一完整脚本；平台验证后复用该音轨继续制作，不重新提交配音。配音是平台后期基础设施，本入口不新增客户扣费。" : "这是上游提交结果未知时的管理员异常恢复入口。本阶段尚未结算且不占余额；请先核实供应商记录。正常生成成功后由平台自动结算，普通用户无需核对，也不要重新发起生成。"}
             </Notice>
             {!stageSupported ? (
               <Notice tone="stop" k="无法恢复">
@@ -242,17 +247,18 @@ function ReconcileDrawer({
               </Notice>
             ) : outcome === "video_usage" ? (
               <label className="field">
-                <span className="field-label">{reconciliationValueLabel(outcome)}</span>
+                <span className="field-label">{reconciliationValueLabel(outcome, magiVideo)}</span>
                 <input
                   className="input num"
                   type="number"
                   inputMode="numeric"
-                  min={1}
+                  min={magiVideo ? 4 : 1}
+                  max={magiVideo ? 30 : undefined}
                   step={1}
                   required
                   autoFocus
                   value={tokens}
-                  placeholder={reconciliationValuePlaceholder(outcome)}
+                  placeholder={reconciliationValuePlaceholder(outcome, magiVideo)}
                   onChange={(event) => setTokens(event.target.value)}
                 />
               </label>
@@ -410,7 +416,7 @@ export function MediaReconciliation({
                         {row.index < 0 ? "全片独白" : `镜头 ${row.index + 1}`} · v{row.project.version}
                       </td>
                       <td>{stageLabel(row.shot)}</td>
-                      <td className="num">{row.shot.usagePending ? "待用量确认" : credits(pendingMediaChargeMicro(row.shot))}</td>
+                      <td className="num">{row.shot.usagePending || row.shot.error === "provider_usage_missing" ? "待用量确认" : credits(pendingMediaChargeMicro(row.shot))}</td>
                       <td className="num">{credits(row.shot.chargedMicro ?? 0)}</td>
                       <td className="readout">
                         {formatShanghaiTime(row.project.updatedAt).slice(5, 16)}

@@ -8,12 +8,13 @@ import (
 )
 
 type Reconciliation struct {
-	Version int64  `json:"version"`
-	Shot    int    `json:"shot"`
-	Outcome string `json:"outcome"`
-	Value   string `json:"value"`
-	Tokens  int64  `json:"tokens,omitempty"`
-	Reason  string `json:"reason"`
+	Version       int64  `json:"version"`
+	Shot          int    `json:"shot"`
+	Outcome       string `json:"outcome"`
+	Value         string `json:"value"`
+	Tokens        int64  `json:"tokens,omitempty"`
+	OutputSeconds int64  `json:"outputSeconds,omitempty"`
+	Reason        string `json:"reason"`
 }
 
 // 核对先持有 CAS lease 再关闭身份；进程中断后同一核对可重试，不能与 worker 并发提交。
@@ -29,8 +30,17 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 			return ErrConflict
 		}
 		shot := &p.Shots[r.Shot]
-		legacyUsage := p.legacyCanvasUsageShot() == r.Shot
-		if legacyUsage || (shot.UsagePending && shot.Status == "succeeded" && shot.OutputAssetID != "") {
+		// MAGI-2 按输出秒结算，不能走旧版只接受 token 的 canvas 用量补录分支。
+		magiVideo := false
+		modelID := p.Brief.VideoModel
+		if directRequest, ok := directGenerationRequest(*p); ok {
+			modelID = directRequest.ModelID
+		}
+		if model, modelErr := FindModel(p.Models, modelID, "video"); modelErr == nil {
+			magiVideo = isToAPIsMagi(model)
+		}
+		legacyUsage := p.legacyCanvasUsageShot() == r.Shot && !magiVideo
+		if legacyUsage || (shot.UsagePending && shot.Status == "succeeded" && shot.OutputAssetID != "" && !magiVideo) {
 			if r.Outcome != "video_usage" {
 				return ErrConflict
 			}
@@ -55,7 +65,20 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 				return ErrInvalid
 			}
 		case "video_usage":
-			if shot.Stage != "video" || shot.VideoTaskID == "" || r.Tokens <= 0 {
+			if shot.Stage != "video" || shot.VideoTaskID == "" {
+				return ErrInvalid
+			}
+			if magiVideo {
+				if shot.Error != "provider_usage_missing" || shot.ReservationID == "" || !ValidURL(shot.ResultURL) ||
+					!validMagiSeconds(r.OutputSeconds) || r.Tokens != 0 {
+					return ErrInvalid
+				}
+				// 已有成功结果与核实秒数，原子恢复下载，避免重新依赖已确认的上游任务查询。
+				shot.ProviderOutputSeconds, shot.Status, shot.Error = r.OutputSeconds, "video_ready", ""
+				p.Status, p.Error = "queued", ""
+				return nil
+			}
+			if r.OutputSeconds != 0 || r.Tokens <= 0 {
 				return ErrInvalid
 			}
 		case "image_task":
@@ -82,7 +105,7 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 		return nil, err
 	}
 	shot := p.Shots[r.Shot]
-	if r.Outcome == "video_usage" && p.Canvas != nil && (shot.Status == "video_ready" || shot.Status == "video_running") {
+	if r.Outcome == "video_usage" && (shot.Status == "video_ready" || p.Canvas != nil && shot.Status == "video_running") {
 		// 历史待交付结果已由 CAS 写入真实用量，worker 按原保存、结算流程继续。
 		return p, nil
 	}
@@ -122,7 +145,7 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 			v.Status = "queued"
 		case "image_task":
 			ss.ImageTaskID = r.Value
-			ss.ImageNextQueryAt = nextImageQueryAt(time.Now())
+			ss.ImageNextQueryAt = nextProviderQueryAt(time.Now())
 			ss.Status = "image_running"
 			v.Status = "queued"
 		}

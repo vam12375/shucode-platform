@@ -117,3 +117,34 @@ func TestCanvasVideoDeliversAllResultsBeforeTokenReconciliation(t *testing.T) {
 		})
 	}
 }
+
+func TestMagiVideoUsageReconciliationAcceptsOutputSeconds(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	p := f.project(t)
+	p, err := f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
+		v.Brief.VideoModel = "v"
+		v.Brief.Resolution = "1080p"
+		m := &v.Models[0]
+		m.Adapter, m.UpstreamModel, m.BillingUnit = "toapis", "magi-2", BillingUnitSecond
+		m.Resolutions, m.MinDuration, m.MaxDuration = []string{"1080p"}, 4, 30
+		m.PriceMicro, m.CostMicro = 50_000_000, 20_000_000
+		v.Status, v.Error = "reconciliation_required", "provider_usage_missing"
+		shot := &v.Shots[0]
+		shot.Status, shot.Error, shot.Stage = "reconciliation_required", "provider_usage_missing", "video"
+		shot.VideoTaskID, shot.ResultURL, shot.ReservationID = "task-magi", f.server.URL+"/result.mp4", "reservation-magi"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.s.Reconcile(ctx, f.team, p.ID, Reconciliation{
+		Version: p.Version, Shot: 0, Outcome: "video_usage", OutputSeconds: 7, Reason: "已核实 MAGI 输出秒数",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Shots[0].ProviderOutputSeconds != 7 || next.Shots[0].ProviderUsageTokens != 0 || next.Shots[0].Status != "video_ready" {
+		t.Fatalf("unexpected MAGI reconciliation state: %+v", next.Shots[0])
+	}
+}

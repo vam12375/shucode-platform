@@ -113,7 +113,7 @@ func ValidateModels(models []Model) error {
 				return ErrInvalid
 			}
 			maxReferenceImages := 8
-			if m.Adapter == "toapis" && (m.UpstreamModel == "kling-4.0" || toapisWanModel(m.UpstreamModel)) {
+			if m.Adapter == "toapis" && (m.UpstreamModel == "kling-4.0" || toapisWanModel(m.UpstreamModel) || toapisMagiModel(m.UpstreamModel)) {
 				maxReferenceImages = 10
 			}
 			if m.Kind != "video" || c.MaxDurationSeconds < 1 || c.MaxDurationSeconds > MaxReferenceSeconds || c.MaxImages < 1 || c.MaxImages > maxReferenceImages || c.MaxSegments < 0 || c.MaxSegments > 30 || c.PriceMicro < 0 || c.PriceMicro > maxMediaUnitPriceMicro || c.CostMicro < 0 || c.CostMicro > maxMediaUnitPriceMicro || c.TokenPriceMicroPerMillion < 0 || c.TokenPriceMicroPerMillion > maxMediaTokenRateMicro || c.TokenCostMicroPerMillion < 0 || c.TokenCostMicroPerMillion > maxMediaTokenRateMicro || (c.PriceMicro == 0 && c.TokenPriceMicroPerMillion == 0) {
@@ -125,7 +125,7 @@ func ValidateModels(models []Model) error {
 				return ErrInvalid
 			}
 			// 已适配的 ToAPIs 型号中只有 Wan 有参考音频槽位，其他型号不能声明后静默丢弃。
-			if m.Adapter == "toapis" && !toapisWanModel(m.UpstreamModel) && c.MaxAudioSeconds > 0 {
+			if m.Adapter == "toapis" && !toapisWanModel(m.UpstreamModel) && !toapisMagiModel(m.UpstreamModel) && c.MaxAudioSeconds > 0 {
 				return ErrInvalid
 			}
 		}

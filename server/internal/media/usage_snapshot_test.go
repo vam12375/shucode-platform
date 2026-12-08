@@ -45,6 +45,23 @@ func TestUsageSnapshotForVideoReferenceUsesFrozenReferenceRates(t *testing.T) {
 	}
 }
 
+func TestUsageSnapshotForVideoUsesProviderOutputSeconds(t *testing.T) {
+	s := &Service{}
+	p := &Project{UserID: "u", TeamID: "t"}
+	usage := s.usage(p, Shot{
+		ReservationID:         "magi-output-seconds",
+		PendingChargeMicro:    500_000_000,
+		ProviderOutputSeconds: 5,
+		Plan:                  ShotPlan{Duration: 10},
+	}, Model{
+		ID: "magi-2", Kind: "video", BillingUnit: BillingUnitSecond,
+		PriceMicro: 50_000_000, CostMicro: 20_000_000, PriceVersion: "magi-v1",
+	})
+	if usage.CreditsMicro != 250_000_000 || usage.PriceSnapshot == nil || usage.PriceSnapshot.Sale.Quantity != 5 || usage.PriceSnapshot.Cost.EstimatedMicro == nil || *usage.PriceSnapshot.Cost.EstimatedMicro != 100_000_000 {
+		t.Fatalf("actual output seconds were not used: %+v", usage)
+	}
+}
+
 func TestUsageSnapshotForRequestAndTokenModels(t *testing.T) {
 	s := &Service{}
 	p := &Project{UserID: "u", TeamID: "t"}
