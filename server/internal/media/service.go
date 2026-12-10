@@ -471,8 +471,9 @@ func (s *Service) Tick(ctx context.Context) {
 			continue
 		}
 		legacy := p.legacyCanvasUsageShot()
+		tokonFlash := p.legacyTokonFlashUsageShot()
 		settlement := p.confirmedCanvasUsageShot()
-		if legacy < 0 && settlement < 0 && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
+		if legacy < 0 && tokonFlash < 0 && settlement < 0 && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
 			continue
 		}
 		if p.LeaseOwner != "" && p.LeaseUntil.After(time.Now()) {
@@ -481,6 +482,9 @@ func (s *Service) Tick(ctx context.Context) {
 		claimed, e := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
 			if legacy >= 0 {
 				v.resumeLegacyCanvasVideo(legacy)
+			} else if tokonFlash >= 0 {
+				v.Shots[tokonFlash].Status, v.Shots[tokonFlash].Error = "video_ready", ""
+				v.Status, v.Error = "running", ""
 			}
 			v.LeaseOwner = s.WorkerID
 			v.LeaseUntil = time.Now().Add(workerLeaseDuration(v.Brief.Resolution))

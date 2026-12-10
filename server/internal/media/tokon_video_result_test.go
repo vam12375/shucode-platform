@@ -11,6 +11,50 @@ import (
 	"testing"
 )
 
+func TestLegacyTokonFlashUsageShot(t *testing.T) {
+	const pending, missing = "reconciliation_required", "provider_usage_missing"
+	for _, tc := range []struct {
+		name string
+		edit func(*Project)
+		want int
+	}{
+		{name: "production", want: 1},
+		{name: "canvas", edit: func(p *Project) {
+			p.Brief.VideoModel = ""
+			p.Canvas = &CanvasRequest{Kind: "video", ModelID: "flash"}
+		}, want: 1},
+		{name: "agent", edit: func(p *Project) {
+			p.Brief.VideoModel = ""
+			p.Agent = &AgentGenerationRequest{Kind: "video", ModelID: "flash"}
+		}, want: 1},
+		{name: "already saved", edit: func(p *Project) { p.Shots[1].OutputAssetID = "saved" }, want: -1},
+		{name: "invalid URL", edit: func(p *Project) { p.Shots[1].ResultURL = "not-a-url" }, want: -1},
+		{name: "missing task", edit: func(p *Project) { p.Shots[1].VideoTaskID = "" }, want: -1},
+		{name: "missing reservation", edit: func(p *Project) { p.Shots[1].ReservationID = "" }, want: -1},
+		{name: "another stage", edit: func(p *Project) { p.Shots[1].Stage = "image" }, want: -1},
+		{name: "other upstream", edit: func(p *Project) { p.Models[0].UpstreamModel = "magi-2" }, want: -1},
+		{name: "earlier unresolved shot", edit: func(p *Project) { p.Shots[0].Status = "pending" }, want: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Project{
+				Status: pending, Error: missing,
+				Brief:  Brief{VideoModel: "flash"},
+				Models: []Model{{ID: "flash", Kind: "video", Adapter: "ark", UpstreamModel: tokonSeedance25FlashModel, BillingUnit: BillingUnitSecond}},
+				Shots: []Shot{
+					{Status: "succeeded"},
+					{Status: pending, Error: missing, Stage: "video", VideoTaskID: "original-task", ReservationID: "original-reservation", ResultURL: "https://example.test/output.mp4"},
+				},
+			}
+			if tc.edit != nil {
+				tc.edit(&p)
+			}
+			if got := p.legacyTokonFlashUsageShot(); got != tc.want {
+				t.Fatalf("legacyTokonFlashUsageShot = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTokonVideoResultRecovery(t *testing.T) {
 	const origin = "https://tokon.tech"
 	const path = "/v1/videos/task-fixture/content"

@@ -81,6 +81,8 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		}
 		saved := latest.Shots[index]
 		videoID := saved.OutputAssetID
+		tokonSeconds := model.IsTokonSeedance25Flash() && usesVerifiedVideoOutputSeconds(model)
+		outputSeconds := saved.ProviderOutputSeconds
 		if videoID == "" {
 			a, err := s.storeVideoOutput(ctx, p.TeamID, rawURL, saved.VideoTaskID, model)
 			if err != nil {
@@ -90,8 +92,15 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				return nil
 			}
 			videoID = a.ID
+			if tokonSeconds && outputSeconds == 0 {
+				// Tokon 的成功响应可能缺少有效 duration；用同一任务归档成片的实测时长核定用量。
+				outputSeconds = measuredTokonOutputSeconds(model, a.DurationSeconds)
+			}
 			// 视频先落盘并持久化身份；尾帧网络失败重放只下载尾帧，不重复下载或提交视频。
-			if update(func(v *Shot) { v.OutputAssetID = videoID }) == nil {
+			if update(func(v *Shot) {
+				v.OutputAssetID = videoID
+				v.ProviderOutputSeconds = outputSeconds
+			}) == nil {
 				return ErrConflict
 			}
 		}
@@ -112,6 +121,14 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				return nil
 			}
 			tailID = tail.ID
+		}
+		if tokonSeconds && outputSeconds == 0 {
+			_, err := s.workerUpdate(ctx, p, func(v *Project) {
+				v.Status, v.Error = "reconciliation_required", "provider_usage_missing"
+				shot := &v.Shots[index]
+				shot.Status, shot.Error, shot.LastFrameAssetID = v.Status, v.Error, tailID
+			})
+			return err
 		}
 		if update(func(v *Shot) {
 			v.OutputAssetID = videoID
@@ -401,20 +418,13 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return nil
 		case "succeeded":
 			var outputSeconds int64
-			if usesVerifiedVideoOutputSeconds(m) {
-				// Tokon 按查询结果的成片时长计费，锁价时的请求秒数只用于报价。
-				outputSeconds = result.Duration
-				if magi {
-					// MAGI-2 的生成与结算状态独立，待确认扣费时继续查同一个任务。
-					if result.BillingStatus == "pending" {
-						return nil
-					}
-					outputSeconds = 0
-					if result.BillingStatus == "settled" && result.Usage.ChargeType == "per_second" {
-						outputSeconds = result.Usage.OutputSeconds
-					}
+			if magi {
+				// MAGI-2 的生成与结算状态独立，待确认扣费时继续查同一个任务。
+				if result.BillingStatus == "pending" {
+					return nil
 				}
-				if !validVerifiedVideoOutputSeconds(m, outputSeconds) {
+				outputSeconds = result.Usage.OutputSeconds
+				if result.BillingStatus != "settled" || result.Usage.ChargeType != "per_second" || !validVerifiedVideoOutputSeconds(m, outputSeconds) {
 					_, err := s.workerUpdate(ctx, p, func(v *Project) {
 						v.Status, v.Error = "reconciliation_required", "provider_usage_missing"
 						ss := &v.Shots[index]
@@ -423,6 +433,8 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 					})
 					return err
 				}
+			} else if m.IsTokonSeedance25Flash() && usesVerifiedVideoOutputSeconds(m) && validVerifiedVideoOutputSeconds(m, result.Duration) {
+				outputSeconds = result.Duration
 			}
 			rate, costRate, tokenBilling := mediaVideoTokenRates(p, m)
 			tokenBilling = tokenBilling && m.Kind == "video"
@@ -716,6 +728,19 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return ErrConflict
 	}
 	return nil
+}
+
+func measuredTokonOutputSeconds(model Model, duration float64) int64 {
+	if !finitePositive(duration) {
+		return 0
+	}
+	seconds := math.Round(duration)
+	minimum, maximum, ok := SeedanceDurationRange(model)
+	// Tokon 的整秒成片可能带亚秒封装尾差；只在 100ms 内归到相邻整秒。
+	if !ok || seconds < float64(minimum) || seconds > float64(maximum) || math.Abs(duration-seconds) > 0.1 {
+		return 0
+	}
+	return int64(seconds)
 }
 
 func resultUsageTokens(result ProviderResult, totalOnly bool) int64 {

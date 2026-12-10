@@ -19,6 +19,35 @@ func TokonSeedance25FlashProviderAvailable(provider *store.UpstreamProviderRecor
 	return provider != nil && provider.Enabled && provider.APIKeyCiphertext != "" && upstreamurl.IsTokonBase(provider.BaseURL)
 }
 
+func (p Project) legacyTokonFlashUsageShot() int {
+	if p.Status != "reconciliation_required" || p.Error != "provider_usage_missing" {
+		return -1
+	}
+	modelID := p.Brief.VideoModel
+	if request, ok := directGenerationRequest(p); ok {
+		if request.Kind != "video" {
+			return -1
+		}
+		modelID = request.ModelID
+	}
+	model, err := FindModel(p.Models, modelID, "video")
+	if err != nil || model.Adapter != "ark" || !model.IsTokonSeedance25Flash() || model.EffectiveBillingUnit() != BillingUnitSecond {
+		return -1
+	}
+	for i, shot := range p.Shots {
+		if shot.Status == "succeeded" {
+			continue
+		}
+		// 旧版在下载前就因缺秒数阻塞；只恢复已确认成功且仍未保存的视频。
+		if shot.Status == "reconciliation_required" && shot.Error == p.Error && shot.Stage == "video" &&
+			shot.ReservationID != "" && providerTaskID(shot.VideoTaskID) != "" && ValidURL(shot.ResultURL) && shot.OutputAssetID == "" {
+			return i
+		}
+		break
+	}
+	return -1
+}
+
 func (s *Service) storeVideoOutput(ctx context.Context, team, rawURL, taskID string, model Model) (Asset, error) {
 	fetch := s.Blobs.Client.Do
 	// Tokon 的视频内容地址只标识任务，匿名读取会返回 401。普通签名地址可独立下载，不依赖渠道继续可用。

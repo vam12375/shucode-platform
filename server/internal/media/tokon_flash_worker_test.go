@@ -18,13 +18,20 @@ import (
 func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 	for _, test := range []struct {
 		name, durationField string
+		measured            float64
 		seconds             int64
 		manual              bool
+		legacy              bool
 	}{
-		{name: "provider duration", durationField: `,"duration":4`, seconds: 4},
-		{name: "missing duration", seconds: 7, manual: true},
-		{name: "out of range duration", durationField: `,"duration":31`, seconds: 7, manual: true},
-		{name: "fractional duration", durationField: `,"duration":5.5`, seconds: 7, manual: true},
+		{name: "provider duration", durationField: `,"duration":4`, measured: 7, seconds: 4},
+		{name: "missing duration", measured: 6.98, seconds: 7},
+		{name: "out of range duration", durationField: `,"duration":31`, measured: 7, seconds: 7},
+		{name: "fractional duration", durationField: `,"duration":5.5`, measured: 7, seconds: 7},
+		{name: "unreadable duration", durationField: `,"duration":"unavailable"`, measured: 7, seconds: 7},
+		{name: "legacy reconciliation", measured: 30.08, seconds: 30, legacy: true},
+		{name: "no valid evidence", measured: 31, seconds: 7, manual: true},
+		{name: "ambiguous measured duration", measured: 6.80, seconds: 7, manual: true},
+		{name: "probe failure", seconds: 7, manual: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := setup(t)
@@ -40,6 +47,16 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 			video, err := os.ReadFile("testdata/blue.mp4")
 			if err != nil {
 				t.Fatal(err)
+			}
+			f.s.ReferenceProbe = func(_ context.Context, localPath string) (ReferenceMetadata, error) {
+				data, readErr := os.ReadFile(localPath)
+				if readErr != nil || !bytes.Equal(data, video) {
+					t.Fatalf("probe did not receive the archived result: %v", readErr)
+				}
+				if test.measured == 0 {
+					return ReferenceMetadata{}, errors.New("fixture probe failed")
+				}
+				return ReferenceMetadata{DurationSeconds: test.measured, Width: 1280, Height: 720}, nil
 			}
 			model := Model{
 				ID: "tokon-seedance-2.5-flash-720p", Name: "Tokon Seedance 2.5 Flash", Kind: "video",
@@ -57,6 +74,7 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 
 			const taskID = "task-flash-fixture"
 			const outputURL = base + "/v1/videos/" + taskID + "/content"
+			const requestedSeconds = 30
 			tailURL := f.server.URL + "/result.png"
 			var submits, polls, downloads int
 			client := &http.Client{Transport: referenceTransport(func(r *http.Request) (*http.Response, error) {
@@ -72,7 +90,7 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 						Duration        int    `json:"duration"`
 						ReturnLastFrame bool   `json:"return_last_frame"`
 					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != model.UpstreamModel || body.Duration != 5 || !body.ReturnLastFrame {
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != model.UpstreamModel || body.Duration != requestedSeconds || !body.ReturnLastFrame {
 						t.Errorf("unexpected upstream submit %+v, %v", body, err)
 					}
 					response.Body = io.NopCloser(bytes.NewBufferString(`{"id":"` + taskID + `"}`))
@@ -99,23 +117,48 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 			lastFrame := true
 			req := CanvasRequest{
 				Kind: "video", ModelID: model.ID, ReferenceMode: "frames", Prompt: "slow pan",
-				Resolution: "720p", AspectRatio: "16:9", Duration: 5, Count: 1, ReturnLastFrame: &lastFrame,
-				ExpectedQuoteMicro: 5 * model.PriceMicro, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture",
+				Resolution: "720p", AspectRatio: "16:9", Duration: requestedSeconds, Count: 1, ReturnLastFrame: &lastFrame,
+				ExpectedQuoteMicro: requestedSeconds * model.PriceMicro, BoardID: "board", NodeID: "node", WorkspacePath: "/fixture",
 			}
 			project, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), req)
 			if err != nil {
 				t.Fatal(err)
 			}
+			f.s.Tick(ctx)
+			project = current(t, f, project)
+			reservationID := project.Shots[0].ReservationID
+			if reservationID == "" || project.Shots[0].VideoTaskID != taskID || submits != 1 || polls != 0 {
+				t.Fatalf("original task was not recorded: %+v", project.Shots[0])
+			}
+			wantPolls := 1
+			if test.legacy {
+				wantPolls = 0
+				project, err = f.s.Mutate(ctx, f.team, project.ID, project.Version, func(p *Project) error {
+					p.Status, p.Error = "reconciliation_required", "provider_usage_missing"
+					shot := &p.Shots[0]
+					shot.Status, shot.Error = p.Status, p.Error
+					shot.ResultURL, shot.LastFrameResultURL = outputURL, tailURL
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			for range 7 {
 				f.s.Tick(ctx)
 			}
 			project = current(t, f, project)
+			archivedAssetID := project.Shots[0].OutputAssetID
+			if archivedAssetID == "" || submits != 1 || polls != wantPolls || downloads != 1 || f.imageDownloads.Load() != 2 {
+				t.Fatalf("original result was not archived once with a tail retry: %s, submits=%d polls=%d downloads=%d tail attempts=%d",
+					project.Status, submits, polls, downloads, f.imageDownloads.Load())
+			}
 			if test.manual {
 				shot := project.Shots[0]
 				if project.Status != "reconciliation_required" || shot.Error != "provider_usage_missing" ||
-					shot.ReservationID == "" || shot.VideoTaskID != taskID || shot.ResultURL != outputURL || shot.LastFrameResultURL != tailURL ||
-					project.ChargedMicro != 0 || submits != 1 || polls != 1 || downloads != 0 {
-					t.Fatalf("invalid usage did not pause the original task: %s %+v", project.Status, shot)
+					shot.ReservationID != reservationID || shot.VideoTaskID != taskID || shot.ResultURL != outputURL || shot.LastFrameResultURL != tailURL ||
+					project.ChargedMicro != 0 {
+					t.Fatalf("invalid duration did not keep the original task in reconciliation: %s %+v", project.Status, shot)
 				}
 				usage, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team})
 				if err != nil || len(usage) != 0 {
@@ -145,12 +188,12 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 				project = current(t, f, project)
 			}
 			charge := test.seconds * model.PriceMicro
-			if project.Status != "completed" || project.OutputAssetID == "" || project.Shots[0].LastFrameAssetID == "" ||
-				project.ChargedMicro != charge || submits != 1 || polls != 1 || downloads != 1 {
+			if project.Status != "completed" || project.OutputAssetID != archivedAssetID || project.Shots[0].LastFrameAssetID == "" ||
+				project.ChargedMicro != charge || submits != 1 || polls != wantPolls || downloads != 1 || f.imageDownloads.Load() != 2 {
 				t.Fatalf("unexpected settled task: status=%s charge=%d submits=%d polls=%d downloads=%d", project.Status, project.ChargedMicro, submits, polls, downloads)
 			}
 			usage, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team})
-			if err != nil || len(usage) != 1 || usage[0].CreditsMicro != charge || usage[0].PriceSnapshot == nil ||
+			if err != nil || len(usage) != 1 || usage[0].RequestID != "media:"+reservationID || usage[0].CreditsMicro != charge || usage[0].PriceSnapshot == nil ||
 				usage[0].PriceSnapshot.Sale.Quantity != test.seconds || usage[0].PriceSnapshot.Cost.EstimatedMicro == nil ||
 				*usage[0].PriceSnapshot.Cost.EstimatedMicro != test.seconds*model.CostMicro {
 				t.Fatalf("wrong verified-second usage: %+v, %v", usage, err)
