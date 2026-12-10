@@ -46,9 +46,17 @@ const ASYNC_IMAGE_MODELS = new Set([
   "gpt-image-2.5-sunburst",
 ]);
 
-export interface ImageReconciliationProject {
+interface ReconciliationGeneration {
+  kind: string;
+  modelId: string;
+  resolution?: string;
+  duration?: number;
+}
+
+export interface MediaReconciliationProject {
   brief?: { imageModel?: string; videoModel?: string };
-  canvas?: { kind: string; modelId: string };
+  canvas?: ReconciliationGeneration;
+  agentGeneration?: ReconciliationGeneration;
   models?: readonly {
     id: string;
     kind: string;
@@ -57,20 +65,23 @@ export interface ImageReconciliationProject {
   }[];
 }
 
-export function hasMagiVideoReconciliation(
-  project: ImageReconciliationProject,
-): boolean {
+export function outputSecondsReconciliationProvider(
+  project: MediaReconciliationProject,
+): "ToAPIs" | "Tokon" | undefined {
   // 只能依据制作单冻结的 SKU 判断，避免当前目录变更后把旧账单按错模型核对。
-  const modelID = project.canvas
-    ? project.canvas.kind === "video" ? project.canvas.modelId : undefined
+  const request = project.canvas ?? project.agentGeneration;
+  const modelID = request
+    ? request.kind === "video" ? request.modelId : undefined
     : project.brief?.videoModel;
-  if (!modelID) return false;
+  if (!modelID) return;
   const model = project.models?.find((item) => item.id === modelID);
-  return model?.kind === "video" && model.adapter === "toapis" && model.upstreamModel === "magi-2";
+  if (model?.kind !== "video") return;
+  if (model.adapter === "toapis" && model.upstreamModel === "magi-2") return "ToAPIs";
+  if (model.adapter === "ark" && model.upstreamModel === "seedance-2.5-flash") return "Tokon";
 }
 
 export function hasAsyncImageReconciliation(
-  project: ImageReconciliationProject,
+  project: MediaReconciliationProject,
 ): boolean {
   // 恢复能力必须来自本次已冻结的 SKU，不能随当前模型目录变化或误用另一个图片型号。
   const modelID = project.canvas
@@ -112,10 +123,10 @@ export function defaultReconciliationOutcome(
 
 export function reconciliationValueLabel(
   outcome: ReconciliationOutcome | "",
-  magiVideo = false,
+  usesOutputSeconds = false,
 ): string {
   if (outcome === "video_task") return "视频 Task ID";
-  if (outcome === "video_usage") return magiVideo ? "供应商确认的实际输出秒数" : "供应商确认的实际 token 数";
+  if (outcome === "video_usage") return usesOutputSeconds ? "供应商确认的实际输出秒数" : "供应商确认的实际 token 数";
   if (outcome === "image_task") return "图片 Task ID";
   if (outcome === "image_result") return "图片结果 URL";
   if (outcome === "narration_result") return "全片独白音频 URL";
@@ -124,10 +135,10 @@ export function reconciliationValueLabel(
 
 export function reconciliationValuePlaceholder(
   outcome: ReconciliationOutcome | "",
-  magiVideo = false,
+  usesOutputSeconds = false,
 ): string {
   if (outcome === "video_task") return "供应商返回的视频任务 ID";
-  if (outcome === "video_usage") return magiVideo ? "例如 5（4–30 秒）" : "例如 108900";
+  if (outcome === "video_usage") return usesOutputSeconds ? "例如 5（4–30 秒）" : "例如 108900";
   if (outcome === "image_task") return "供应商返回的图片任务 ID";
   if (outcome === "image_result") return "可直接下载的图片结果地址";
   if (outcome === "narration_result") return "经供应商核实可直接下载的音频结果地址";

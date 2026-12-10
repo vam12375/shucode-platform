@@ -15,13 +15,13 @@ import { Chip, Notice } from "../components/StatusChip.js";
 import {
   defaultReconciliationOutcome,
   hasAsyncImageReconciliation,
-  hasMagiVideoReconciliation,
   isReconciliationOutcomeForStage,
+  outputSecondsReconciliationProvider,
   pendingMediaChargeMicro,
   reconciliationOptionsForStage,
   reconciliationValueLabel,
   reconciliationValuePlaceholder,
-  type ImageReconciliationProject,
+  type MediaReconciliationProject,
   type ReconciliationOutcome,
 } from "../media-reconciliation.js";
 import { formatShanghaiTime } from "../time.js";
@@ -37,7 +37,7 @@ interface PendingShot {
   chargedMicro?: number;
 }
 
-interface PendingProject extends ImageReconciliationProject {
+interface PendingProject extends MediaReconciliationProject {
   narration?: { status: string; requestId: string };
   id: string;
   teamId: string;
@@ -108,17 +108,19 @@ function ReconcileDrawer({
   onDone: () => void;
 }) {
   const asyncImage = hasAsyncImageReconciliation(row.project);
-  const magiVideo = hasMagiVideoReconciliation(row.project);
-  const stage = row.shot.usagePending || (magiVideo && row.shot.error === "provider_usage_missing") ? "video_usage" : row.shot.stage;
+  const secondsProvider = outputSecondsReconciliationProvider(row.project);
+  const usesOutputSeconds = Boolean(secondsProvider);
+  const stage = row.shot.usagePending || (usesOutputSeconds && row.shot.error === "provider_usage_missing") ? "video_usage" : row.shot.stage;
   const [outcome, setOutcome] = useState<ReconciliationOutcome | "">(() =>
     defaultReconciliationOutcome(stage, asyncImage),
   );
   const [value, setValue] = useState("");
-  const [tokens, setTokens] = useState("");
+  const [usage, setUsage] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { project, shot } = row;
+  const generation = project.canvas ?? project.agentGeneration;
   const narration = shot.stage === "narration";
   const itemLabel = narration ? "全片独白" : `镜头 ${row.index + 1}`;
   const outcomeOptions = reconciliationOptionsForStage(stage, asyncImage);
@@ -138,9 +140,9 @@ function ReconcileDrawer({
       setError("任务阶段缺失或核对结果与阶段不匹配，无法提交。");
       return;
     }
-    const usageValue = outcome === "video_usage" ? Number(tokens) : 0;
-    if (outcome === "video_usage" && (!Number.isSafeInteger(usageValue) || (magiVideo ? usageValue < 4 || usageValue > 30 : usageValue <= 0))) {
-      setError(magiVideo ? "请填写供应商确认的实际输出秒数（4–30 的整数）。" : "请填写供应商确认的大于 0 的实际 token 数。");
+    const usageValue = outcome === "video_usage" ? Number(usage) : 0;
+    if (outcome === "video_usage" && (!Number.isSafeInteger(usageValue) || (usesOutputSeconds ? usageValue < 4 || usageValue > 30 : usageValue <= 0))) {
+      setError(usesOutputSeconds ? "请填写供应商确认的实际输出秒数（4–30 的整数）。" : "请填写供应商确认的大于 0 的实际 token 数。");
       return;
     }
     setBusy(true);
@@ -153,8 +155,8 @@ function ReconcileDrawer({
           shot: row.index,
           outcome,
           value: outcome === "video_usage" || outcome === "narration_not_accepted" || outcome === "not_accepted" ? "" : value,
-          tokens: magiVideo ? 0 : usageValue,
-          ...(magiVideo && outcome === "video_usage" ? { outputSeconds: usageValue } : {}),
+          tokens: usesOutputSeconds ? 0 : usageValue,
+          ...(usesOutputSeconds && outcome === "video_usage" ? { outputSeconds: usageValue } : {}),
           reason,
         }),
       });
@@ -210,14 +212,14 @@ function ReconcileDrawer({
             </p> : <p className="readout drawer-note">配音请求 <b>{project.narration?.requestId}</b> · {project.brief.duration}s</p>}
             {!narration ? <p className="readout drawer-note">
               {shot.stage === "image" ? "图片模型" : "视频模型"}{" "}
-              <b>{project.canvas?.modelId || (shot.stage === "image" ? project.brief.imageModel || "—" : project.brief.videoModel)}</b> · {project.brief.resolution} ·{" "}
-              {project.brief.duration}s
+              <b>{generation?.modelId || (shot.stage === "image" ? project.brief.imageModel || "—" : project.brief.videoModel)}</b> · {generation?.resolution ?? project.brief.resolution} ·{" "}
+              {generation?.duration ?? project.brief.duration}s
             </p> : null}
           </section>
 
           <form className="form-stack" onSubmit={(event) => void submit(event)}>
             <Notice>
-              {stage === "video_usage" ? (magiVideo ? "请核实 ToAPIs 确认的实际输出秒数（4–30 秒）。平台按冻结费率结算后交付视频。" : "视频已交付。请按原任务核实实际 token 数，平台将按冻结费率结算一次。") : narration ? "请按配音请求 ID 核实供应商记录。补录的音频须对应同一完整脚本；平台验证后复用该音轨继续制作，不重新提交配音。配音是平台后期基础设施，本入口不新增客户扣费。" : "这是上游提交结果未知时的管理员异常恢复入口。本阶段尚未结算且不占余额；请先核实供应商记录。正常生成成功后由平台自动结算，普通用户无需核对，也不要重新发起生成。"}
+              {stage === "video_usage" ? (secondsProvider ? `请核实 ${secondsProvider} 确认的实际输出秒数（4–30 秒）。平台按冻结费率结算后交付视频。` : "视频已交付。请按原任务核实实际 token 数，平台将按冻结费率结算一次。") : narration ? "请按配音请求 ID 核实供应商记录。补录的音频须对应同一完整脚本；平台验证后复用该音轨继续制作，不重新提交配音。配音是平台后期基础设施，本入口不新增客户扣费。" : "这是上游提交结果未知时的管理员异常恢复入口。本阶段尚未结算且不占余额；请先核实供应商记录。正常生成成功后由平台自动结算，普通用户无需核对，也不要重新发起生成。"}
             </Notice>
             {!stageSupported ? (
               <Notice tone="stop" k="无法恢复">
@@ -247,19 +249,19 @@ function ReconcileDrawer({
               </Notice>
             ) : outcome === "video_usage" ? (
               <label className="field">
-                <span className="field-label">{reconciliationValueLabel(outcome, magiVideo)}</span>
+                <span className="field-label">{reconciliationValueLabel(outcome, usesOutputSeconds)}</span>
                 <input
                   className="input num"
                   type="number"
                   inputMode="numeric"
-                  min={magiVideo ? 4 : 1}
-                  max={magiVideo ? 30 : undefined}
+                  min={usesOutputSeconds ? 4 : 1}
+                  max={usesOutputSeconds ? 30 : undefined}
                   step={1}
                   required
                   autoFocus
-                  value={tokens}
-                  placeholder={reconciliationValuePlaceholder(outcome, magiVideo)}
-                  onChange={(event) => setTokens(event.target.value)}
+                  value={usage}
+                  placeholder={reconciliationValuePlaceholder(outcome, usesOutputSeconds)}
+                  onChange={(event) => setUsage(event.target.value)}
                 />
               </label>
             ) : outcome ? (

@@ -8,7 +8,7 @@ import * as reconciliation from "../src/media-reconciliation.ts";
 import {
   defaultReconciliationOutcome,
   hasAsyncImageReconciliation,
-  hasMagiVideoReconciliation,
+  outputSecondsReconciliationProvider,
   isReconciliationOutcomeForStage,
   pendingMediaChargeMicro,
   reconciliationOptionsForStage,
@@ -86,12 +86,23 @@ test("only an exact frozen ToAPIs image SKU enables asynchronous image recovery"
   assert.equal(hasAsyncImageReconciliation({ brief: { imageModel: "ark-image" }, models: [frozen, { ...frozen, id: "ark-image", adapter: "ark" }] }), false);
 });
 
-test("only the frozen ToAPIs MAGI-2 video SKU uses output-second reconciliation", () => {
-  const frozen = { id: "magi-sku", kind: "video", adapter: "toapis", upstreamModel: "magi-2" };
-  assert.equal(hasMagiVideoReconciliation({ brief: { videoModel: frozen.id }, models: [frozen] }), true);
-  assert.equal(hasMagiVideoReconciliation({ canvas: { kind: "video", modelId: frozen.id }, models: [frozen] }), true);
-  assert.equal(hasMagiVideoReconciliation({ brief: { videoModel: frozen.id }, models: [{ ...frozen, adapter: "ark" }] }), false);
-  assert.equal(hasMagiVideoReconciliation({ brief: { videoModel: frozen.id }, models: [{ ...frozen, upstreamModel: "seedance-2-5" }] }), false);
+const outputSecondsModels = [
+  ["ToAPIs", { id: "magi-sku", kind: "video", adapter: "toapis", upstreamModel: "magi-2" }],
+  ["Tokon", { id: "tokon-flash-sku", kind: "video", adapter: "ark", upstreamModel: "seedance-2.5-flash" }],
+];
+
+test("only the exact frozen MAGI-2 and Tokon Flash video SKUs use output-second reconciliation", () => {
+  for (const [provider, model] of outputSecondsModels) {
+    const brief = { videoModel: model.id };
+    assert.equal(outputSecondsReconciliationProvider({ brief, models: [model] }), provider);
+    assert.equal(outputSecondsReconciliationProvider({ canvas: { kind: "video", modelId: model.id }, models: [model] }), provider);
+    assert.equal(outputSecondsReconciliationProvider({ agentGeneration: { kind: "video", modelId: model.id }, models: [model] }), provider);
+    for (const invalid of [
+      { adapter: model.adapter === "ark" ? "toapis" : "ark" },
+      { upstreamModel: "doubao-seedance-2-5-flash-261115" },
+      { kind: "image" }, { id: "another-sku" },
+    ]) assert.equal(outputSecondsReconciliationProvider({ brief, models: [{ ...model, ...invalid }] }), undefined);
+  }
   assert.equal(reconciliationValueLabel("video_usage", true), "供应商确认的实际输出秒数");
   assert.equal(reconciliationValuePlaceholder("video_usage", true), "例如 5（4–30 秒）");
 });
@@ -313,27 +324,41 @@ test("delivered video remains available for verified usage only", async () => {
   });
 });
 
-test("MAGI-2 recovery records output seconds instead of tokens", async () => {
-  const project = projectFixture();
-  project.status = "reconciliation_required";
-  project.brief.videoModel = "magi-sku";
-  project.models = [{ id: "magi-sku", kind: "video", adapter: "toapis", upstreamModel: "magi-2" }];
-  project.shots = [{ status: "reconciliation_required", stage: "video", error: "provider_usage_missing" }];
-  const ui = await mountProject(project);
-  nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
-  let tree = ui.render();
-  const select = nodes(tree, (node) => node.type === "Select")[0];
-  assert.deepEqual(Array.from(select.props.options, (option) => option.value), ["video_usage"]);
-  assert.match(nodeText(tree), /实际输出秒数/);
-  const input = nodes(tree, (node) => node.type === "input")[0];
-  assert.equal(input.props.max, 30);
-  input.props.onChange({ target: { value: "7" } });
-  nodes(tree, (node) => node.type === "textarea")[0].props.onChange({ target: { value: "已核实 MAGI 输出秒数" } });
-  tree = ui.render();
-  nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-  await ui.settle();
-  const call = ui.calls.find(({ options }) => options);
-  assert.deepEqual(JSON.parse(call.options.body), {
-    version: 7, shot: 0, outcome: "video_usage", value: "", tokens: 0, outputSeconds: 7, reason: "已核实 MAGI 输出秒数",
+for (const [provider, model] of outputSecondsModels) {
+  test(`${provider} ${model.upstreamModel} recovery records actual output seconds`, async () => {
+    const project = projectFixture();
+    project.status = "reconciliation_required";
+    if (provider === "Tokon") {
+      project.brief = { product: "", videoModel: "", resolution: "", duration: 0 };
+      project.agentGeneration = { kind: "video", modelId: model.id, resolution: "720p", duration: 15 };
+    } else {
+      project.brief.videoModel = model.id;
+    }
+    project.models = [model];
+    project.shots = [{ status: "reconciliation_required", stage: "video", error: "provider_usage_missing" }];
+    const ui = await mountProject(project);
+    nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+    let tree = ui.render();
+    const select = nodes(tree, (node) => node.type === "Select")[0];
+    assert.deepEqual(Array.from(select.props.options, (option) => option.value), ["video_usage"]);
+    assert.match(nodeText(tree), new RegExp(`${provider} 确认的实际输出秒数`));
+    if (provider === "Tokon") assert.match(nodeText(tree), /tokon-flash-sku · 720p · 15s/);
+    const input = nodes(tree, (node) => node.type === "input")[0];
+    assert.deepEqual([input.props.min, input.props.max], [4, 30]);
+    input.props.onChange({ target: { value: "31" } });
+    const reason = `已核实 ${provider} 输出秒数`;
+    nodes(tree, (node) => node.type === "textarea")[0].props.onChange({ target: { value: reason } });
+    const submit = () => nodes(ui.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+    submit();
+    tree = await ui.settle();
+    assert.match(nodeText(tree), /4–30 的整数/);
+    assert.equal(ui.calls.some(({ options }) => options), false);
+    nodes(tree, (node) => node.type === "input")[0].props.onChange({ target: { value: "7" } });
+    submit();
+    await ui.settle();
+    const call = ui.calls.find(({ options }) => options);
+    assert.deepEqual(JSON.parse(call.options.body), {
+      version: 7, shot: 0, outcome: "video_usage", value: "", tokens: 0, outputSeconds: 7, reason,
+    });
   });
-});
+}

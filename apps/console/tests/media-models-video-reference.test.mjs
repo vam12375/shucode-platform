@@ -1385,12 +1385,62 @@ test("TokenEasy Flash preset requires a matching enabled relay", async () => {
 });
 
 const tokonProvider = { id: "neptune", name: "Neptune", baseUrl: "https://tokon.tech", enabled: true };
+const tokonFlashProvider = {
+  id: "flash-provider", name: "Tokon Seedance9折Neptune Flash", baseUrl: "https://tokon.tech/v1", enabled: false,
+};
 const otherVideoProviders = [
   provider,
   { ...tokonProvider, id: "disabled", enabled: false },
   { ...tokonProvider, id: "proxy", baseUrl: "https://tokon.tech/proxy/v3" },
   { ...tokonProvider, id: "other", baseUrl: "https://tokon.tech.example" },
 ];
+
+test("Tokon Flash can be staged with its dedicated channel and exact second-based prices", async () => {
+  const channels = [tokonProvider, tokonFlashProvider];
+  const f = await mountModels([], channels);
+  let tree = clickPreset(f, "Tokon Seedance 2.5 Flash");
+  const flashField = (label) => nodes(tree, (node) => [node.props?.ariaLabel, node.props?.["aria-label"]].includes(`模型 Tokon Seedance 2.5 Flash ${label}`))[0];
+  assert.deepEqual(Array.from(flashField("上游供应商").props.options, ({ value }) => value), ["", tokonFlashProvider.id]);
+  assert.equal(flashField("480p 添加路由"), undefined);
+  assert.deepEqual(Array.from(flashField("720p 计费单位").props.options, ({ value }) => value), ["second"]);
+  assert.equal(flashField("720p 售价").props.value, "1.27748572");
+  assert.match(nodeText(tree), /参考视频与普通视频使用同档每输出秒价格/);
+  assert.equal(flashField("720p 输入视频 Token 售价 credit/1M token"), undefined);
+  flashField("720p 售价").props.onChange({ target: { value: "1.3" } });
+  tree = clickPreset(f, "Tokon Seedance 2.5", f.render());
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
+  const flash = saved.filter((tier) => tier.upstreamModel === "seedance-2.5-flash");
+  assert.deepEqual(flash.map((tier) => [tier.id, tier.resolutions[0], tier.costMicro, tier.priceMicro]), [
+    ["tokon-seedance-2.5-flash-480p", "480p", 39_775_050, 56_821_500],
+    ["tokon-seedance-2.5-flash-720p", "720p", 89_424_000, 130_000_000],
+  ]);
+  for (const tier of flash) {
+    assert.equal(tier.providerId, tokonFlashProvider.id);
+    assert.equal(tier.adapter, "ark");
+    assert.equal(tier.billingUnit ?? "second", "second");
+    assert.deepEqual([tier.minDuration, tier.maxDuration, tier.generateAudio], [4, 30, true]);
+    assert.deepEqual(tier.videoReference, {
+      maxDurationSeconds: 30, maxImages: 8, maxAudioSeconds: 30,
+      costMicro: tier.costMicro, priceMicro: tier.priceMicro,
+      tokenCostMicroPerMillion: 0, tokenPriceMicroPerMillion: 0,
+    });
+  }
+  assert.equal(saved.filter((tier) => tier.providerId === tokonProvider.id).length, 3);
+  const [draft] = output.draftsFromJson(JSON.stringify(flash));
+  assert.deepEqual(JSON.parse(JSON.stringify(output.toApiModel(draft))), flash[0]);
+  assert.match(output.validateDrafts([{ ...draft, providerId: tokonProvider.id }], channels), /专用视频渠道/);
+  assert.match(output.validateDrafts([{ ...draft, routes: [{ providerId: tokonFlashProvider.id, priority: "100", weight: "1", enabled: true }] }], channels), /单一上游供应商/);
+  assert.match(output.validateDrafts([{ ...draft, resolutions: ["1080p"] }], channels), /仅支持 480p 或 720p/);
+  assert.match(output.validateDrafts([{ ...draft, billingUnit: "token" }], channels), /使用按秒计费/);
+});
+
+test("Tokon Flash does not use another Tokon group or a similar origin", async () => {
+  const f = await mountModels([], [tokonProvider, { ...tokonFlashProvider, baseUrl: "https://tokon.tech.example/v1" }]);
+  const tree = clickPreset(f, "Tokon Seedance 2.5 Flash");
+  assert.equal(nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.disabled, true);
+});
 
 test("Tokon presets keep 2.0 on token and price 2.5 by output second", async () => {
   const f = await mountModels([], [...otherVideoProviders, tokonProvider]);
