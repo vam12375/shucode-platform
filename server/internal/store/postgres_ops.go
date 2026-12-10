@@ -58,6 +58,38 @@ func (s *PostgresStore) ListUpstreamRoutes(ctx context.Context, modelID string, 
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) ModelProtocolBindings(ctx context.Context, modelIDs []string) (map[string][]ModelProtocolBinding, error) {
+	// 路由池优先于旧单绑定，包括仅有停用路由的池。所有协议与密钥来自同一条语句的快照。
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.model_id, COALESCE(r.provider_id, m.upstream_provider_id)::text,
+			COALESCE(r.enabled, true), COALESCE(p.enabled, false),
+			COALESCE(p.protocol, ''), COALESCE(p.api_key_ciphertext, '')
+		FROM platform_models m
+		LEFT JOIN upstream_routes r ON r.model_id = m.model_id
+		LEFT JOIN upstream_providers p ON p.id = COALESCE(r.provider_id, m.upstream_provider_id)
+		WHERE m.model_id = ANY($1::text[])`, modelIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]ModelProtocolBinding)
+	for rows.Next() {
+		var modelID string
+		var providerID *string
+		var b ModelProtocolBinding
+		if err := rows.Scan(&modelID, &providerID, &b.RouteEnabled, &b.ProviderEnabled, &b.Protocol, &b.APIKeyCiphertext); err != nil {
+			return nil, err
+		}
+		if providerID == nil {
+			out[modelID] = nil
+		} else {
+			b.ProviderID = *providerID
+			out[modelID] = append(out[modelID], b)
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) getUpstreamRoute(ctx context.Context, id string) (*UpstreamRouteRecord, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+upstreamRouteCols+`

@@ -330,6 +330,12 @@ func (s *PostgresStore) GetRelease(ctx context.Context, revision int64) (*Releas
 	return scanRelease(rows)
 }
 
+func (s *PostgresStore) GetActiveReleaseRevision(ctx context.Context) (*int64, error) {
+	var revision *int64
+	err := s.pool.QueryRow(ctx, `SELECT (SELECT revision FROM builtin_releases WHERE is_active LIMIT 1)`).Scan(&revision)
+	return revision, err
+}
+
 func (s *PostgresStore) GetActiveRelease(ctx context.Context) (*ReleaseRecord, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+releaseCols+` FROM builtin_releases WHERE is_active LIMIT 1`)
 	if err != nil {

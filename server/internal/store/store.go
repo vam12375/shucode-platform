@@ -134,6 +134,7 @@ type PlatformStore interface {
 	InsertRelease(ctx context.Context, input InsertReleaseInput) (*ReleaseRecord, error)
 	ListReleases(ctx context.Context) ([]ReleaseRecord, error)
 	GetRelease(ctx context.Context, revision int64) (*ReleaseRecord, error)
+	GetActiveReleaseRevision(ctx context.Context) (*int64, error)
 	GetActiveRelease(ctx context.Context) (*ReleaseRecord, error)
 	ActivateRelease(ctx context.Context, revision int64) (*ReleaseRecord, error)
 	GetMaxReleaseRevision(ctx context.Context) (*int64, error)
@@ -163,6 +164,7 @@ type PlatformStore interface {
 	RecoverUpstreamProvider(ctx context.Context, id string, at time.Time) (bool, error)
 
 	// ---- upstream routes(渠道池) ----
+	ModelProtocolBindings(ctx context.Context, modelIDs []string) (map[string][]ModelProtocolBinding, error)
 	ListUpstreamRoutes(ctx context.Context, modelID string, includeDisabled bool) ([]UpstreamRouteRecord, error)
 	CreateUpstreamRoute(ctx context.Context, input CreateUpstreamRouteInput) (*UpstreamRouteRecord, error)
 	UpdateUpstreamRoute(ctx context.Context, id string, patch UpdateUpstreamRoutePatch) (*UpstreamRouteRecord, error)

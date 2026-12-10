@@ -43,17 +43,7 @@ func registerClientConfigRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
-		forceRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyForceUpdate)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
 		pluginRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyPluginStoreOrder)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		active, err := deps.Store.GetActiveRelease(ctx)
 		if err != nil {
 			internalError(c, deps, err)
 			return
@@ -68,13 +58,26 @@ func registerClientConfigRoutes(router *gin.Engine, deps *Deps) {
 		// 更新清单仍是 stub 时，即使数据库里残留旧配置也不下发给客户端：
 		// 否则客户端会被要求升级却拉不到安装包。
 		if deps.Env.ReleaseManifestEnabled {
+			forceRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyForceUpdate)
+			if err != nil {
+				internalError(c, deps, err)
+				return
+			}
 			if force, err := jsonDecode(forceRaw); err == nil {
 				input.ForceUpdateMinimalVersion = readForceUpdateMinimalVersion(force)
 			}
 		}
 		// 客户端 download 边界只接受 https 绝对地址;非 https(本地开发)不下发。
-		if active != nil && strings.HasPrefix(deps.Env.ReleaseBaseURL, "https://") {
-			input.BuiltinReleaseURL = contracts.BuildBuiltinReleaseDownloadURL(deps.Env.ReleaseBaseURL, float64(active.Revision))
+		if strings.HasPrefix(deps.Env.ReleaseBaseURL, "https://") {
+			// 公开配置只需要版本号；读取完整 Release 会重复传输整份内置模型规则。
+			revision, err := deps.Store.GetActiveReleaseRevision(ctx)
+			if err != nil {
+				internalError(c, deps, err)
+				return
+			}
+			if revision != nil {
+				input.BuiltinReleaseURL = contracts.BuildBuiltinReleaseDownloadURL(deps.Env.ReleaseBaseURL, float64(*revision))
+			}
 		}
 		c.Header("Cache-Control", "no-cache")
 		c.JSON(200, contracts.BuildClientConfigsEnvelope(input))
@@ -203,15 +206,20 @@ func registerUserConfigRoutes(router *gin.Engine, deps *Deps) {
 				BaseURL: deps.Env.GatewayAPIBaseURL,
 			},
 		}
+		allowedIDs := make([]string, 0, len(models))
 		for _, model := range models {
-			if !store.TeamModelAllowed(policy, model.ModelID) {
-				continue
+			if store.TeamModelAllowed(policy, model.ModelID) {
+				allowedIDs = append(allowedIDs, model.ModelID)
 			}
-			protocol, available, err := gatewayProtocolForModel(ctx, deps, model)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
+		}
+		// 按授权模型一次读取路由与渠道。原来每个模型和每条路由都会重复往返数据库。
+		protocols, err := gatewayModelProtocols(ctx, deps, allowedIDs)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		for _, model := range models {
+			protocol, available := protocols[model.ModelID]
 			if !available {
 				continue
 			}
@@ -253,72 +261,61 @@ func registerUserConfigRoutes(router *gin.Engine, deps *Deps) {
 }
 
 func gatewayProtocolForModel(ctx context.Context, deps *Deps, model store.PlatformModelRecord) (store.UpstreamProtocol, bool, error) {
-	routes, err := deps.Store.ListUpstreamRoutes(ctx, model.ModelID, true)
-	if err != nil {
-		return "", false, err
-	}
-	if len(routes) > 0 {
-		providers := make(map[string]*store.UpstreamProviderRecord, len(routes))
-		var selectedProtocol store.UpstreamProtocol
-		for _, route := range routes {
-			if !route.Enabled {
-				continue
-			}
-			provider, err := deps.Store.GetUpstreamProvider(ctx, route.ProviderID)
-			if err != nil {
-				return "", false, err
-			}
-			if provider == nil || !isSupportedGatewayProtocol(provider.Protocol) {
-				// 协议一致性先覆盖完整启用路由池，不能让损坏凭据掩盖历史混合配置。
-				return "", false, nil
-			}
-			if selectedProtocol != "" && selectedProtocol != provider.Protocol {
-				return "", false, nil
-			}
-			selectedProtocol = provider.Protocol
-			providers[route.ProviderID] = provider
-		}
+	protocols, err := gatewayModelProtocols(ctx, deps, []string{model.ModelID})
+	protocol, available := protocols[model.ModelID]
+	return protocol, available, err
+}
 
-		selectedProtocol = ""
-		for _, route := range routes {
-			if !route.Enabled {
+func gatewayModelProtocols(ctx context.Context, deps *Deps, modelIDs []string) (map[string]store.UpstreamProtocol, error) {
+	if len(modelIDs) == 0 {
+		return nil, nil
+	}
+	bindings, err := deps.Store.ModelProtocolBindings(ctx, modelIDs)
+	if err != nil {
+		return nil, err
+	}
+	defaultProtocol := store.UpstreamProtocol(deps.Env.GatewayAPIType)
+	if !isSupportedGatewayProtocol(defaultProtocol) {
+		defaultProtocol = store.ProtocolOpenAIChatCompletions
+	}
+	protocols := make(map[string]store.UpstreamProtocol, len(bindings))
+	validKeys := make(map[string]bool)
+	for modelID, pool := range bindings {
+		if len(pool) == 0 {
+			protocols[modelID] = defaultProtocol
+			continue
+		}
+		var protocol store.UpstreamProtocol
+		available := false
+		for _, binding := range pool {
+			if !binding.RouteEnabled {
 				continue
 			}
-			provider := providers[route.ProviderID]
-			if provider == nil || !route.ProviderEnabled || !provider.Enabled {
+			// 所有启用路由必须同协议，停用的渠道或损坏的凭据也不能掩盖历史混合池。
+			if !isSupportedGatewayProtocol(binding.Protocol) || (protocol != "" && protocol != binding.Protocol) {
+				available = false
+				break
+			}
+			protocol = binding.Protocol
+			if available || !binding.ProviderEnabled {
 				continue
 			}
-			if _, err := decryptProviderKeyForConfig(deps, provider); err != nil {
-				// 网关会跳过凭据无法解密的渠道，并继续尝试优先级靠后的可用路由。
-				continue
+			valid, checked := validKeys[binding.ProviderID]
+			if !checked {
+				valid = binding.APIKeyCiphertext == ""
+				if !valid && deps.SecretBox != nil {
+					_, err := deps.SecretBox.Decrypt(binding.APIKeyCiphertext)
+					valid = err == nil
+				}
+				validKeys[binding.ProviderID] = valid
 			}
-			selectedProtocol = provider.Protocol
-			break
+			available = valid
 		}
-		if selectedProtocol != "" {
-			return selectedProtocol, true, nil
+		if available {
+			protocols[modelID] = protocol
 		}
-		// 已配置路由池是唯一调度来源；不可用时不能借用旧单绑定或 env 上游。
-		return "", false, nil
 	}
-	if model.UpstreamProviderID != "" {
-		provider, err := deps.Store.GetUpstreamProvider(ctx, model.UpstreamProviderID)
-		if err != nil {
-			return "", false, err
-		}
-		if provider == nil || !provider.Enabled || !isSupportedGatewayProtocol(provider.Protocol) {
-			return "", false, nil
-		}
-		if _, err := decryptProviderKeyForConfig(deps, provider); err != nil {
-			return "", false, nil
-		}
-		return provider.Protocol, true, nil
-	}
-	// 无路由且无模型单绑定时，沿用 Gateway 的 env 单上游及默认协议。
-	if isSupportedGatewayProtocol(store.UpstreamProtocol(deps.Env.GatewayAPIType)) {
-		return store.UpstreamProtocol(deps.Env.GatewayAPIType), true, nil
-	}
-	return store.ProtocolOpenAIChatCompletions, true, nil
+	return protocols, nil
 }
 
 func isSupportedGatewayProtocol(protocol store.UpstreamProtocol) bool {
@@ -328,16 +325,6 @@ func isSupportedGatewayProtocol(protocol store.UpstreamProtocol) bool {
 	default:
 		return false
 	}
-}
-
-func decryptProviderKeyForConfig(deps *Deps, provider *store.UpstreamProviderRecord) (string, error) {
-	if provider.APIKeyCiphertext == "" {
-		return "", nil
-	}
-	if deps.SecretBox == nil {
-		return "", errors.New("平台密钥未配置，无法解析上游凭据")
-	}
-	return deps.SecretBox.Decrypt(provider.APIKeyCiphertext)
 }
 
 // ---- client-credit ----
@@ -444,9 +431,8 @@ func registerClientEventRoutes(router *gin.Engine, deps *Deps) {
 		}
 		c.Writer.Flush()
 
-		pending := []string{}
-		lastPing := time.Now()
-		ticker := time.NewTicker(time.Second)
+		// 事件总线在有变更时唤醒订阅者；空闲连接只需在实际发送心跳时醒来。
+		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -456,12 +442,9 @@ func registerClientEventRoutes(router *gin.Engine, deps *Deps) {
 				if !ok {
 					return
 				}
-				pending = mergeDomains(pending, domains)
-			case <-ticker.C:
-			}
-			if len(pending) > 0 {
-				configDomains := make([]string, 0, len(pending))
-				for _, domain := range pending {
+
+				configDomains := make([]string, 0, len(domains))
+				for _, domain := range domains {
 					if domain != events.DomainPreferences {
 						configDomains = append(configDomains, domain)
 					}
@@ -475,7 +458,7 @@ func registerClientEventRoutes(router *gin.Engine, deps *Deps) {
 						return
 					}
 				}
-				for _, domain := range pending {
+				for _, domain := range domains {
 					if domain != events.DomainPreferences {
 						continue
 					}
@@ -488,29 +471,14 @@ func registerClientEventRoutes(router *gin.Engine, deps *Deps) {
 					}
 				}
 				c.Writer.Flush()
-				pending = []string{}
-			} else if time.Since(lastPing) >= 25*time.Second {
+			case <-ticker.C:
 				if _, err := c.Writer.WriteString("event: ping\ndata: \n\n"); err != nil {
 					return
 				}
 				c.Writer.Flush()
-				lastPing = time.Now()
 			}
 		}
 	})
-}
-
-func mergeDomains(pending, incoming []string) []string {
-	seen := make(map[string]struct{}, len(pending)+len(incoming))
-	out := make([]string, 0, len(pending)+len(incoming))
-	for _, domain := range append(append([]string{}, pending...), incoming...) {
-		if _, exists := seen[domain]; exists {
-			continue
-		}
-		seen[domain] = struct{}{}
-		out = append(out, domain)
-	}
-	return out
 }
 
 // ---- platform-auth(客户端 API + 浏览器页面) ----

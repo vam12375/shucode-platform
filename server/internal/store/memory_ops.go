@@ -51,6 +51,33 @@ func (s *memoryStore) ListUpstreamRoutes(_ context.Context, modelID string, incl
 	return out, nil
 }
 
+func (s *memoryStore) ModelProtocolBindings(_ context.Context, modelIDs []string) (map[string][]ModelProtocolBinding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string][]ModelProtocolBinding, len(modelIDs))
+	for _, id := range modelIDs {
+		if _, exists := s.models[id]; exists {
+			out[id] = nil
+		}
+	}
+	binding := func(id string, enabled bool) ModelProtocolBinding {
+		provider := s.providers[id]
+		return ModelProtocolBinding{ProviderID: id, RouteEnabled: enabled, ProviderEnabled: provider.Enabled,
+			Protocol: provider.Protocol, APIKeyCiphertext: provider.APIKeyCiphertext}
+	}
+	for _, r := range s.upstreamRoutes {
+		if _, requested := out[r.ModelID]; requested {
+			out[r.ModelID] = append(out[r.ModelID], binding(r.ProviderID, r.Enabled))
+		}
+	}
+	for id, routes := range out {
+		if legacyID := s.models[id].UpstreamProviderID; len(routes) == 0 && legacyID != "" {
+			out[id] = []ModelProtocolBinding{binding(legacyID, true)}
+		}
+	}
+	return out, nil
+}
+
 func (s *memoryStore) CreateUpstreamRoute(_ context.Context, input CreateUpstreamRouteInput) (*UpstreamRouteRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

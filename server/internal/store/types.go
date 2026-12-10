@@ -281,6 +281,15 @@ type PlatformModelRecord struct {
 	UpdatedAt   time.Time
 }
 
+// ModelProtocolBinding 只在服务端用于判断配置可下发的协议。无路由池时使用旧单绑定。
+type ModelProtocolBinding struct {
+	ProviderID       string
+	RouteEnabled     bool
+	ProviderEnabled  bool
+	Protocol         UpstreamProtocol
+	APIKeyCiphertext string
+}
+
 // UpstreamRouteRecord:模型的可调度上游路由（渠道池）。
 type UpstreamRouteRecord struct {
 	ID              string

@@ -278,7 +278,7 @@ func TestUserConfigOmitsMixedProtocolAndUnavailableRoutePools(t *testing.T) {
 	f.deps.Store = legacyMixedUserConfigStore{
 		PlatformStore: f.store,
 		modelID:       "model-a",
-		route:         legacyMixedRoute(t, f, "model-a", second.ID, "legacy-responses-route"),
+		route:         store.ModelProtocolBinding{ProviderID: second.ID, Protocol: second.Protocol, RouteEnabled: true, ProviderEnabled: true},
 	}
 
 	firstResponse := requestUserConfig(f, token, "")

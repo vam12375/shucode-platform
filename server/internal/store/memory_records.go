@@ -255,6 +255,17 @@ func (s *memoryStore) GetRelease(_ context.Context, revision int64) (*ReleaseRec
 	return nil, nil
 }
 
+func (s *memoryStore) GetActiveReleaseRevision(_ context.Context) (*int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.releases {
+		if item.IsActive {
+			return &item.Revision, nil
+		}
+	}
+	return nil, nil
+}
+
 func (s *memoryStore) GetActiveRelease(_ context.Context) (*ReleaseRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

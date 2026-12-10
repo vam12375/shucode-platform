@@ -759,6 +759,16 @@ func testUpstreamRoutes(t *testing.T, ctx context.Context, s PlatformStore) {
 	if enabledList, _ := s.ListUpstreamRoutes(ctx, modelID, false); len(enabledList) != 0 {
 		t.Fatalf("停用供应商不应出现在启用列表: %+v", enabledList)
 	}
+	bindings, err := s.ModelProtocolBindings(ctx, []string{modelID, "absent-" + suffix})
+	if err != nil || len(bindings) != 1 || len(bindings[modelID]) != 2 {
+		t.Fatalf("批量协议读取应只返回目标模型关联的两条路由: %v", err)
+	}
+	for _, b := range bindings[modelID] {
+		if b.Protocol != ProtocolOpenAIChatCompletions || b.RouteEnabled != (b.ProviderID == providerA.ID) ||
+			b.ProviderEnabled != (b.ProviderID == providerB.ID) {
+			t.Fatal("批量读取必须保留协议与渠道、路由各自的启用状态")
+		}
+	}
 	enabled := true
 	if _, err := s.UpdateUpstreamProvider(ctx, providerA.ID, UpdateUpstreamProviderPatch{Enabled: &enabled}); err != nil {
 		t.Fatal(err)
@@ -1227,6 +1237,9 @@ func testLoginFlows(t *testing.T, ctx context.Context, s PlatformStore) {
 }
 
 func testReleases(t *testing.T, ctx context.Context, s PlatformStore) {
+	if rev, err := s.GetActiveReleaseRevision(ctx); err != nil || rev != nil {
+		t.Fatalf("初始库不应有活动版本: %v %v", rev, err)
+	}
 	content := []byte(`{"schemaVersion":1,"revision":1,"config":{"providerConfigRules":{"templateRules":[],"providerRules":[]}}}`)
 	first, err := s.InsertRelease(ctx, InsertReleaseInput{Revision: 1, Content: content})
 	if err != nil || !first.IsActive {
@@ -1248,6 +1261,9 @@ func testReleases(t *testing.T, ctx context.Context, s PlatformStore) {
 	}
 	if got, _ := s.GetActiveRelease(ctx); got == nil || got.Revision != 2 {
 		t.Fatal("活动 Release 应为 2")
+	}
+	if rev, err := s.GetActiveReleaseRevision(ctx); err != nil || rev == nil || *rev != 2 {
+		t.Fatalf("公开配置应使用活动版本 2: %v %v", rev, err)
 	}
 	if max, _ := s.GetMaxReleaseRevision(ctx); max == nil || *max != 2 {
 		t.Fatalf("最大 revision: %v", max)
@@ -1325,6 +1341,14 @@ func testModels(t *testing.T, ctx context.Context, s PlatformStore) {
 	if got.UpstreamModel != "real-upstream" || got.UpstreamProviderID != provider.ID {
 		t.Fatalf("绑定写入失败: %+v", got)
 	}
+	bindings, err := s.ModelProtocolBindings(ctx, []string{"m-test"})
+	if err != nil || len(bindings["m-test"]) != 1 {
+		t.Fatalf("旧单绑定应生成一个协议来源: %v", err)
+	}
+	binding := bindings["m-test"][0]
+	if binding.ProviderID != provider.ID || !binding.RouteEnabled || !binding.ProviderEnabled || binding.Protocol != provider.Protocol {
+		t.Fatal("旧单绑定的协议或状态错误")
+	}
 	// 未提供绑定字段 → 保持;提供空 → 清除。
 	if _, err := s.UpsertModel(ctx, UpsertModelInput{
 		ModelID: "m-test", DisplayName: "M2", InputPricePerMtok: "4", OutputPricePerMtok: "16",
@@ -1344,6 +1368,11 @@ func testModels(t *testing.T, ctx context.Context, s PlatformStore) {
 	got, _ = s.GetModel(ctx, "m-test")
 	if got.UpstreamModel != "" || got.UpstreamProviderID != "" {
 		t.Fatalf("显式空绑定应清除: %+v", got)
+	}
+	bindings, err = s.ModelProtocolBindings(ctx, []string{"m-test", "missing"})
+	pool, exists := bindings["m-test"]
+	if err != nil || len(bindings) != 1 || !exists || len(pool) != 0 {
+		t.Fatalf("无绑定模型应使用默认协议，不存在的模型应略过: %v", err)
 	}
 	// Postgres 口径:可选字段缺省按 EXCLUDED 默认覆盖(非保留旧值)。
 	disabled := false

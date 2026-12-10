@@ -75,7 +75,7 @@ func (b *InProc) flush() {
 	for _, ch := range b.listeners {
 		select {
 		case ch <- domains:
-		default: // 慢消费者丢弃本次合并事件(SSE 有 1s 兜底轮询,与 TS 非阻塞广播语义一致)
+		default: // 慢消费者丢弃本次合并事件(客户端定期重取配置)
 		}
 	}
 }
