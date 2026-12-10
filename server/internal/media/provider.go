@@ -154,8 +154,10 @@ func applyArkSeedance25TaskOptions(body map[string]any, m Model, images []string
 		return
 	}
 	if multimodal {
-		// 平台按确定时长执行参考生成，显式声明任务类型；编辑/延长需要另一套参数，不能默认混用。
-		body["omni_reference_task_type"] = "reference"
+		// Tokon 的显式任务类型只对火山官方渠道有文档，Neptune Flash 使用公共多模态参数。
+		if !m.IsTokonSeedance25Flash() {
+			body["omni_reference_task_type"] = "reference"
+		}
 	} else if len(images) > 0 {
 		// 2.5 首尾帧任务只接受 adaptive，输出比例由首帧确定，不能沿用 2.0 的固定 ratio。
 		body["ratio"] = "adaptive"
@@ -233,6 +235,7 @@ func (p Provider) SubmitWithReferenceImages(ctx context.Context, m Model, b Brie
 type ProviderResult struct {
 	Status        string                `json:"status"`
 	BillingStatus string                `json:"billingStatus,omitempty"`
+	Duration      int64                 `json:"-"`
 	Error         providerErrorResponse `json:"error"`
 	Content       struct {
 		VideoURL     string `json:"video_url"`
@@ -261,7 +264,16 @@ func (p Provider) Query(ctx context.Context, id string) (ProviderResult, error) 
 	if p.Adapter == tokenEasyAdapter {
 		path = tokenEasyVideoPath + "/"
 	}
-	diagnostic, e := p.requestDiagnostic(ctx, "GET", path+id, nil, &out)
+	var task struct {
+		ProviderResult
+		Duration json.RawMessage `json:"duration"`
+	}
+	diagnostic, e := p.requestDiagnostic(ctx, "GET", path+id, nil, &task)
+	out = task.ProviderResult
+	// 计量字段无效时仍保留成功状态和下载地址，供人工核对实际输出秒数。
+	if len(task.Duration) > 0 {
+		_ = json.Unmarshal(task.Duration, &out.Duration)
+	}
 	out.Error.Diagnostic = diagnostic
 	return out, e
 }

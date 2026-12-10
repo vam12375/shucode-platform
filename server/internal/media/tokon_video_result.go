@@ -5,8 +5,19 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/vam12375/shucode-platform/server/internal/store"
 	"github.com/vam12375/shucode-platform/server/internal/upstreamurl"
 )
+
+const tokonSeedance25FlashModel = "seedance-2.5-flash"
+
+func (m Model) IsTokonSeedance25Flash() bool {
+	return m.UpstreamModel == tokonSeedance25FlashModel
+}
+
+func TokonSeedance25FlashProviderAvailable(provider *store.UpstreamProviderRecord) bool {
+	return provider != nil && provider.Enabled && provider.APIKeyCiphertext != "" && upstreamurl.IsTokonBase(provider.BaseURL)
+}
 
 func (s *Service) storeVideoOutput(ctx context.Context, team, rawURL, taskID string, model Model) (Asset, error) {
 	fetch := s.Blobs.Client.Do

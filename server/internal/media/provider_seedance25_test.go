@@ -3,8 +3,10 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -76,5 +78,56 @@ func TestArkSeedance25TaskOptionsKeepOtherModelsUnchanged(t *testing.T) {
 		if len(body) != 1 || body["ratio"] != "9:16" {
 			t.Fatalf("unexpected options for %s: %#v", model.UpstreamModel, body)
 		}
+	}
+}
+
+func TestTokonSeedance25FlashUsesNeptuneParameters(t *testing.T) {
+	model := Model{Kind: "video", Adapter: "ark", UpstreamModel: tokonSeedance25FlashModel, GenerateAudio: true,
+		VideoReference: &VideoReferenceCapability{MaxDurationSeconds: 30, MaxImages: 8, PriceMicro: 1}}
+	for _, tc := range []struct {
+		mode, ratio, role string
+	}{
+		{mode: "frames", ratio: "adaptive", role: "first_frame"},
+		{mode: "multimodal", ratio: "9:16", role: "reference_image"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			p := Provider{BaseURL: "https://tokon.tech/v1", Adapter: "ark", Key: "fixture",
+				Client: &http.Client{Transport: referenceTransport(func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodPost || req.URL.String() != "https://tokon.tech/api/v3/contents/generations/tasks" || req.Header.Get("Authorization") != "Bearer fixture" {
+						t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+					}
+					var body struct {
+						Model         string `json:"model"`
+						Ratio         string `json:"ratio"`
+						Resolution    string `json:"resolution"`
+						Duration      int    `json:"duration"`
+						GenerateAudio bool   `json:"generate_audio"`
+						TaskType      string `json:"omni_reference_task_type"`
+						Content       []struct {
+							Role string `json:"role"`
+						} `json:"content"`
+					}
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					if body.Model != model.UpstreamModel || body.Resolution != "480p" || body.Duration != 30 || !body.GenerateAudio ||
+						body.Ratio != tc.ratio || body.TaskType != "" || len(body.Content) != 2 || body.Content[1].Role != tc.role {
+						t.Fatalf("unexpected Neptune request body: %+v", body)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"task_flash"}`))}, nil
+				})}}
+			r := CanvasRequest{Kind: "video", ReferenceMode: tc.mode, Prompt: "animate", Resolution: "480p", AspectRatio: "9:16", Duration: 30}
+			images := []string{"https://example.test/frame.png"}
+			var id string
+			var err error
+			if tc.mode == "multimodal" {
+				id, err = p.CanvasMultimodalVideo(t.Context(), model, r, images, nil, nil)
+			} else {
+				id, err = p.CanvasVideo(t.Context(), model, r, images)
+			}
+			if err != nil || id != "task_flash" {
+				t.Fatalf("submit: id=%q err=%v", id, err)
+			}
+		})
 	}
 }

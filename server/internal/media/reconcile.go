@@ -17,6 +17,18 @@ type Reconciliation struct {
 	Reason        string `json:"reason"`
 }
 
+func usesVerifiedVideoOutputSeconds(m Model) bool {
+	return isToAPIsMagi(m) || m.IsTokonSeedance25Flash() && m.EffectiveBillingUnit() == BillingUnitSecond
+}
+
+func validVerifiedVideoOutputSeconds(m Model, seconds int64) bool {
+	if isToAPIsMagi(m) {
+		return validMagiSeconds(seconds)
+	}
+	minimum, maximum, ok := SeedanceDurationRange(m)
+	return ok && seconds >= int64(minimum) && seconds <= int64(maximum)
+}
+
 // 核对先持有 CAS lease 再关闭身份；进程中断后同一核对可重试，不能与 worker 并发提交。
 func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliation) (*Project, error) {
 	if r.Version <= 0 || len(strings.TrimSpace(r.Reason)) < 5 || len(r.Reason) > 1000 {
@@ -30,17 +42,15 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 			return ErrConflict
 		}
 		shot := &p.Shots[r.Shot]
-		// MAGI-2 按输出秒结算，不能走旧版只接受 token 的 canvas 用量补录分支。
-		magiVideo := false
+		// 按成片秒数结算的任务必须核实供应商时长；旧画布流程只接受 Token 用量。
 		modelID := p.Brief.VideoModel
 		if directRequest, ok := directGenerationRequest(*p); ok {
 			modelID = directRequest.ModelID
 		}
-		if model, modelErr := FindModel(p.Models, modelID, "video"); modelErr == nil {
-			magiVideo = isToAPIsMagi(model)
-		}
-		legacyUsage := p.legacyCanvasUsageShot() == r.Shot && !magiVideo
-		if legacyUsage || (shot.UsagePending && shot.Status == "succeeded" && shot.OutputAssetID != "" && !magiVideo) {
+		model, modelErr := FindModel(p.Models, modelID, "video")
+		verifiedOutputSeconds := modelErr == nil && usesVerifiedVideoOutputSeconds(model)
+		legacyUsage := p.legacyCanvasUsageShot() == r.Shot && !verifiedOutputSeconds
+		if legacyUsage || (shot.UsagePending && shot.Status == "succeeded" && shot.OutputAssetID != "" && !verifiedOutputSeconds) {
 			if r.Outcome != "video_usage" {
 				return ErrConflict
 			}
@@ -68,9 +78,9 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 			if shot.Stage != "video" || shot.VideoTaskID == "" {
 				return ErrInvalid
 			}
-			if magiVideo {
+			if verifiedOutputSeconds {
 				if shot.Error != "provider_usage_missing" || shot.ReservationID == "" || !ValidURL(shot.ResultURL) ||
-					!validMagiSeconds(r.OutputSeconds) || r.Tokens != 0 {
+					!validVerifiedVideoOutputSeconds(model, r.OutputSeconds) || r.Tokens != 0 {
 					return ErrInvalid
 				}
 				// 已有成功结果与核实秒数，原子恢复下载，避免重新依赖已确认的上游任务查询。

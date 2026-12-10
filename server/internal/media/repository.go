@@ -19,7 +19,30 @@ func ProjectKey(team, id string) string { return "media:project:" + team + ":" +
 func assetKey(team string) string       { return "media:assets:" + team }
 func (r Repository) Models(ctx context.Context) ([]Model, error) {
 	models, _, err := r.ModelCatalog(ctx)
-	return models, err
+	if err != nil {
+		return nil, err
+	}
+	// 控制台可先保存 Flash 档位；只有专用渠道启用并填好密钥后，才向客户端提供与接受该型号。
+	available := models[:0]
+	tokonProviders := map[string]bool{}
+	for _, model := range models {
+		if model.IsTokonSeedance25Flash() {
+			ready, checked := tokonProviders[model.ProviderID]
+			if !checked {
+				provider, err := r.Store.GetUpstreamProvider(ctx, model.ProviderID)
+				if err != nil {
+					return nil, err
+				}
+				ready = TokonSeedance25FlashProviderAvailable(provider)
+				tokonProviders[model.ProviderID] = ready
+			}
+			if !ready {
+				continue
+			}
+		}
+		available = append(available, model)
+	}
+	return available, nil
 }
 
 // ModelCatalog 从同一次读取派生控制台展示内容与 CAS 基线，避免显示值和版本属于两次不同的写入。

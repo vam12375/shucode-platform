@@ -56,6 +56,15 @@ func ValidateModels(models []Model) error {
 		if m.Kind == "image" && unit != "image" || m.Kind == "video" && unit != BillingUnitSecond && unit != BillingUnitRequest && unit != BillingUnitToken {
 			return ErrInvalid
 		}
+		if strings.TrimSpace(m.UpstreamModel) == tokonSeedance25FlashModel {
+			// Flash 按输出秒计费，任务与内容下载都使用同一个 Neptune 渠道的凭据。
+			if !m.IsTokonSeedance25Flash() || m.Kind != "video" || m.Adapter != "ark" || unit != BillingUnitSecond || len(m.Resolutions) != 1 || len(m.Routes) != 0 {
+				return ErrInvalid
+			}
+			if ref := m.VideoReference; ref != nil && (ref.TokenPriceMicroPerMillion != 0 || ref.TokenCostMicroPerMillion != 0) {
+				return ErrInvalid
+			}
+		}
 		if m.TokenPriceMicroPerMillion < 0 || m.TokenPriceMicroPerMillion > maxMediaTokenRateMicro || m.TokenCostMicroPerMillion < 0 || m.TokenCostMicroPerMillion > maxMediaTokenRateMicro {
 			return ErrInvalid
 		}

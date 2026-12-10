@@ -400,17 +400,25 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}
 			return nil
 		case "succeeded":
-			if magi {
-				// 完成生成与供应商确认扣费是两个状态。待结算继续查询，缺失或无效用量交由人工核对。
-				if result.BillingStatus == "pending" {
-					return nil
+			var outputSeconds int64
+			if usesVerifiedVideoOutputSeconds(m) {
+				// Tokon 按查询结果的成片时长计费，锁价时的请求秒数只用于报价。
+				outputSeconds = result.Duration
+				if magi {
+					// MAGI-2 的生成与结算状态独立，待确认扣费时继续查同一个任务。
+					if result.BillingStatus == "pending" {
+						return nil
+					}
+					outputSeconds = 0
+					if result.BillingStatus == "settled" && result.Usage.ChargeType == "per_second" {
+						outputSeconds = result.Usage.OutputSeconds
+					}
 				}
-				seconds := result.Usage.OutputSeconds
-				if result.BillingStatus != "settled" || result.Usage.ChargeType != "per_second" || !validMagiSeconds(seconds) {
+				if !validVerifiedVideoOutputSeconds(m, outputSeconds) {
 					_, err := s.workerUpdate(ctx, p, func(v *Project) {
 						v.Status, v.Error = "reconciliation_required", "provider_usage_missing"
 						ss := &v.Shots[index]
-						ss.ResultURL = result.Content.VideoURL
+						ss.ResultURL, ss.LastFrameResultURL = result.Content.VideoURL, result.Content.LastFrameURL
 						ss.Status, ss.Error = v.Status, v.Error
 					})
 					return err
@@ -445,8 +453,8 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				v.LastFrameResultURL = result.Content.LastFrameURL
 				v.UsagePending = tokenBilling && tokens <= 0
 				v.ProviderUsageTokens = tokens
-				if magi {
-					v.ProviderOutputSeconds = result.Usage.OutputSeconds
+				if outputSeconds > 0 {
+					v.ProviderOutputSeconds = outputSeconds
 				}
 				v.TokenChargeMicro = charge
 				v.TokenRateMicroPerMillion = rate

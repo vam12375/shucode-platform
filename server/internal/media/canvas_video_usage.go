@@ -28,7 +28,7 @@ func (p Project) legacyCanvasUsageShot() int {
 	if p.Canvas == nil || p.Canvas.Kind != "video" || p.Status != "reconciliation_required" || p.Error != "provider_usage_missing" {
 		return -1
 	}
-	if model, err := FindModel(p.Models, p.Canvas.ModelID, "video"); err == nil && isToAPIsMagi(model) {
+	if model, err := FindModel(p.Models, p.Canvas.ModelID, "video"); err == nil && usesVerifiedVideoOutputSeconds(model) {
 		return -1
 	}
 	for i, shot := range p.Shots {

@@ -54,13 +54,16 @@ func seedance20Model(upstream string) bool {
 }
 
 func seedance25FlashModel(upstream string) bool {
-	return datedModelFamily(strings.TrimSpace(upstream), []string{"doubao-seedance-2-5-flash-"})
+	upstream = strings.TrimSpace(upstream)
+	return upstream == tokonSeedance25FlashModel || datedModelFamily(upstream, []string{"doubao-seedance-2-5-flash-"})
 }
 
-// seedance25Model 识别 Ark 的 Seedance 2.5 家族（基础版及 pro/lite 等带日期的变体）。
-// 上游模型名以六位日期结尾；ToAPIs 的 seedance-2-5 不带 doubao 前缀，不会被误判。
+// seedance25Model 识别 Ark 的 Seedance 2.5 家族及 Tokon 使用 Ark 协议的 Flash 型号。
 func seedance25Model(upstream string) bool {
 	upstream = strings.TrimSpace(upstream)
+	if upstream == tokonSeedance25FlashModel {
+		return true
+	}
 	if !strings.HasPrefix(upstream, "doubao-seedance-2-5-") {
 		return false
 	}

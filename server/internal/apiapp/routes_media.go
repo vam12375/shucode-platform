@@ -12,6 +12,7 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/netguard"
 	"github.com/vam12375/shucode-platform/server/internal/store"
+	"github.com/vam12375/shucode-platform/server/internal/upstreamurl"
 	"io"
 	"net/http"
 	"os"
@@ -76,6 +77,9 @@ func NewMediaService(deps *Deps) *media.Service {
 			return media.Provider{}, e
 		}
 		if p == nil || !p.Enabled || deps.SecretBox == nil {
+			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
+		}
+		if m.IsTokonSeedance25Flash() && !media.TokonSeedance25FlashProviderAvailable(p) {
 			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
 		}
 		key, e := deps.SecretBox.Decrypt(p.APIKeyCiphertext)
@@ -515,6 +519,10 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 				}
 				if p == nil {
 					c.JSON(400, fail(400, "媒体模型绑定的上游供应商不存在"))
+					return
+				}
+				if m.IsTokonSeedance25Flash() && !upstreamurl.IsTokonBase(p.BaseURL) {
+					c.JSON(400, fail(400, "Tokon Seedance 2.5 Flash 需要绑定 Tokon 渠道"))
 					return
 				}
 			}
