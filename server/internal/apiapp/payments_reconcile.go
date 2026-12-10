@@ -3,10 +3,12 @@ package apiapp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
+
 	"github.com/vam12375/shucode-platform/server/internal/alipay"
 	"github.com/vam12375/shucode-platform/server/internal/events"
 	"github.com/vam12375/shucode-platform/server/internal/store"
-	"time"
 )
 
 func applyPaymentTrade(ctx context.Context, deps *Deps, order *store.PaymentOrderRecord, trade alipay.Trade, payload []byte) (*store.PaymentOrderRecord, error) {
@@ -34,13 +36,33 @@ func applyPaymentTrade(ctx context.Context, deps *Deps, order *store.PaymentOrde
 	}
 }
 
+var errPaymentReconcileConfig = errors.New("payment reconcile configuration unavailable")
+
+// 分类仅使用固定值。底层网络或支付错误可能包含请求信息，不写入日志。
+func paymentReconcileReason(err error) string {
+	switch {
+	case errors.Is(err, errPaymentReconcileConfig):
+		return "configuration"
+	case errors.Is(err, alipay.ErrInvalidSignature):
+		return "signature"
+	case errors.Is(err, store.ErrPaymentConflict):
+		return "order_mismatch"
+	case errors.Is(err, alipay.ErrBusinessFailure):
+		return "provider_rejected"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "query_or_storage"
+	}
+}
+
 func reconcilePaymentOrder(ctx context.Context, deps *Deps, order *store.PaymentOrderRecord) (*store.PaymentOrderRecord, error) {
 	if order.Status == store.PaymentPaid {
 		return order, nil
 	}
 	client, err := paymentClientForOrder(ctx, deps, order)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errPaymentReconcileConfig, err)
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, paymentQueryTimeout)
 	defer cancel()
@@ -94,11 +116,13 @@ func StartPaymentReconciler(ctx context.Context, deps *Deps, interval time.Durat
 		defer ticker.Stop()
 		filter := store.PaymentOrderFilter{Status: store.PaymentPending, Limit: 20}
 		for {
+			var tick time.Time
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case tick = <-ticker.C:
 			}
+			filter.DueForReconcileAt = &tick
 			orders, err := deps.Store.ListPaymentOrders(ctx, filter)
 			if err != nil {
 				logWarn("支付订单核对列表不可用")
@@ -109,7 +133,17 @@ func StartPaymentReconciler(ctx context.Context, deps *Deps, interval time.Durat
 					return
 				}
 				if _, err := reconcilePaymentOrder(ctx, deps, &orders[i]); err != nil {
-					logWarn("支付订单等待再次核对", "outTradeNo", orders[i].OutTradeNo)
+					if ctx.Err() != nil {
+						return
+					}
+					// 历史异常订单原先每分钟都会重新解密配置并查单。仅对过期后查单失败的订单推迟后台重试，回调和手动核对仍即时生效。
+					delay := min(time.Hour, tick.Sub(orders[i].ExpiresAt)/2)
+					if delay > interval {
+						if err := deps.Store.DeferPaymentReconciliation(ctx, orders[i].OutTradeNo, tick.Add(delay)); err != nil {
+							logWarn("支付订单重试时间写入失败", "outTradeNo", orders[i].OutTradeNo)
+						}
+					}
+					logWarn("支付订单等待再次核对", "outTradeNo", orders[i].OutTradeNo, "reason", paymentReconcileReason(err), "retryAfter", max(interval, delay).String())
 				}
 			}
 			if len(orders) < int(filter.Limit) {

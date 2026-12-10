@@ -54,6 +54,7 @@ type PaymentOrderRecord struct {
 	ExpiresAt       time.Time
 	PaidAt          *time.Time
 	ClosedAt        *time.Time
+	reconcileAfter  *time.Time
 }
 
 type PaymentSuccessInput struct {
@@ -70,14 +71,15 @@ type PaymentSuccessInput struct {
 }
 
 type PaymentOrderFilter struct {
-	TargetType      PaymentTargetType
-	TargetID        string
-	TeamID          string
-	UserID          string
-	Status          PaymentOrderStatus
-	BeforeCreatedAt *time.Time
-	BeforeID        string
-	Limit           int64
+	TargetType        PaymentTargetType
+	TargetID          string
+	TeamID            string
+	UserID            string
+	Status            PaymentOrderStatus
+	DueForReconcileAt *time.Time
+	BeforeCreatedAt   *time.Time
+	BeforeID          string
+	Limit             int64
 }
 
 func normalizePaymentOrder(record PaymentOrderRecord) (PaymentOrderRecord, error) {
@@ -148,6 +150,7 @@ func matchPaymentSuccess(record PaymentOrderRecord, input PaymentSuccessInput) e
 func clonePaymentOrder(record PaymentOrderRecord) *PaymentOrderRecord {
 	record.NotifyPayload = append([]byte(nil), record.NotifyPayload...)
 	record.PaidAt, record.ClosedAt = copyTime(record.PaidAt), copyTime(record.ClosedAt)
+	record.reconcileAfter = copyTime(record.reconcileAfter)
 	record.PackageSnapshot = clonePackageSnapshot(record.PackageSnapshot)
 	return &record
 }

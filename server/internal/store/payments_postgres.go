@@ -10,12 +10,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const paymentOrderCols = `id::text,out_trade_no,provider,configuration_id::text,target_type,target_id::text,team_id::text,user_id::text,app_id,seller_id,amount_fen,credit_micro,subject,status,COALESCE(trade_no,''),notify_payload,test_payment,purchase_kind,package_snapshot,created_at,expires_at,paid_at,closed_at`
+const paymentOrderCols = `id::text,out_trade_no,provider,configuration_id::text,target_type,target_id::text,team_id::text,user_id::text,app_id,seller_id,amount_fen,credit_micro,subject,status,COALESCE(trade_no,''),notify_payload,test_payment,purchase_kind,package_snapshot,created_at,expires_at,paid_at,closed_at,reconcile_after`
 
 func scanPaymentOrder(row pgx.Row) (*PaymentOrderRecord, error) {
 	var record PaymentOrderRecord
 	var snapshot []byte
-	err := row.Scan(&record.ID, &record.OutTradeNo, &record.Provider, &record.ConfigurationID, &record.TargetType, &record.TargetID, &record.TeamID, &record.UserID, &record.AppID, &record.SellerID, &record.AmountFen, &record.CreditMicro, &record.Subject, &record.Status, &record.TradeNo, &record.NotifyPayload, &record.TestPayment, &record.PurchaseKind, &snapshot, &record.CreatedAt, &record.ExpiresAt, &record.PaidAt, &record.ClosedAt)
+	err := row.Scan(&record.ID, &record.OutTradeNo, &record.Provider, &record.ConfigurationID, &record.TargetType, &record.TargetID, &record.TeamID, &record.UserID, &record.AppID, &record.SellerID, &record.AmountFen, &record.CreditMicro, &record.Subject, &record.Status, &record.TradeNo, &record.NotifyPayload, &record.TestPayment, &record.PurchaseKind, &snapshot, &record.CreatedAt, &record.ExpiresAt, &record.PaidAt, &record.ClosedAt, &record.reconcileAfter)
 	if queryErrNoRows(err) {
 		return nil, nil
 	}
@@ -83,7 +83,7 @@ func (s *PostgresStore) ListPaymentOrders(ctx context.Context, filter PaymentOrd
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+paymentOrderCols+` FROM payment_orders WHERE ($1='' OR team_id=NULLIF($1,'')::uuid) AND ($2='' OR user_id=NULLIF($2,'')::uuid) AND ($3='' OR status=$3) AND ($4::timestamptz IS NULL OR (created_at,id)<($4,NULLIF($5,'')::uuid)) AND ($6='' OR target_type=$6) AND ($7='' OR target_id=NULLIF($7,'')::uuid) ORDER BY created_at DESC,id DESC LIMIT $8`, filter.TeamID, filter.UserID, filter.Status, filter.BeforeCreatedAt, filter.BeforeID, filter.TargetType, filter.TargetID, filter.Limit)
+	rows, err := s.pool.Query(ctx, `SELECT `+paymentOrderCols+` FROM payment_orders WHERE ($1='' OR team_id=NULLIF($1,'')::uuid) AND ($2='' OR user_id=NULLIF($2,'')::uuid) AND ($3='' OR status=$3) AND ($4::timestamptz IS NULL OR (created_at,id)<($4,NULLIF($5,'')::uuid)) AND ($6='' OR target_type=$6) AND ($7='' OR target_id=NULLIF($7,'')::uuid) AND ($9::timestamptz IS NULL OR reconcile_after IS NULL OR reconcile_after <= $9) ORDER BY created_at DESC,id DESC LIMIT $8`, filter.TeamID, filter.UserID, filter.Status, filter.BeforeCreatedAt, filter.BeforeID, filter.TargetType, filter.TargetID, filter.Limit, filter.DueForReconcileAt)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +97,14 @@ func (s *PostgresStore) ListPaymentOrders(ctx context.Context, filter PaymentOrd
 		out = append(out, *record)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) DeferPaymentReconciliation(ctx context.Context, outTradeNo string, until time.Time) error {
+	if !paymentReferencePattern.MatchString(outTradeNo) || until.IsZero() {
+		return ErrInvalidInput
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE payment_orders SET reconcile_after=$2 WHERE out_trade_no=$1 AND status='pending' AND (reconcile_after IS NULL OR reconcile_after<$2)`, outTradeNo, until.UTC())
+	return err
 }
 
 func (s *PostgresStore) ClaimPaymentSuccess(ctx context.Context, input PaymentSuccessInput) (*PaymentOrderRecord, bool, error) {

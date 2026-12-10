@@ -137,3 +137,53 @@ func TestPaymentReconcilerRetriesWithoutLogger(t *testing.T) {
 		}
 	}
 }
+
+type failedPaymentRetryStore struct {
+	store.PlatformStore
+	attempts chan string
+}
+
+func (s failedPaymentRetryStore) GetConfigValue(_ context.Context, key string) ([]byte, error) {
+	s.attempts <- key
+	return nil, errors.New("test configuration unavailable")
+}
+
+func TestExpiredFailedPaymentIsDeferredWhileCurrentOrderStillRetries(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := time.Now().UTC()
+	create := func(name string, created time.Time) string {
+		t.Helper()
+		id := uuid.NewString()
+		_, err := f.store.CreatePaymentOrder(ctx, store.PaymentOrderRecord{ID: uuid.NewString(), ConfigurationID: id, OutTradeNo: name, Provider: store.PaymentProviderAlipay, TargetType: store.PaymentTargetTeam, TargetID: f.team.ID, TeamID: f.team.ID, UserID: f.admin.ID, AppID: "2026000000000001", SellerID: "2088000000000001", AmountFen: 100, CreditMicro: 100_000_000, Subject: "test recharge", CreatedAt: created, ExpiresAt: created.Add(30 * time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return paymentConfigVersionPrefix + id
+	}
+	old := create("expired-retry", now.Add(-24*time.Hour))
+	current := create("recent-retry", now)
+	attempts := make(chan string, 64)
+	StartPaymentReconciler(ctx, &Deps{Store: failedPaymentRetryStore{f.store, attempts}, Now: time.Now}, 5*time.Millisecond)
+	counts := map[string]int{}
+	deadline := time.After(3 * time.Second)
+	for counts[current] < 3 {
+		select {
+		case key := <-attempts:
+			counts[key]++
+		case <-deadline:
+			t.Fatalf("payment retries timed out: %v", counts)
+		}
+	}
+	cancel()
+	if counts[old] != 1 {
+		t.Fatalf("expired order was attempted %d times", counts[old])
+	}
+	// 订单本身仍待核对，延后时间有上限。
+	later := now.Add(61 * time.Minute)
+	rows, err := f.store.ListPaymentOrders(context.Background(), store.PaymentOrderFilter{Status: store.PaymentPending, DueForReconcileAt: &later})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("deferred order missing at next retry: %v %v", len(rows), err)
+	}
+}

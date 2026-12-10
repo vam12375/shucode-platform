@@ -63,6 +63,9 @@ func (s *memoryStore) ListPaymentOrders(_ context.Context, filter PaymentOrderFi
 		if filter.TargetType != "" && record.TargetType != filter.TargetType || filter.TargetID != "" && record.TargetID != filter.TargetID || filter.TeamID != "" && record.TeamID != filter.TeamID || filter.UserID != "" && record.UserID != filter.UserID || filter.Status != "" && record.Status != filter.Status {
 			continue
 		}
+		if filter.DueForReconcileAt != nil && record.reconcileAfter != nil && record.reconcileAfter.After(*filter.DueForReconcileAt) {
+			continue
+		}
 		if filter.BeforeCreatedAt != nil && (record.CreatedAt.After(*filter.BeforeCreatedAt) || record.CreatedAt.Equal(*filter.BeforeCreatedAt) && record.ID >= filter.BeforeID) {
 			continue
 		}
@@ -78,6 +81,21 @@ func (s *memoryStore) ListPaymentOrders(_ context.Context, filter PaymentOrderFi
 		out = out[:int(filter.Limit)]
 	}
 	return out, nil
+}
+
+func (s *memoryStore) DeferPaymentReconciliation(_ context.Context, outTradeNo string, until time.Time) error {
+	if !paymentReferencePattern.MatchString(outTradeNo) || until.IsZero() {
+		return ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, exists := s.paymentOrders[outTradeNo]
+	if exists && record.Status == PaymentPending && (record.reconcileAfter == nil || record.reconcileAfter.Before(until)) {
+		next := until.UTC()
+		record.reconcileAfter = &next
+		s.paymentOrders[outTradeNo] = record
+	}
+	return nil
 }
 
 func (s *memoryStore) ClaimPaymentSuccess(_ context.Context, input PaymentSuccessInput) (*PaymentOrderRecord, bool, error) {

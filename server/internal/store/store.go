@@ -82,6 +82,7 @@ type PlatformStore interface {
 	CreatePaymentOrder(ctx context.Context, record PaymentOrderRecord) (*PaymentOrderRecord, error)
 	GetPaymentOrder(ctx context.Context, outTradeNo string) (*PaymentOrderRecord, error)
 	ListPaymentOrders(ctx context.Context, filter PaymentOrderFilter) ([]PaymentOrderRecord, error)
+	DeferPaymentReconciliation(ctx context.Context, outTradeNo string, until time.Time) error
 	ClaimPaymentSuccess(ctx context.Context, input PaymentSuccessInput) (order *PaymentOrderRecord, alreadyApplied bool, err error)
 	ClosePaymentOrder(ctx context.Context, outTradeNo string, at time.Time) (*PaymentOrderRecord, error)
 	GetPaymentPackageCatalog(ctx context.Context) (*PaymentPackageCatalog, error)

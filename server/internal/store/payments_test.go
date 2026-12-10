@@ -49,6 +49,23 @@ func testPaymentOrders(t *testing.T, ctx context.Context, s PlatformStore) {
 	if _, err = s.CreatePaymentOrder(ctx, conflict); !errors.Is(err, ErrPaymentConflict) {
 		t.Fatalf("conflicting create: %v", err)
 	}
+	// 后台延迟只影响到期扫描；手动核对、通知和控制台列表仍能立即看到该订单。
+	retry := now.Add(time.Hour)
+	if err := s.DeferPaymentReconciliation(ctx, record.OutTradeNo, retry); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeferPaymentReconciliation(ctx, record.OutTradeNo, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		at   *time.Time
+		want int
+	}{{&now, 0}, {&retry, 1}, {nil, 1}} {
+		rows, err := s.ListPaymentOrders(ctx, PaymentOrderFilter{TeamID: team.ID, Status: PaymentPending, DueForReconcileAt: tc.at})
+		if err != nil || len(rows) != tc.want {
+			t.Fatalf("pending retry scan at %v: got %d, want %d, error %v", tc.at, len(rows), tc.want, err)
+		}
+	}
 	input := success(record)
 	for label, bad := range map[string]PaymentSuccessInput{"amount": func() PaymentSuccessInput { v := input; v.AmountFen++; return v }(), "target": func() PaymentSuccessInput { v := input; v.TargetID = other.ID; return v }(), "team": func() PaymentSuccessInput { v := input; v.TeamID = other.ID; return v }(), "app": func() PaymentSuccessInput { v := input; v.AppID = "wrong"; return v }(), "seller": func() PaymentSuccessInput { v := input; v.SellerID = "wrong"; return v }()} {
 		if _, _, err = s.ClaimPaymentSuccess(ctx, bad); !errors.Is(err, ErrPaymentConflict) {
