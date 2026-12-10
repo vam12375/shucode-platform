@@ -63,7 +63,7 @@ func registerConsoleMediaFailureRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(400, fail(400, "筛选参数不合法"))
 			return
 		}
-		projects, err := deps.Media.Repo.All(c.Request.Context())
+		projects, err := deps.Media.Repo.Projects(c.Request.Context(), c.Query("teamId"))
 		if err != nil {
 			internalError(c, deps, err)
 			return
@@ -72,7 +72,7 @@ func registerConsoleMediaFailureRoutes(router *gin.Engine, deps *Deps) {
 		q := strings.ToLower(strings.TrimSpace(c.Query("q")))
 		rows := []mediaFailureRow{}
 		for _, p := range projects {
-			if p.UpdatedAt.Before(since) || c.Query("teamId") != "" && p.TeamID != c.Query("teamId") {
+			if p.UpdatedAt.Before(since) {
 				continue
 			}
 			if len(p.ProviderDiagnostics) == 0 && !slices.Contains([]string{"failed", "analysis_failed", "reconciliation_required", "cancelled"}, p.Status) {

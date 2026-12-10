@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vam12375/shucode-platform/server/internal/store"
@@ -139,6 +140,12 @@ func (r Repository) Index(ctx context.Context, key string) error {
 	})
 }
 func (r Repository) All(ctx context.Context) ([]Project, error) {
+	return r.Projects(ctx, "")
+}
+
+// Projects 沿用历史索引顺序。团队目录先筛键，避免加载其他团队的大型制作单；
+// 全局管理视图分批读取，限制同一时刻持有的原始 JSON 数量。
+func (r Repository) Projects(ctx context.Context, teamID string) ([]Project, error) {
 	raw, err := r.Store.GetConfigValue(ctx, IndexKey)
 	if err != nil {
 		return nil, err
@@ -149,20 +156,29 @@ func (r Repository) All(ctx context.Context) ([]Project, error) {
 			return nil, err
 		}
 	}
+	if teamID != "" {
+		prefix := ProjectKey(teamID, "")
+		keys = slices.DeleteFunc(keys, func(key string) bool { return !strings.HasPrefix(key, prefix) })
+	}
 	out := []Project{}
-	for _, key := range keys {
-		data, e := r.Store.GetConfigValue(ctx, key)
-		if e != nil {
-			return nil, e
+	for batch := range slices.Chunk(keys, 32) {
+		values, err := r.Store.GetConfigValues(ctx, batch)
+		if err != nil {
+			return nil, err
 		}
-		if len(data) == 0 {
-			continue
+		for _, key := range batch {
+			data := values[key]
+			if len(data) == 0 {
+				continue
+			}
+			var p Project
+			if err := json.Unmarshal(data, &p); err != nil {
+				return nil, err
+			}
+			if teamID == "" || p.TeamID == teamID {
+				out = append(out, p)
+			}
 		}
-		var p Project
-		if e = json.Unmarshal(data, &p); e != nil {
-			return nil, e
-		}
-		out = append(out, p)
 	}
 	return out, nil
 }

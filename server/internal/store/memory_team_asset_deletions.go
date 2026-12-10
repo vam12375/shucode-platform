@@ -205,6 +205,7 @@ func (s *memoryStore) ReviewTeamAssetDeletion(ctx context.Context, teamID, actor
 		}
 		// 审批与容量释放在同一临界区完成，拒绝不触碰资产事实。
 		delete(s.teamAssets[teamID], r.AssetID)
+		s.wakeDeletedMediaArchive(teamID, r.AssetID)
 		delete(s.teamAssetBlobIDs[teamID], asset.BlobID)
 		s.teamAssetUsedBytes[teamID] -= asset.Size
 		s.teamAssetRevisions[teamID]++

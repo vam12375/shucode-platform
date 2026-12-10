@@ -80,6 +80,7 @@ func (s *memoryStore) CompareAndSwapConfigValue(_ context.Context, key string, e
 		}
 	}
 	s.config[key] = append([]byte(nil), value...)
+	s.wakeMediaProject(key)
 	return true, nil
 }
 func (s *PostgresStore) CompareAndSwapConfigValue(ctx context.Context, key string, expected, value []byte) (bool, error) {

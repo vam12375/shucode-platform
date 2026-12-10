@@ -250,7 +250,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, e)
 			return
 		}
-		all, e := s.Repo.All(ctx)
+		all, e := s.Repo.Projects(ctx, m.Team.ID)
 		if e != nil {
 			internalError(c, deps, e)
 			return
@@ -270,20 +270,18 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 		generations := []media.ProjectView{}
 		for _, p := range all {
 			// Agent 对话任务由独立接口按用户读取，不能混入团队级制作单或画布投影。
-			if p.Agent != nil {
+			if p.Agent != nil || p.TeamID != m.Team.ID {
 				continue
 			}
-			if p.TeamID == m.Team.ID {
-				if p.Canvas != nil {
-					// 旧客户端会因一条纯音频任务拒绝整个概览，已声明新版画布契约的客户端可读取完整历史。
-					canvas := p.Canvas
-					if c.GetHeader("X-Mendao-Canvas-Version") != "2" && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
-						continue
-					}
-					generations = append(generations, s.ProjectView(ctx, &p))
-				} else {
-					projects = append(projects, s.ProjectView(ctx, &p))
+			if p.Canvas != nil {
+				// 旧客户端会因一条纯音频任务拒绝整个概览，已声明新版画布契约的客户端可读取完整历史。
+				canvas := p.Canvas
+				if c.GetHeader("X-Mendao-Canvas-Version") != "2" && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
+					continue
 				}
+				generations = append(generations, s.ProjectView(ctx, &p))
+			} else {
+				projects = append(projects, s.ProjectView(ctx, &p))
 			}
 		}
 		quota, _ := credits.ParseCreditsToMicro(m.Team.QuotaCredits)

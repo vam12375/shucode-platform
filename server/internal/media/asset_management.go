@@ -204,7 +204,7 @@ func (r Repository) ReviewAssetDeletion(ctx context.Context, team, id, decision 
 	return result, err
 }
 func (r Repository) assetInUse(ctx context.Context, team, id string) (bool, error) {
-	projects, err := r.All(ctx)
+	projects, err := r.Projects(ctx, team)
 	if err != nil {
 		return false, err
 	}

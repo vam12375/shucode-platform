@@ -239,6 +239,27 @@ func (s *PostgresStore) GetConfigValue(ctx context.Context, key string) ([]byte,
 	return value, nil
 }
 
+func (s *PostgresStore) GetConfigValues(ctx context.Context, keys []string) (map[string][]byte, error) {
+	values := make(map[string][]byte, len(keys))
+	if len(keys) == 0 {
+		return values, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT key, value FROM platform_config WHERE key = ANY($1::text[])`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var value []byte
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		values[key] = value
+	}
+	return values, rows.Err()
+}
+
 func (s *PostgresStore) SetConfigValue(ctx context.Context, key string, value []byte) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO platform_config (key, value, updated_at)

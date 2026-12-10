@@ -28,6 +28,37 @@ func serviceWithStoredProject(t *testing.T, raw string) *Service {
 	return &Service{Repo: repo, WorkerID: "worker"}
 }
 
+func TestTeamProjectsFiltersBeforeReadAndPreservesIndexOrder(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewMemoryStore(ctx, store.MemoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := Repository{Store: st}
+	keys := []string{ProjectKey("a", "2"), ProjectKey("a", "missing"), ProjectKey("ab", "other"), ProjectKey("a", "mismatch"), ProjectKey("a", "1")}
+	for key, raw := range map[string]string{
+		keys[0]: `{"id":"2","teamId":"a"}`,
+		keys[2]: `{"version":"unreadable"}`,
+		keys[3]: `{"id":"mismatch","teamId":"ab"}`,
+		keys[4]: `{"id":"1","teamId":"a"}`,
+	} {
+		if err := st.SetConfigValue(ctx, key, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index, err := json.Marshal(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetConfigValue(ctx, IndexKey, index); err != nil {
+		t.Fatal(err)
+	}
+	projects, err := repo.Projects(ctx, "a")
+	if err != nil || len(projects) != 2 || projects[0].ID != "2" || projects[1].ID != "1" {
+		t.Fatalf("团队列表未按索引筛选: %+v %v", projects, err)
+	}
+}
+
 func TestHistoricalProjectFirstEditAndConcurrentWrite(t *testing.T) {
 	// 旧 Project JSON 没有 analysisChargedMicro；直接读历史形状才能捕捉重编码导致的假冲突。
 	s := serviceWithStoredProject(t, `{"id":"project","teamId":"team","userId":"user","version":3,"status":"draft",

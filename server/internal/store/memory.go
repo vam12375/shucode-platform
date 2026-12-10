@@ -64,6 +64,10 @@ type memoryStore struct {
 	releases              map[int64]ReleaseRecord
 	models                map[string]PlatformModelRecord
 	providers             map[string]UpstreamProviderRecord
+
+	mediaProjectChecks     map[string]memoryMediaProjectCheck
+	mediaProjectGeneration int64
+
 	config                map[string][]byte
 	agentMediaPreferences map[string]AgentMediaPreferencesRecord
 	usage                 []UsageRecord
@@ -87,6 +91,7 @@ type quotaAdjustmentRow struct {
 
 func NewMemoryStore(ctx context.Context, opts MemoryOptions) (*memoryStore, error) {
 	s := &memoryStore{
+		mediaProjectChecks:        map[string]memoryMediaProjectCheck{},
 		shareArtifacts:            map[string]map[string]ConversationShareArtifact{},
 		conversationShares:        map[string]ConversationShare{},
 		conversationShareCodes:    map[string]string{},

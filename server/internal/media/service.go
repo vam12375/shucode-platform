@@ -2,12 +2,15 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/routepool"
 	"github.com/vam12375/shucode-platform/server/internal/store"
+	"hash/crc32"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -434,77 +437,126 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 func (s *Service) Tick(ctx context.Context) {
-	projects, e := s.Repo.All(ctx)
-	if e != nil {
+	checks, err := s.Repo.Store.ListDueMediaProjectChecks(ctx, time.Now(), 32)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("读取到期媒体项目失败", "error", err)
+		}
 		return
 	}
-	for _, p := range projects {
+	for _, check := range checks {
 		if ctx.Err() != nil {
 			return
 		}
-		// 归档有独立恢复事实；先处理所有成功shot，终态和部分成功也不能漏收录。
-		p = s.reconcileCanvasArchives(ctx, p)
-		if p.Status == "cancelled" && p.CompositionAssetID != "" {
-			// 合成落盘与取消可并发；稳定身份让取消后的恢复轮次能幂等删除最终媒体，避免团队资产留下孤儿。
-			if p.LeaseOwner != "" && p.LeaseUntil.After(time.Now()) {
-				continue
+		var p Project
+		now := time.Now()
+		next := now.Add(time.Minute)
+		if err := json.Unmarshal(check.Value, &p); err != nil {
+			// 单条损坏快照不能阻塞本批其余任务；保留调度记录供修复后恢复。
+			slog.Warn("媒体项目快照解析失败", "key", check.Key)
+		} else {
+			next = s.tickProject(ctx, p, now)
+		}
+		if err := s.Repo.Store.ScheduleMediaProjectCheck(ctx, check.Key, check.Generation, next); err != nil && ctx.Err() == nil {
+			slog.Warn("保存媒体项目检查时间失败", "key", check.Key, "error", err)
+		}
+	}
+}
+
+// 稳定回执错开复核时间，避免历史项目在同一轮集中拉取团队资产。批准删除另有事务内唤醒。
+func nextArchiveCheck(p Project, now time.Time) time.Time {
+	var delay time.Duration
+	archives := currentGeneratedArchives(p)
+	if len(archives) != len(generatedArchiveSources(p)) {
+		return now
+	}
+	for _, archive := range archives {
+		switch archive.Status {
+		case "deleted":
+		case "saved":
+			if delay == 0 {
+				offset := time.Duration(crc32.ChecksumIEEE([]byte(p.ID))%600) * time.Second
+				delay = 10*time.Minute + offset
 			}
-			claimed, claimErr := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
-				v.LeaseOwner = s.WorkerID
-				v.LeaseUntil = time.Now().Add(workerLeaseDuration(v.Brief.Resolution))
-				return nil
-			})
-			if claimErr != nil {
-				continue
-			}
-			_ = s.cleanupCancelledComposition(ctx, claimed)
-			_, _ = s.workerUpdate(ctx, claimed, func(v *Project) { v.LeaseOwner = ""; v.LeaseUntil = time.Time{} })
-			continue
+		case "failed":
+			// 回执从 pending 首次写为 failed 会主动唤醒；持续失败时等待容量或权限恢复。
+			delay = time.Minute
+		default:
+			return now
 		}
-		if p.Status == "analysis_settling" {
-			_, _ = s.finishAnalysisFee(ctx, &p)
-			continue
+	}
+	if delay > 0 {
+		return now.Add(delay)
+	}
+	return time.Time{}
+}
+
+func (s *Service) tickProject(ctx context.Context, p Project, now time.Time) time.Time {
+	// 归档有独立恢复事实；先处理所有成功shot，终态和部分成功也不能漏收录。
+	p = s.reconcileCanvasArchives(ctx, p)
+	if p.Status == "cancelled" && p.CompositionAssetID != "" {
+		// 合成落盘与取消可并发；稳定身份让取消后的恢复轮次能幂等删除最终媒体，避免团队资产留下孤儿。
+		if p.LeaseOwner != "" && p.LeaseUntil.After(now) {
+			return p.LeaseUntil
 		}
-		if (p.Status == "analysis_failed" || p.Status == "cancelled") && p.AnalysisFee != nil && p.AnalysisChargedMicro == 0 {
-			// 状态落盘与关闭收费身份之间可能退出；轮询恢复关闭，取消/失败仍为零扣。
-			_ = s.releaseFixedFee(ctx, p.TeamID, p.UserID, *p.AnalysisFee)
-			continue
-		}
-		legacy := p.legacyCanvasUsageShot()
-		tokonFlash := p.legacyTokonFlashUsageShot()
-		settlement := p.confirmedCanvasUsageShot()
-		if legacy < 0 && tokonFlash < 0 && settlement < 0 && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
-			continue
-		}
-		if p.LeaseOwner != "" && p.LeaseUntil.After(time.Now()) {
-			continue
-		}
-		claimed, e := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
-			if legacy >= 0 {
-				v.resumeLegacyCanvasVideo(legacy)
-			} else if tokonFlash >= 0 {
-				v.Shots[tokonFlash].Status, v.Shots[tokonFlash].Error = "video_ready", ""
-				v.Status, v.Error = "running", ""
-			}
+		claimed, claimErr := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
 			v.LeaseOwner = s.WorkerID
 			v.LeaseUntil = time.Now().Add(workerLeaseDuration(v.Brief.Resolution))
 			return nil
 		})
-		if e != nil {
-			continue
+		if claimErr != nil {
+			return now
 		}
-		if settlement >= 0 {
-			// 管理员证据已在 CAS 中固化。账本与项目写入之间退出时沿用原身份结算。
-			_, _ = s.settleCanvasVideoUsage(ctx, claimed, settlement)
-			continue
-		}
-		// 所有付费请求前先持久化 submitting；崩溃后只查询已知任务，不盲目重发。
-		e = s.step(ctx, claimed)
-		if e != nil && !errors.Is(e, ErrConflict) {
-			_, _ = s.workerUpdate(ctx, claimed, func(v *Project) { recordWorkerFailure(v, e) })
-		}
+		_ = s.cleanupCancelledComposition(ctx, claimed)
 		_, _ = s.workerUpdate(ctx, claimed, func(v *Project) { v.LeaseOwner = ""; v.LeaseUntil = time.Time{} })
+		return now
 	}
+	if p.Status == "analysis_settling" {
+		_, _ = s.finishAnalysisFee(ctx, &p)
+		return now
+	}
+	if (p.Status == "analysis_failed" || p.Status == "cancelled") && p.AnalysisFee != nil && p.AnalysisChargedMicro == 0 {
+		// 状态落盘与关闭收费身份之间可能退出；轮询恢复关闭，取消/失败仍为零扣。
+		if err := s.releaseFixedFee(ctx, p.TeamID, p.UserID, *p.AnalysisFee); err != nil {
+			return now.Add(time.Minute)
+		}
+		return nextArchiveCheck(p, now)
+	}
+	legacy := p.legacyCanvasUsageShot()
+	tokonFlash := p.legacyTokonFlashUsageShot()
+	settlement := p.confirmedCanvasUsageShot()
+	if legacy < 0 && tokonFlash < 0 && settlement < 0 && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
+		return nextArchiveCheck(p, now)
+	}
+	if p.LeaseOwner != "" && p.LeaseUntil.After(now) {
+		return p.LeaseUntil
+	}
+	claimed, e := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
+		if legacy >= 0 {
+			v.resumeLegacyCanvasVideo(legacy)
+		} else if tokonFlash >= 0 {
+			v.Shots[tokonFlash].Status, v.Shots[tokonFlash].Error = "video_ready", ""
+			v.Status, v.Error = "running", ""
+		}
+		v.LeaseOwner = s.WorkerID
+		v.LeaseUntil = time.Now().Add(workerLeaseDuration(v.Brief.Resolution))
+		return nil
+	})
+	if e != nil {
+		return now
+	}
+	if settlement >= 0 {
+		// 管理员证据已在 CAS 中固化。账本与项目写入之间退出时沿用原身份结算。
+		_, _ = s.settleCanvasVideoUsage(ctx, claimed, settlement)
+		return now
+	}
+	// 所有付费请求前先持久化 submitting；崩溃后只查询已知任务，不盲目重发。
+	e = s.step(ctx, claimed)
+	if e != nil && !errors.Is(e, ErrConflict) {
+		_, _ = s.workerUpdate(ctx, claimed, func(v *Project) { recordWorkerFailure(v, e) })
+	}
+	_, _ = s.workerUpdate(ctx, claimed, func(v *Project) { v.LeaseOwner = ""; v.LeaseUntil = time.Time{} })
+	return now
 }
 
 func recordWorkerFailure(v *Project, cause error) {

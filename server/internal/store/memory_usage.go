@@ -196,10 +196,23 @@ func (s *memoryStore) GetConfigValue(_ context.Context, key string) ([]byte, err
 	return nil, nil
 }
 
+func (s *memoryStore) GetConfigValues(_ context.Context, keys []string) (map[string][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		if raw, ok := s.config[key]; ok {
+			values[key] = append([]byte(nil), raw...)
+		}
+	}
+	return values, nil
+}
+
 func (s *memoryStore) SetConfigValue(_ context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.config[key] = append([]byte(nil), value...)
+	s.wakeMediaProject(key)
 	return nil
 }
 

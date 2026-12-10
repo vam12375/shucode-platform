@@ -68,6 +68,7 @@ func runSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 	t.Run("pricing", func(t *testing.T) { testPricing(t, ctx, s) })
 	t.Run("audit", func(t *testing.T) { testAudit(t, ctx, s) })
 	t.Run("audit-cursor-same-timestamp", func(t *testing.T) { testAuditCursorSameTimestamp(t, ctx, s) })
+	t.Run("media-project-checks", func(t *testing.T) { testMediaProjectChecks(t, ctx, s) })
 	t.Run("config-kv", func(t *testing.T) { testConfigKV(t, ctx, s) })
 	t.Run("user-agent-media-preferences", func(t *testing.T) {
 		user := mustUser(t, ctx, s, "agent-preferences@test.local")
@@ -1569,6 +1570,13 @@ func testConfigKV(t *testing.T, ctx context.Context, s PlatformStore) {
 	if err := s.SetConfigValue(ctx, "help", []byte(`{"feedback_url":"https://y"}`)); err != nil {
 		t.Fatal(err)
 	}
+	assertJSONStringSemantics(t, mustGetKV(t, ctx, s, "help"), `{"feedback_url":"https://y"}`)
+	values, err := s.GetConfigValues(ctx, []string{"missing", "help", "help"})
+	if err != nil || len(values) != 1 {
+		t.Fatalf("批量读取配置: %v, %v", values, err)
+	}
+	assertJSONStringSemantics(t, values["help"], `{"feedback_url":"https://y"}`)
+	values["help"][0] = '!'
 	assertJSONStringSemantics(t, mustGetKV(t, ctx, s, "help"), `{"feedback_url":"https://y"}`)
 }
 

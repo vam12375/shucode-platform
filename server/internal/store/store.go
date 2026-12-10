@@ -181,7 +181,10 @@ type PlatformStore interface {
 
 	// ---- config kv ----
 	GetConfigValue(ctx context.Context, key string) ([]byte, error)
+	GetConfigValues(ctx context.Context, keys []string) (map[string][]byte, error)
 	SetConfigValue(ctx context.Context, key string, value []byte) error
+	ListDueMediaProjectChecks(ctx context.Context, now time.Time, perQueueLimit int) ([]MediaProjectCheck, error)
+	ScheduleMediaProjectCheck(ctx context.Context, key string, generation int64, next time.Time) error
 	CompareAndSwapConfigValue(ctx context.Context, key string, expected, value []byte) (bool, error)
 
 	// ---- user preferences ----
