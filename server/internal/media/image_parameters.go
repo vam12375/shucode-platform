@@ -123,7 +123,7 @@ func nearestFixedVideoRatio(width, height int) string {
 // 图片能力在平台归一化，公开目录、准入与 adapter 共用，避免客户端选择上游拒绝的档位。
 func imageTiers(m Model) []string {
 	switch {
-	case seedream55Model(m):
+	case pricedSeedreamImage(m):
 		return []string{"1K", "1.5K", "2K"}
 	case m.Adapter == "toapis" && toapisImageModelSupported(m.UpstreamModel):
 		return []string{"1K", "2K", "4K"}
@@ -143,7 +143,7 @@ func imageTiers(m Model) []string {
 }
 
 func ImageResolutions(m Model) []string {
-	if seedream55Model(m) && len(m.Resolutions) == 0 {
+	if pricedSeedreamImage(m) && len(m.Resolutions) == 0 {
 		return imageTiers(m)
 	}
 	if m.Adapter == "toapis" && validateToAPIsImageModel(m) != nil {
@@ -166,7 +166,7 @@ func ImageResolutions(m Model) []string {
 }
 
 func MaxReferenceImages(m Model) int {
-	if seedream55Model(m) {
+	if pricedSeedreamImage(m) {
 		return 10
 	}
 	if m.Kind == "video" {

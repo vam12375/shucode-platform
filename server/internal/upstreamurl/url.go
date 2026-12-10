@@ -28,6 +28,9 @@ func Join(baseURL, path string) string {
 		if path == "/v1/models" || path == "/models" {
 			return TokonOrigin + "/v1/models"
 		}
+		if path == "/v1/images/generations" {
+			return TokonOrigin + "/v1/images/generations"
+		}
 		if path == "/contents/generations/tasks" || strings.HasPrefix(path, "/contents/generations/tasks/") {
 			return TokonOrigin + "/api/v3" + path
 		}

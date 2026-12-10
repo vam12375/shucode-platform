@@ -82,12 +82,18 @@ func (s *Service) ValidateAgentGeneration(ctx context.Context, team string, requ
 			return Model{}, 0, ErrInvalid
 		}
 		seen[id] = true
-		if !slices.ContainsFunc(assets, func(asset Asset) bool { return asset.ID == id && asset.Kind == "image" && !asset.Internal }) {
+		index := slices.IndexFunc(assets, func(asset Asset) bool { return asset.ID == id && asset.Kind == "image" && !asset.Internal })
+		if index < 0 {
 			return Model{}, 0, ErrInvalid
+		}
+		if model.TokonSeedream {
+			if err := s.validateSeedream55Asset(ctx, assets[index], team, false); err != nil {
+				return Model{}, 0, err
+			}
 		}
 	}
 	unit := model.PriceMicro
-	if seedream55Model(model) {
+	if pricedSeedreamImage(model) {
 		unit = seedream55Quote(model, CanvasRequest{Resolution: request.Resolution, AspectRatio: request.AspectRatio}, len(request.AssetIDs))
 	}
 	if request.Kind == "video" {

@@ -101,7 +101,13 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 				return ErrInvalid
 			}
 		case "image_result":
-			if shot.Stage != "image" || !ValidURL(r.Value) {
+			imageModelID := p.Brief.ImageModel
+			if directRequest, ok := directGenerationRequest(*p); ok {
+				imageModelID = directRequest.ModelID
+			}
+			imageModel, imageErr := FindModel(p.Models, imageModelID, "image")
+			// 只补 URL 无法恢复中转计量，且会让已受理请求反复进入核对。
+			if shot.Stage != "image" || !ValidURL(r.Value) || imageErr == nil && imageModel.TokonSeedream {
 				return ErrInvalid
 			}
 		default:

@@ -55,7 +55,7 @@ func firstFrameResolution(m Model) string {
 }
 
 func (p Provider) SubmitImage(ctx context.Context, m Model, prompt, image string, ratios ...string) (ProviderImageSubmission, error) {
-	if seedream55Model(m) {
+	if pricedSeedreamImage(m) {
 		ratio := "auto"
 		if len(ratios) > 0 {
 			ratio = ratios[0]
@@ -64,7 +64,7 @@ func (p Provider) SubmitImage(ctx context.Context, m Model, prompt, image string
 		if image != "" {
 			images = append(images, image)
 		}
-		return p.submitSeedream55(ctx, m, CanvasRequest{Prompt: prompt, Resolution: "2K", AspectRatio: ratio}, images)
+		return p.submitPricedSeedreamImage(ctx, m, CanvasRequest{Prompt: prompt, Resolution: "2K", AspectRatio: ratio}, images)
 	}
 	if p.Adapter != "toapis" {
 		url, err := p.Image(ctx, m, prompt, image, ratios...)
@@ -82,8 +82,8 @@ func (p Provider) SubmitImage(ctx context.Context, m Model, prompt, image string
 }
 
 func (p Provider) SubmitCanvasImage(ctx context.Context, m Model, r CanvasRequest, images []string) (ProviderImageSubmission, error) {
-	if seedream55Model(m) {
-		return p.submitSeedream55(ctx, m, r, images)
+	if pricedSeedreamImage(m) {
+		return p.submitPricedSeedreamImage(ctx, m, r, images)
 	}
 	if p.Adapter != "toapis" {
 		url, err := p.CanvasImage(ctx, m, r, images)

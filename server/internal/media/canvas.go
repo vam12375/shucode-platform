@@ -153,16 +153,13 @@ func (s *Service) CreateCanvas(ctx context.Context, team, user, device, id strin
 			return nil, ErrInvalid
 		}
 		seen[id] = true
-		if !slices.ContainsFunc(assets, func(a Asset) bool { return a.ID == id && a.Kind == "image" && !a.Internal }) {
+		index := slices.IndexFunc(assets, func(a Asset) bool { return a.ID == id && a.Kind == "image" && !a.Internal })
+		if index < 0 {
 			return nil, ErrInvalid
 		}
-		if seedream55Model(m) {
-			for _, asset := range assets {
-				if asset.ID == id {
-					if err := s.validateSeedream55Asset(ctx, asset, team, r.ImageOptions != nil && r.ImageOptions.LayerDecomposition); err != nil {
-						return nil, err
-					}
-				}
+		if pricedSeedreamImage(m) {
+			if err := s.validateSeedream55Asset(ctx, assets[index], team, r.ImageOptions != nil && r.ImageOptions.LayerDecomposition); err != nil {
+				return nil, err
 			}
 		}
 	}

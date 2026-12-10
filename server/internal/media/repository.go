@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
@@ -22,21 +24,21 @@ func (r Repository) Models(ctx context.Context) ([]Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 控制台可先保存 Flash 档位；只有专用渠道启用并填好密钥后，才向客户端提供与接受该型号。
+	// 控制台可先保存 Tokon 模型；专用渠道启用并填好密钥后，目录与任务准入才会提供相应型号。
 	available := models[:0]
-	tokonProviders := map[string]bool{}
+	tokonProviders := map[string]*store.UpstreamProviderRecord{}
 	for _, model := range models {
-		if model.IsTokonSeedance25Flash() {
-			ready, checked := tokonProviders[model.ProviderID]
+		if model.IsTokonSeedance25Flash() || model.TokonSeedream || TokonSeedreamGroup(strings.TrimSpace(model.UpstreamModel)) != "" {
+			provider, checked := tokonProviders[model.ProviderID]
 			if !checked {
-				provider, err := r.Store.GetUpstreamProvider(ctx, model.ProviderID)
+				provider, err = r.Store.GetUpstreamProvider(ctx, model.ProviderID)
 				if err != nil {
 					return nil, err
 				}
-				ready = TokonSeedance25FlashProviderAvailable(provider)
-				tokonProviders[model.ProviderID] = ready
+				tokonProviders[model.ProviderID] = provider
 			}
-			if !ready {
+			if model.IsTokonSeedance25Flash() && !TokonSeedance25FlashProviderAvailable(provider) ||
+				!TokonSeedreamProviderAvailable(model, provider) {
 				continue
 			}
 		}

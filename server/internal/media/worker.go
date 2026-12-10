@@ -334,8 +334,8 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return e
 	}
 	if shot.Status == "image_generated" {
-		if seedream55Model(m) {
-			return s.saveSeedream55Outputs(ctx, p, index, shot)
+		if pricedSeedreamImage(m) {
+			return s.saveSeedreamImageOutputs(ctx, p, index, shot)
 		}
 		// 生图返回 URL 已代表供应商完成；下载失败仅重试落盘，成功保存后再结算，不能重复生成。
 		a, err := s.storeOutput(ctx, p.TeamID, shot.ResultURL, "image", s.Blobs.Client.Do)
@@ -673,7 +673,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			if len(submission.Outputs) > 0 {
 				v.ImageOutputs = submission.Outputs
 				v.ImageInputCount = submission.InputImages
-				v.ImageChargeMicro, v.ImageCostMicro = seedream55Charges(m, submission)
+				v.ImageChargeMicro, v.ImageCostMicro = seedreamImageCharges(m, submission)
 			}
 		}) == nil {
 			return ErrConflict

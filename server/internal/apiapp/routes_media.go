@@ -82,11 +82,18 @@ func NewMediaService(deps *Deps) *media.Service {
 		if m.IsTokonSeedance25Flash() && !media.TokonSeedance25FlashProviderAvailable(p) {
 			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
 		}
+		if !media.TokonSeedreamProviderAvailable(m, p) {
+			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
+		}
 		key, e := deps.SecretBox.Decrypt(p.APIKeyCiphertext)
 		if e != nil {
 			return media.Provider{}, e
 		}
-		return media.Provider{BaseURL: p.BaseURL, Key: key, Adapter: m.Adapter, Client: client}, nil
+		baseURL := p.BaseURL
+		if m.TokonSeedream {
+			baseURL = upstreamurl.TokonOrigin + "/v1"
+		}
+		return media.Provider{BaseURL: baseURL, Key: key, Adapter: m.Adapter, Client: client}, nil
 	}
 	return s
 }
@@ -525,6 +532,10 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 					c.JSON(400, fail(400, "Tokon Seedance 2.5 Flash 需要绑定 Tokon 渠道"))
 					return
 				}
+				if !media.TokonSeedreamProviderMatches(m, p) {
+					c.JSON(400, fail(400, "Tokon Seedream 需要显式配置中转并绑定对应分组的渠道"))
+					return
+				}
 			}
 		}
 		data, e := json.Marshal(models)
@@ -641,7 +652,8 @@ func publicMediaModels(models []media.Model) []gin.H {
 		// 用户消耗用于客户端展示；供应商成本与内部价格版本只用于服务端计费及 root 控制台。
 		name := groupNames[publicMediaModelGroupID(m)]
 		model := gin.H{"id": m.ID, "name": name, "kind": m.Kind, "resolutions": resolutions, "maxReferenceImages": media.MaxReferenceImages(m), "durations": durations, "generateAudio": m.GenerateAudio, "priceMicro": m.PriceMicro}
-		if m.BillingUnit != "" {
+		// 客户端旧版计费单位枚举只描述视频，图片保留按张的缺省口径。
+		if m.Kind != "image" && m.BillingUnit != "" {
 			model["billingUnit"] = m.BillingUnit
 		}
 		if m.TokenPriceMicroPerMillion > 0 {
@@ -650,12 +662,12 @@ func publicMediaModels(models []media.Model) []gin.H {
 		if capability := media.ImageCapabilitiesFor(m); capability != nil {
 			model["imageCapabilities"] = capability
 		}
-		if m.ImagePricing != nil {
-			tiers := make([]gin.H, 0, len(m.ImagePricing.OutputTiers))
-			for _, tier := range m.ImagePricing.OutputTiers {
+		if pricing := media.PublicImagePricing(m); pricing != nil {
+			tiers := make([]gin.H, 0, len(pricing.OutputTiers))
+			for _, tier := range pricing.OutputTiers {
 				tiers = append(tiers, gin.H{"maxPixels": tier.MaxPixels, "priceMicro": tier.PriceMicro})
 			}
-			model["imagePricing"] = gin.H{"inputPriceMicro": m.ImagePricing.InputPriceMicro, "outputTiers": tiers}
+			model["imagePricing"] = gin.H{"inputPriceMicro": pricing.InputPriceMicro, "outputTiers": tiers}
 		}
 		if len(m.RequestPriceTiers) > 0 {
 			// 只公开用户售价；分档成本留在 root 控制台与用量快照。

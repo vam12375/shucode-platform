@@ -37,6 +37,7 @@ type Model struct {
 	PriceVersion      string                    `json:"priceVersion"`
 	VideoReference    *VideoReferenceCapability `json:"videoReference,omitempty"`
 	ImagePricing      *ImagePricing             `json:"imagePricing,omitempty"`
+	TokonSeedream     bool                      `json:"tokonSeedream,omitempty"`
 }
 
 // RequestPriceTier 是上游按时长分档的按次单价；成本只用于平台对账，不进入客户端目录。

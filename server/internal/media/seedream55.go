@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -13,10 +12,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
+)
+
+const (
+	tokonSeedreamFlashModel = "doubao-seedream-5-0-flash-260915"
+	tokonSeedreamProModel   = "doubao-seedream-5-0-pro-260628"
+	tokonSeedream55Model    = "doubao-seedream-5-5-261028"
 )
 
 func seedream55Model(m Model) bool {
 	return m.Kind == "image" && (m.Adapter == "ark" || m.Adapter == "") && datedModelFamily(m.UpstreamModel, []string{"doubao-seedream-5-5-"})
+}
+
+func pricedSeedreamImage(m Model) bool {
+	return m.TokonSeedream || seedream55Model(m)
 }
 
 func seedreamImageMime(mime string) bool {
@@ -107,26 +118,82 @@ type ImagePriceTier struct {
 type ImagePricing struct {
 	InputPriceMicro int64            `json:"inputPriceMicro"`
 	InputCostMicro  int64            `json:"inputCostMicro"`
+	FreeInputs      int              `json:"freeInputs,omitempty"`
 	OutputTiers     []ImagePriceTier `json:"outputTiers"`
 }
 
 func validateImagePricing(m Model) error {
-	if !seedream55Model(m) {
+	if !pricedSeedreamImage(m) {
 		if m.ImagePricing != nil {
 			return ErrInvalid
 		}
 		return nil
 	}
 	p := m.ImagePricing
-	if p == nil || p.InputPriceMicro <= 0 || p.InputPriceMicro > maxMediaUnitPriceMicro || p.InputCostMicro < 0 || p.InputCostMicro > maxMediaUnitPriceMicro || len(p.OutputTiers) != 2 {
+	if p == nil || p.InputPriceMicro < 0 || p.InputPriceMicro > maxMediaUnitPriceMicro || p.InputCostMicro < 0 || p.InputCostMicro > maxMediaUnitPriceMicro {
+		return ErrInvalid
+	}
+	thresholds := []int64{2_610_000, 4_630_000}
+	freeInputs := 0
+	if m.TokonSeedream {
+		switch m.UpstreamModel {
+		case tokonSeedreamFlashModel:
+			thresholds = []int64{8_300_000}
+		case tokonSeedreamProModel:
+			thresholds = []int64{2_610_000, 8_300_000}
+			freeInputs = 1
+		case tokonSeedream55Model:
+			thresholds = append(thresholds, 8_300_000)
+		default:
+			return ErrInvalid
+		}
+	}
+	if len(p.OutputTiers) != len(thresholds) || p.FreeInputs != freeInputs {
+		return ErrInvalid
+	}
+	if m.TokonSeedream && m.UpstreamModel == tokonSeedreamFlashModel {
+		if p.InputPriceMicro != 0 || p.InputCostMicro != 0 {
+			return ErrInvalid
+		}
+	} else if p.InputPriceMicro <= 0 {
 		return ErrInvalid
 	}
 	for i, tier := range p.OutputTiers {
-		if tier.MaxPixels != []int64{2_610_000, 4_630_000}[i] || tier.PriceMicro <= 0 || tier.PriceMicro > maxMediaUnitPriceMicro || tier.CostMicro < 0 || tier.CostMicro > maxMediaUnitPriceMicro {
+		if tier.MaxPixels != thresholds[i] || tier.PriceMicro <= 0 || tier.PriceMicro > maxMediaUnitPriceMicro || tier.CostMicro < 0 || tier.CostMicro > maxMediaUnitPriceMicro {
+			return ErrInvalid
+		}
+		if m.TokonSeedream && i > 0 && tier.PriceMicro < p.OutputTiers[i-1].PriceMicro {
+			return ErrInvalid
+		}
+	}
+	if m.TokonSeedream {
+		last := p.OutputTiers[len(p.OutputTiers)-1]
+		price, cost := last.PriceMicro, last.CostMicro
+		if !seedream55Model(m) {
+			inputs := int64(MaxReferenceImages(m) - p.FreeInputs)
+			price += inputs * p.InputPriceMicro
+			cost += inputs * p.InputCostMicro
+		}
+		if m.PriceMicro != price || m.CostMicro != cost {
 			return ErrInvalid
 		}
 	}
 	return nil
+}
+
+func PublicImagePricing(m Model) *ImagePricing {
+	if !m.TokonSeedream {
+		return m.ImagePricing
+	}
+	p := m.ImagePricing
+	if !seedream55Model(m) || p == nil || len(p.OutputTiers) != 3 {
+		return nil
+	}
+	// 已发布客户端只接受两个固定像素上限。第二档报价覆盖中转最高档，实扣仍按三档逐张计算。
+	public := *p
+	public.OutputTiers = slices.Clone(p.OutputTiers[:2])
+	public.OutputTiers[1].PriceMicro = p.OutputTiers[2].PriceMicro
+	return &public
 }
 
 func imagePixelSize(size string) (int, int, bool) {
@@ -140,14 +207,14 @@ func imagePixelSize(size string) (int, int, bool) {
 }
 
 func validateSeedream55Input(m Model, r CanvasRequest, images int) error {
+	if pricedSeedreamImage(m) && (images < 0 || images > MaxReferenceImages(m)) {
+		return ErrInvalid
+	}
 	if !seedream55Model(m) {
 		if r.ImageOptions != nil {
 			return ErrInvalid
 		}
 		return nil
-	}
-	if images > 10 {
-		return ErrInvalid
 	}
 	o := r.ImageOptions
 	if o == nil {
@@ -179,7 +246,11 @@ func validateSeedream55Input(m Model, r CanvasRequest, images int) error {
 }
 
 func seedream55Quote(m Model, r CanvasRequest, inputs int) int64 {
-	if m.ImagePricing == nil {
+	if !seedream55Model(m) {
+		return m.PriceMicro
+	}
+	pricing := PublicImagePricing(m)
+	if pricing == nil {
 		return 0
 	}
 	maxOutputs, pixels := 1, int64(4_630_000)
@@ -196,7 +267,7 @@ func seedream55Quote(m Model, r CanvasRequest, inputs int) int64 {
 		pixels = int64(w) * int64(h)
 	}
 	// 模型档位由上游决定实际尺寸，报价用最高像素档；实扣只按响应逐张尺寸。
-	return int64(inputs)*m.ImagePricing.InputPriceMicro + int64(maxOutputs)*imagePixelRate(m.ImagePricing, pixels, false)
+	return int64(inputs)*pricing.InputPriceMicro + int64(maxOutputs)*imagePixelRate(pricing, pixels, false)
 }
 
 func imagePixelRate(p *ImagePricing, pixels int64, cost bool) int64 {
@@ -294,7 +365,7 @@ func decodeImageTextRecognition(raw json.RawMessage) *ImageTextRecognition {
 	return &out
 }
 
-func (p Provider) submitSeedream55(ctx context.Context, m Model, r CanvasRequest, images []string) (ProviderImageSubmission, error) {
+func (p Provider) submitPricedSeedreamImage(ctx context.Context, m Model, r CanvasRequest, images []string) (ProviderImageSubmission, error) {
 	if err := validateSeedream55Input(m, r, len(images)); err != nil {
 		return ProviderImageSubmission{}, err
 	}
@@ -360,7 +431,11 @@ func (p Provider) submitSeedream55(ctx context.Context, m Model, r CanvasRequest
 			GeneratedImages *int `json:"generated_images"`
 		} `json:"usage"`
 	}
-	if err := p.request(ctx, "POST", "/images/generations", body, &out); err != nil {
+	path := "/images/generations"
+	if m.TokonSeedream {
+		path = "/v1/images/generations"
+	}
+	if err := p.request(ctx, "POST", path, body, &out); err != nil {
 		return ProviderImageSubmission{}, err
 	}
 	result := ProviderImageSubmission{InputImages: out.Usage.InputImages}
@@ -369,7 +444,18 @@ func (p Provider) submitSeedream55(ctx context.Context, m Model, r CanvasRequest
 		if !ValidURL(item.URL) || !valid {
 			return ProviderImageSubmission{}, fmt.Errorf("provider_image_billing_missing")
 		}
+		if m.TokonSeedream && r.ImageOptions != nil && !r.ImageOptions.LayerDecomposition && r.ImageOptions.Size != "" && item.Size != r.ImageOptions.Size {
+			// 自定义像素的报价基于请求尺寸；中转返回其他尺寸须先核对，避免未经确认跨档扣费。
+			return ProviderImageSubmission{}, fmt.Errorf("provider_image_size_mismatch")
+		}
 		result.Outputs = append(result.Outputs, ImageOutput{ResultURL: item.URL, Width: w, Height: h, OutputFormat: item.OutputFormat, Background: item.Background, ZIndex: item.ZIndex, Name: item.Name, Description: item.Description, BoundingBox: item.BoundingBox, TextRecognition: decodeImageTextRecognition(item.TextRecognition)})
+	}
+	if m.TokonSeedream && r.ImageOptions != nil && r.ImageOptions.LayerDecomposition {
+		base, valid := tokonSeedreamLayerBase(result.Outputs)
+		if !valid {
+			return ProviderImageSubmission{}, fmt.Errorf("provider_image_billing_missing")
+		}
+		result.Outputs[0], result.Outputs[base] = result.Outputs[base], result.Outputs[0]
 	}
 	limit := 1
 	if o := r.ImageOptions; o != nil && o.LayerDecomposition {
@@ -385,19 +471,38 @@ func (p Provider) submitSeedream55(ctx context.Context, m Model, r CanvasRequest
 		return ProviderImageSubmission{}, fmt.Errorf("provider_image_billing_missing")
 	}
 	result.URL = result.Outputs[0].ResultURL
-	charge, _ := seedream55Charges(m, result)
+	charge, _ := seedreamImageCharges(m, result)
 	if charge <= 0 {
 		return ProviderImageSubmission{}, fmt.Errorf("provider_image_billing_missing")
 	}
 	return result, nil
 }
 
-func seedream55Charges(m Model, result ProviderImageSubmission) (int64, int64) {
+func tokonSeedreamLayerBase(outputs []ImageOutput) (int, bool) {
+	if len(outputs) < 2 || len(outputs) > 100 {
+		return 0, false
+	}
+	seen := [100]bool{}
+	base := -1
+	for index, output := range outputs {
+		if output.ZIndex == nil || *output.ZIndex < 0 || *output.ZIndex > 99 || seen[*output.ZIndex] {
+			return 0, false
+		}
+		seen[*output.ZIndex] = true
+		if *output.ZIndex == 0 {
+			base = index
+		}
+	}
+	return base, base >= 0
+}
+
+func seedreamImageCharges(m Model, result ProviderImageSubmission) (int64, int64) {
 	if m.ImagePricing == nil || result.InputImages == nil {
 		return 0, 0
 	}
-	price := int64(*result.InputImages) * m.ImagePricing.InputPriceMicro
-	cost := int64(*result.InputImages) * m.ImagePricing.InputCostMicro
+	inputs := int64(max(*result.InputImages-m.ImagePricing.FreeInputs, 0))
+	price := inputs * m.ImagePricing.InputPriceMicro
+	cost := inputs * m.ImagePricing.InputCostMicro
 	for _, output := range result.Outputs {
 		pixels := int64(output.Width) * int64(output.Height)
 		rate := imagePixelRate(m.ImagePricing, pixels, false)
@@ -410,7 +515,7 @@ func seedream55Charges(m Model, result ProviderImageSubmission) (int64, int64) {
 	return price, cost
 }
 
-func (s *Service) saveSeedream55Outputs(ctx context.Context, p *Project, index int, shot Shot) error {
+func (s *Service) saveSeedreamImageOutputs(ctx context.Context, p *Project, index int, shot Shot) error {
 	for i, output := range shot.ImageOutputs {
 		if output.AssetID != "" {
 			continue
