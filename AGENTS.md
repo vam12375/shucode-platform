@@ -51,6 +51,7 @@ Node 版本以 `mise.toml` 为准（Node 24 / pnpm 10）；Go 版本 1.26（补�
 - 契约校验：跨端 schema 的 Go 镜像在 `server/internal/contracts`；契约演进时以门道客户端仓库 schema 为准同步 Go 镜像，并更新冻结的 `testdata/fixtures.json`/`vectors.json` 保证对齐测试绿。
 - Redis 只用于登录限流与配置事件总线（`REDIS_URL` 设置时）；配额与会话/设备 token 权威仍在 Postgres，**永不**用 Redis 做额度或凭据的真相源。
 - 有行为改动必须执行 `pnpm typecheck`、`pnpm test` 与 `make -C server lint test`，报告真实结果；不将已有失败写成通过。
+- 新接模型的验收与上线检查只使用模拟上游、本地测试样例和生产只读健康或目录检查。禁止使用真实上游渠道（包括 ToAPIs）提交验收生成任务或消耗上游额度。需要验证提交、轮询、媒体下载及扣费时，在隔离环境中模拟整个流程。
 - 修复 bug 用中文注释说明根因与修复依据；发现设计缺陷先与用户对齐，不不断增加兜底分支掩盖问题。
 - 凭据（平台 token、上游 key、口令）不进日志、不进配置明文。
 - 设计思路、验收记录、价格/成本等敏感说明统一放 `docs/`；`docs/`、`specs/`、`design/` 是本地忽略目录，禁止提交入库或复制到公开 README、代码注释和提交信息。代码包内只保留不含敏感信息的测试夹具 README。
