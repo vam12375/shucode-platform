@@ -42,6 +42,18 @@ const TOKENEASY_SEEDANCE_25_FLASH_MODEL = "doubao-seedance-2-5-flash";
 const TOKON_SEEDANCE_25_FLASH_MODEL = "seedance-2.5-flash";
 const TOKON_SEEDANCE_25_FLASH_PROVIDER = "Tokon Seedance9折Neptune Flash";
 const TOKON_BASE_URLS = ["https://tokon.tech", "https://tokon.tech/v1", "https://tokon.tech/api/v3"];
+const TOKON_SEEDREAM_50_PROVIDER = "Tokon 7折Seedream";
+const TOKON_SEEDREAM_55_PROVIDER = "Tokon 8.5折Seedream 5.5";
+const TOKON_SEEDREAM_RESOLUTIONS = ["1K", "1.5K", "2K"];
+const TOKON_SEEDREAM_IMAGE_MODELS = new Map([
+  ["doubao-seedream-5-0-flash-260915", { provider: TOKON_SEEDREAM_50_PROVIDER, freeInputs: 0, maxPixels: [8_300_000], freeReferences: true }],
+  ["doubao-seedream-5-0-pro-260628", { provider: TOKON_SEEDREAM_50_PROVIDER, freeInputs: 1, maxPixels: [2_610_000, 8_300_000], freeReferences: false }],
+  ["doubao-seedream-5-5-261028", { provider: TOKON_SEEDREAM_55_PROVIDER, freeInputs: 0, maxPixels: [2_610_000, 4_630_000, 8_300_000], freeReferences: false }],
+]);
+
+function isTokonSeedreamProvider(provider: ProviderOption, name: string): boolean {
+  return provider.name === name && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, ""));
+}
 
 /** Seedance 2.5（Ark / ToAPIs 标准版与 Ext）已开放 4–30 秒；其余 2.0 仍为 4–15 秒。 */
 function isArkSeedance25(upstreamModel: string): boolean {
@@ -360,7 +372,8 @@ export interface MediaRouteDraft {
 }
 
 interface MediaModel {
-	imagePricing?: ImagePricing;
+  imagePricing?: ImagePricing;
+  tokonSeedream?: boolean;
   id: string;
   name: string;
   displayName?: string;
@@ -403,7 +416,8 @@ interface ProviderOption {
 }
 
 export interface MediaModelDraft {
-	imagePricing?: ImagePricingDraft;
+  imagePricing?: ImagePricingDraft;
+  tokonSeedream?: boolean;
   // 本地分组标识，只用于「一卡多档」的渲染，不下发 API。
   familyId: string;
   id: string;
@@ -467,24 +481,61 @@ function errorMessage(error: unknown): string {
 interface ImagePricing {
   inputPriceMicro: number;
   inputCostMicro: number;
+  freeInputs?: number;
   outputTiers: { maxPixels: number; priceMicro: number; costMicro: number }[];
 }
 interface ImagePricingDraft {
   inputPriceCredits: string;
   inputCostCredits: string;
+  freeInputs?: number;
   outputTiers: { maxPixels: number; priceCredits: string; costCredits: string }[];
 }
 function imagePricingDraft(pricing: ImagePricing): ImagePricingDraft {
   if (!pricing || !Array.isArray(pricing.outputTiers)) throw new Error("图片像素计价必须包含输入价格和输出分档。");
   const rates = [pricing.inputPriceMicro, pricing.inputCostMicro, ...pricing.outputTiers.flatMap((tier) => [tier.priceMicro, tier.costMicro])];
   if (rates.some((rate) => !Number.isSafeInteger(rate) || rate < 0 || rate > MAX_UNIT_PRICE_MICRO)) throw new Error("图片像素计价包含非法价格。");
-  return { inputPriceCredits: priceInputValue(pricing.inputPriceMicro), inputCostCredits: priceInputValue(pricing.inputCostMicro), outputTiers: pricing.outputTiers.map((tier) => ({ maxPixels: tier.maxPixels, priceCredits: priceInputValue(tier.priceMicro), costCredits: priceInputValue(tier.costMicro) })) };
+  if (pricing.freeInputs !== undefined && (!Number.isSafeInteger(pricing.freeInputs) || pricing.freeInputs < 0)) throw new Error("免费参考图数量必须为非负整数。");
+  return {
+    inputPriceCredits: priceInputValue(pricing.inputPriceMicro),
+    inputCostCredits: priceInputValue(pricing.inputCostMicro),
+    ...(pricing.freeInputs ? { freeInputs: pricing.freeInputs } : {}),
+    outputTiers: pricing.outputTiers.map((tier) => ({ maxPixels: tier.maxPixels, priceCredits: priceInputValue(tier.priceMicro), costCredits: priceInputValue(tier.costMicro) })),
+  };
 }
 function imagePricingApi(pricing: ImagePricingDraft): ImagePricing {
-  return { inputPriceMicro:parseCreditsToMicro(pricing.inputPriceCredits), inputCostMicro:parseCreditsToMicro(pricing.inputCostCredits), outputTiers:pricing.outputTiers.map((tier) => ({ maxPixels:tier.maxPixels, priceMicro:parseCreditsToMicro(tier.priceCredits), costMicro:parseCreditsToMicro(tier.costCredits) })) };
+  return {
+    inputPriceMicro: parseCreditsToMicro(pricing.inputPriceCredits),
+    inputCostMicro: parseCreditsToMicro(pricing.inputCostCredits),
+    ...(pricing.freeInputs ? { freeInputs: pricing.freeInputs } : {}),
+    outputTiers: pricing.outputTiers.map((tier) => ({ maxPixels: tier.maxPixels, priceMicro: parseCreditsToMicro(tier.priceCredits), costMicro: parseCreditsToMicro(tier.costCredits) })),
+  };
 }
 function isSeedream55(draft: Pick<MediaModelDraft, "kind" | "upstreamModel" | "adapter">): boolean {
   return draft.kind === "image" && (draft.adapter ?? "ark") === "ark" && /^doubao-seedream-5-5-\d{6}$/.test(draft.upstreamModel.trim());
+}
+
+function tokonSeedreamBudget(draft: MediaModelDraft, pricing: ImagePricing) {
+  const highest = pricing.outputTiers.at(-1);
+  if (!highest) throw new Error("图片像素计价缺少输出档位。");
+  // 已发布客户端对 Flash / Pro 使用固定预算价，实际结算使用参考图数量及输出档位。
+  const inputs = isSeedream55(draft) ? 0 : 10 - (pricing.freeInputs ?? 0);
+  return {
+    costMicro: highest.costMicro + inputs * pricing.inputCostMicro,
+    priceMicro: highest.priceMicro + inputs * pricing.inputPriceMicro,
+  };
+}
+
+function previewTokonSeedreamBudget(draft: MediaModelDraft, pricing: ImagePricingDraft) {
+  return tokonSeedreamBudget(draft, {
+    inputPriceMicro: previewMicro(pricing.inputPriceCredits),
+    inputCostMicro: previewMicro(pricing.inputCostCredits),
+    freeInputs: pricing.freeInputs,
+    outputTiers: pricing.outputTiers.map((tier) => ({
+      maxPixels: tier.maxPixels,
+      priceMicro: previewMicro(tier.priceCredits),
+      costMicro: previewMicro(tier.costCredits),
+    })),
+  });
 }
 
 /** micro-credit → 紧凑的 credit 输入值（最多 8 位小数，去掉尾零）。 */
@@ -620,6 +671,7 @@ export function toDraft(model: MediaModel): MediaModelDraft {
   return {
     familyId: "",
     ...(model.imagePricing ? { imagePricing: imagePricingDraft(model.imagePricing) } : {}),
+    ...(model.tokonSeedream ? { tokonSeedream: true } : {}),
     id: model.id,
     name: model.name,
     // 对外名称由模型展示页管理；编辑价格必须原样保留，不能被本页字段白名单丢弃。
@@ -682,12 +734,16 @@ export function toDraft(model: MediaModel): MediaModelDraft {
 
 export function toApiModel(draft: MediaModelDraft): MediaModel {
   const upstreamModel = draft.upstreamModel.trim();
-  const costMicro = parseCreditsToMicro(draft.costCredits || "0");
-  const priceMicro = draft.priceCredits.trim() ? parseCreditsToMicro(draft.priceCredits) : 0;
+  const imagePricing = draft.imagePricing ? imagePricingApi(draft.imagePricing) : undefined;
+  const { costMicro, priceMicro } = draft.tokonSeedream && imagePricing ? tokonSeedreamBudget(draft, imagePricing) : {
+    costMicro: parseCreditsToMicro(draft.costCredits || "0"),
+    priceMicro: draft.priceCredits.trim() ? parseCreditsToMicro(draft.priceCredits) : 0,
+  };
   const isVideo = draft.kind === "video";
   const seedanceContinuous = isSeedanceVideoModel({ ...draft, upstreamModel });
   return {
-    ...(draft.imagePricing ? { imagePricing:imagePricingApi(draft.imagePricing) } : {}),
+    ...(imagePricing ? { imagePricing } : {}),
+    ...(draft.tokonSeedream ? { tokonSeedream: true } : {}),
     // 平台模型 ID 默认等于上游模型；手动填写后才作为独立别名保存。
     id: draft.id.trim() || upstreamModel,
     name: draft.name.trim(),
@@ -703,7 +759,7 @@ export function toApiModel(draft: MediaModelDraft): MediaModel {
     upstreamModel,
     adapter: draft.adapter ?? "ark",
     // GPT 图片按分辨率独立锁价，丢弃档位会把三个 SKU 都回退为默认清晰度。
-    resolutions: hasResolutionTiers(draft) ? draft.resolutions : [],
+    resolutions: hasResolutionTiers(draft) || draft.tokonSeedream ? draft.resolutions : [],
     ...(isVideo
       ? seedanceContinuous
         ? { minDuration: Number(draft.minDuration), maxDuration: Number(draft.maxDuration) }
@@ -947,11 +1003,41 @@ function tierProblem(
   if (routeProblem) return `「${label}」${routeProblem}`;
   if (!upstreamModel) return `「${label}」缺少上游模型 ID。`;
   const adapter = draft.adapter ?? "ark";
-  if (isSeedream55(draft)) {
+  const tokonSeedream = TOKON_SEEDREAM_IMAGE_MODELS.get(upstreamModel);
+  if (draft.tokonSeedream) {
+    if (!tokonSeedream || adapter !== "ark" || draft.kind !== "image" || !isTokonSeedreamProvider(provider, tokonSeedream.provider)) {
+      return `「${label}」需要使用 Ark 适配器和对应的 Tokon Seedream 分组渠道。`;
+    }
+    if (draft.routes?.length) return `「${label}」使用专用上游渠道，请从目录 JSON 移除 routes 配置。`;
+    if (draft.billingUnit !== "second") return `「${label}」按图计费。`;
+    if (draft.resolutions.some((resolution) => !TOKON_SEEDREAM_RESOLUTIONS.includes(resolution))) {
+      return `「${label}」支持 1K / 1.5K / 2K 分辨率。`;
+    }
+  }
+  if (!draft.tokonSeedream && tokonSeedream && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, ""))) {
+    return `「${label}」使用 Tokon 渠道时，需要在目录 JSON 中配置 tokonSeedream 和分组计费。`;
+  }
+  if (isSeedream55(draft) || draft.tokonSeedream) {
     const pricing = draft.imagePricing;
-    if (!pricing || pricing.outputTiers.length !== 2 || pricing.outputTiers.some((tier, i) => tier.maxPixels !== [2_610_000, 4_630_000][i])) return `「${label}」需配置输入图片价格和两个输出像素分档。`;
-    for (const [price, cost] of [[pricing.inputPriceCredits, pricing.inputCostCredits], ...pricing.outputTiers.map((tier) => [tier.priceCredits, tier.costCredits])]) {
-      if (!/^\d+(\.\d{1,8})?$/.test(price) || !/^\d+(\.\d{1,8})?$/.test(cost) || parseCreditsToMicro(price) <= 0 || parseCreditsToMicro(price) > MAX_UNIT_PRICE_MICRO || parseCreditsToMicro(cost) > MAX_UNIT_PRICE_MICRO) return `「${label}」输入和输出价格需为有效 credit（最多 8 位小数）。`;
+    const channel = draft.tokonSeedream ? tokonSeedream : undefined;
+    const maxPixels = channel?.maxPixels ?? [2_610_000, 4_630_000];
+    if (!pricing || pricing.outputTiers.length !== maxPixels.length || pricing.outputTiers.some((tier, i) => tier.maxPixels !== maxPixels[i])) {
+      return `「${label}」需配置输入图片价格和各输出像素分档。`;
+    }
+    const rates = [pricing.inputPriceCredits, pricing.inputCostCredits, ...pricing.outputTiers.flatMap((tier) => [tier.priceCredits, tier.costCredits])];
+    if (rates.some((rate) => !/^\d+(\.\d{1,8})?$/.test(rate) || Number(rate) > 100)) {
+      return `「${label}」图片价格需在 0–100 credit 之间，最多 8 位小数。`;
+    }
+    const apiPricing = imagePricingApi(pricing);
+    if ((apiPricing.freeInputs ?? 0) !== (channel?.freeInputs ?? 0)) return `「${label}」免费参考图数量与上游分组不符。`;
+    if (channel?.freeReferences ? apiPricing.inputPriceMicro !== 0 || apiPricing.inputCostMicro !== 0 : apiPricing.inputPriceMicro <= 0) {
+      return `「${label}」参考图售价与计费规则不符。`;
+    }
+    if (apiPricing.outputTiers.some((tier, i) => tier.priceMicro <= 0 || channel && i > 0 && tier.priceMicro < apiPricing.outputTiers[i - 1].priceMicro)) {
+      return `「${label}」输出图售价必须大于 0，Tokon 档位需按像素上限递增或持平。`;
+    }
+    if (channel && Object.values(tokonSeedreamBudget(draft, apiPricing)).some((rate) => rate > MAX_UNIT_PRICE_MICRO)) {
+      return `「${label}」图片预算价需在 100 credit 以内。`;
     }
   } else if (draft.imagePricing) return `「${label}」当前模型不支持图片像素计费。`;
   if (adapter !== "ark" && adapter !== "toapis" && adapter !== "tokeneasy") return `「${label}」适配器不受支持。`;
@@ -1313,7 +1399,8 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
     }
     return {
       familyId: "",
-      ...(record.imagePricing !== undefined ? { imagePricing:imagePricingDraft(record.imagePricing as ImagePricing) } : {}),
+      ...(record.imagePricing !== undefined ? { imagePricing: imagePricingDraft(record.imagePricing as ImagePricing) } : {}),
+      ...(record.tokonSeedream === true ? { tokonSeedream: true } : {}),
       id: typeof record.id === "string" ? record.id : "",
       name: typeof record.name === "string" ? record.name : "",
       ...(typeof record.displayName === "string" ? { displayName: record.displayName } : {}),
@@ -2259,7 +2346,8 @@ export function MediaModelsPage() {
 
   const tokonFlashProvider = providers.find(isTokonSeedanceFlashProvider);
   const tokonProviders = providers.filter((provider) => provider.enabled &&
-    provider.name !== TOKON_SEEDANCE_25_FLASH_PROVIDER && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, "")));
+    ![TOKON_SEEDANCE_25_FLASH_PROVIDER, TOKON_SEEDREAM_50_PROVIDER, TOKON_SEEDREAM_55_PROVIDER].includes(provider.name) &&
+    TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, "")));
   const tokeneasyProviders = providers.filter((provider) => {
     try {
       return provider.enabled && new URL(provider.baseUrl).hostname === "api.tokeneasy.com.cn";
@@ -2585,14 +2673,19 @@ export function MediaModelsPage() {
               <div className="media-family-list">
                 {visibleFamilies.map((family) => {
                   const summary = summaries.get(family.id);
+                  const lead = summary?.tiers[0];
+                  const seedreamGroup = lead?.tokonSeedream ? TOKON_SEEDREAM_IMAGE_MODELS.get(lead.upstreamModel)?.provider : undefined;
+                  const matchingProviders = seedreamGroup
+                    ? providers.filter((provider) => isTokonSeedreamProvider(provider, seedreamGroup)).map((provider) => provider.id)
+                    : lead && isTokonSeedance25Flash(lead.upstreamModel) ? [tokonFlashProvider?.id] : undefined;
                   return (
                     <MediaFamilyCard
                       key={family.id}
                       familyId={family.id}
                       indexes={family.indexes}
                       drafts={drafts}
-                      providerOptions={summary?.tiers[0] && isTokonSeedance25Flash(summary.tiers[0].upstreamModel)
-                        ? providerOptions.filter((option) => !option.value || option.value === tokonFlashProvider?.id)
+                      providerOptions={matchingProviders
+                        ? providerOptions.filter((option) => !option.value || matchingProviders.includes(option.value))
                         : providerOptions}
                       providerModels={providerModels}
                       fetchingProvider={fetchingProvider}
@@ -2789,6 +2882,22 @@ function MediaFamilyCard({
   const isToapis = lead.adapter === "toapis";
   const isTokeneasy = lead.adapter === "tokeneasy";
   const tokonFlash = isTokonSeedance25Flash(lead.upstreamModel);
+  const tokonSeedream = lead.tokonSeedream ? TOKON_SEEDREAM_IMAGE_MODELS.get(lead.upstreamModel) : undefined;
+  const imagePricing = lead.imagePricing;
+  const tokonBudget = tokonSeedream && imagePricing?.outputTiers.length ? previewTokonSeedreamBudget(lead, imagePricing) : undefined;
+  const imagePriceRows = imagePricing ? [
+    {
+      label: imagePricing.freeInputs === 1 ? "参考图（首张免费）" : "参考图",
+      costCredits: imagePricing.inputCostCredits,
+      priceCredits: imagePricing.inputPriceCredits,
+    },
+    ...imagePricing.outputTiers.map((tier, index) => {
+      const bound = (pixels: number) => `${pixels / 1_000_000}M`;
+      const previous = imagePricing.outputTiers[index - 1];
+      const range = previous ? `${bound(previous.maxPixels)}–${bound(tier.maxPixels)}` : `≤ ${bound(tier.maxPixels)}`;
+      return { ...tier, label: tokonSeedream?.freeReferences ? "输出图" : `输出 ${range} 像素` };
+    }),
+  ] : [];
   const arkSeedance25 = !isToapis && !isTokeneasy && isArkSeedance25(lead.upstreamModel);
   const arkSeedance25Flash = arkSeedance25 && isArkSeedance25Flash(lead.upstreamModel);
   const seedance25 = arkSeedance25 || tokonFlash ||
@@ -2973,6 +3082,7 @@ function MediaFamilyCard({
           <Select
             ariaLabel={`模型 ${name} 类型`}
             value={lead.kind}
+            disabled={busy || Boolean(tokonSeedream)}
             onChange={(value) =>
               onUpdateKind(indexes, value === "image" ? "image" : "video")
             }
@@ -2984,7 +3094,7 @@ function MediaFamilyCard({
           <Select
             ariaLabel={`模型 ${name} 适配器`}
             value={lead.adapter ?? "ark"}
-            disabled={busy}
+            disabled={busy || Boolean(tokonSeedream)}
             options={ADAPTER_OPTIONS}
             onChange={(adapter) => onUpdateFamily(indexes, {
               adapter,
@@ -3019,9 +3129,10 @@ function MediaFamilyCard({
             aria-label={`模型 ${name} 上游模型`}
             placeholder="供应商已开通的模型"
             value={lead.upstreamModel}
+            readOnly={Boolean(tokonSeedream)}
             onChange={(event) => onUpdateUpstream(indexes, event.target.value)}
           />
-          {fetchedModels !== undefined ? (
+          {fetchedModels !== undefined && !tokonSeedream ? (
             fetchedModels.length > 0 ? (
               <Select
                 ariaLabel={`模型 ${name} 从供应商列表选择`}
@@ -3104,17 +3215,39 @@ function MediaFamilyCard({
         </Notice>
       ) : null}
 
-      {isSeedream55(lead) && lead.imagePricing ? <div className="table-scroll">
-        <p className="readout">支持 1K / 1.5K / 2K、10 张参考图、透明 PNG、最多 100 张底图与图层及富文本 OCR。按实际输入图片和每张输出的像素分档计费。</p>
+      {imagePricing ? <div className="table-scroll">
+        <p className="readout">
+          {isSeedream55(lead)
+            ? "支持 1K / 1.5K / 2K、10 张参考图、透明 PNG、最多 100 张底图与图层及富文本 OCR。按实际输入图片和每张输出的像素分档计费。"
+            : "支持 1K / 1.5K / 2K、10 张参考图。按实际输入和输出图片结算。"}
+        </p>
         <table className="table">
           <thead><tr><th>图片计价项</th><th className="num">成本 credit/张</th><th className="num">售价 credit/张</th></tr></thead>
-          <tbody>{[
-            {label:"输入图片", cost:lead.imagePricing.inputCostCredits, price:lead.imagePricing.inputPriceCredits},
-            ...lead.imagePricing.outputTiers.map((tier, i) => ({label:i === 0 ? "输出 ≤ 2.61M 像素" : "输出 2.61M–4.63M 像素", cost:tier.costCredits, price:tier.priceCredits})),
-          ].map((row, i) => <tr key={row.label}><td>{row.label}</td>{(["cost", "price"] as const).map((field) => <td className="num" key={field}><input className="media-price-input num" inputMode="decimal" disabled={busy} aria-label={`${name} ${row.label} ${field === "cost" ? "成本" : "售价"}`} value={row[field]} onChange={(event) => {
-            const pricing = lead.imagePricing!;
-            onUpdateFamily(indexes, {imagePricing:i === 0 ? {...pricing, [field === "cost" ? "inputCostCredits" : "inputPriceCredits"]:event.target.value} : {...pricing, outputTiers:pricing.outputTiers.map((tier, j) => j === i-1 ? {...tier, [field === "cost" ? "costCredits" : "priceCredits"]:event.target.value} : tier)}});
-          }} /></td>)}</tr>)}</tbody>
+          <tbody>{imagePriceRows.map((row, index) => (
+            <tr key={row.label}>
+              <td>{row.label}</td>
+              {(["costCredits", "priceCredits"] as const).map((field) => (
+                <td className="num" key={field}>
+                  <input
+                    className="media-price-input num"
+                    inputMode="decimal"
+                    disabled={busy || (index === 0 && tokonSeedream?.freeReferences)}
+                    aria-label={`${name} ${row.label} ${field === "costCredits" ? "成本" : "售价"}`}
+                    value={row[field]}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      const inputField = field === "costCredits" ? "inputCostCredits" : "inputPriceCredits";
+                      onUpdateFamily(indexes, { imagePricing: index === 0
+                        ? { ...imagePricing, [inputField]: value }
+                        : { ...imagePricing, outputTiers: imagePricing.outputTiers.map((tier, tierIndex) =>
+                            tierIndex === index - 1 ? { ...tier, [field]: value } : tier
+                          ) } });
+                    }}
+                  />
+                </td>
+              ))}
+            </tr>
+          ))}</tbody>
         </table>
       </div> : null}
 
@@ -3151,8 +3284,8 @@ function MediaFamilyCard({
               const ratesPerToken = billingUnit === "token";
               // 毛利率始终按当前实际结算口径计算：Token 模型使用 Token 售价/成本，
               // 按秒和按次模型使用单位售价/成本。此前新增 Token 计费时误将其直接隐藏为“—”。
-              const price = previewMicro(ratesPerToken ? tier.tokenPriceCredits : tier.priceCredits);
-              const cost = previewMicro(ratesPerToken ? tier.tokenCostCredits : tier.costCredits);
+              const price = tokonBudget?.priceMicro ?? previewMicro(ratesPerToken ? tier.tokenPriceCredits : tier.priceCredits);
+              const cost = tokonBudget?.costMicro ?? previewMicro(ratesPerToken ? tier.tokenCostCredits : tier.costCredits);
               const editableReferenceTokens = tier.videoReference?.enabled && !usesTokonReferenceSecondPrice(tier) && (ratesPerToken || !isToapis);
               const billingUnitName = billingUnit === "token" ? "token" : billingUnit === "request" ? "次" : isVideo ? "秒" : "张";
               return (
@@ -3194,7 +3327,7 @@ function MediaFamilyCard({
                     />
                   </td>
                   <td>
-                    <Select
+                    {tokonSeedream ? <span className="readout">按图</span> : <Select
                       ariaLabel={`模型 ${name} ${label} 计费单位`}
                       value={billingUnit}
                       disabled={busy}
@@ -3210,14 +3343,15 @@ function MediaFamilyCard({
                         } : {}),
                       })}
                       options={tokonFlash ? BILLING_UNIT_OPTIONS.filter((option) => option.value === "second") : BILLING_UNIT_OPTIONS}
-                    />
+                    />}
                   </td>
                   <td className="num">
                     <input
                       className="media-price-input num"
                       inputMode="decimal"
                       aria-label={`模型 ${name} ${label} 成本价`}
-                      value={tier.costCredits}
+                      value={tokonBudget ? priceInputValue(cost) : tier.costCredits}
+                      readOnly={Boolean(tokonBudget)}
                       onChange={(event) =>
                         onUpdateTier(index, { costCredits: event.target.value })
                       }
@@ -3230,7 +3364,8 @@ function MediaFamilyCard({
                       aria-label={billingUnit === "second"
                         ? `模型 ${name} ${label} 售价`
                         : `模型 ${name} ${label} 售价或预算参考 credit/${billingUnitName}`}
-                      value={tier.priceCredits}
+                      value={tokonBudget ? priceInputValue(price) : tier.priceCredits}
+                      readOnly={Boolean(tokonBudget)}
                       onChange={(event) =>
                         onUpdateTier(index, { priceCredits: event.target.value })
                       }

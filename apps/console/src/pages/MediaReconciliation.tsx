@@ -21,6 +21,7 @@ import {
   reconciliationOptionsForStage,
   reconciliationValueLabel,
   reconciliationValuePlaceholder,
+  requiresImageUsageEvidence,
   type MediaReconciliationProject,
   type ReconciliationOutcome,
 } from "../media-reconciliation.js";
@@ -111,8 +112,9 @@ function ReconcileDrawer({
   const secondsProvider = outputSecondsReconciliationProvider(row.project);
   const usesOutputSeconds = Boolean(secondsProvider);
   const stage = row.shot.usagePending || (usesOutputSeconds && row.shot.error === "provider_usage_missing") ? "video_usage" : row.shot.stage;
+  const needsImageUsage = stage === "image" && requiresImageUsageEvidence(row.project);
   const [outcome, setOutcome] = useState<ReconciliationOutcome | "">(() =>
-    defaultReconciliationOutcome(stage, asyncImage),
+    needsImageUsage ? "" : defaultReconciliationOutcome(stage, asyncImage),
   );
   const [value, setValue] = useState("");
   const [usage, setUsage] = useState("");
@@ -123,7 +125,8 @@ function ReconcileDrawer({
   const generation = project.canvas ?? project.agentGeneration;
   const narration = shot.stage === "narration";
   const itemLabel = narration ? "全片独白" : `镜头 ${row.index + 1}`;
-  const outcomeOptions = reconciliationOptionsForStage(stage, asyncImage);
+  const stageOptions = reconciliationOptionsForStage(stage, asyncImage);
+  const outcomeOptions = needsImageUsage ? stageOptions.filter(({ value }) => value === "not_accepted") : stageOptions;
   const stageSupported = outcomeOptions.length > 0;
 
   useEffect(() => {
@@ -136,7 +139,7 @@ function ReconcileDrawer({
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!isReconciliationOutcomeForStage(stage, outcome, asyncImage)) {
+    if (!isReconciliationOutcomeForStage(stage, outcome, asyncImage) || (needsImageUsage && outcome !== "not_accepted")) {
       setError("任务阶段缺失或核对结果与阶段不匹配，无法提交。");
       return;
     }
@@ -221,6 +224,11 @@ function ReconcileDrawer({
             <Notice>
               {stage === "video_usage" ? (secondsProvider ? `请核实 ${secondsProvider} 确认的实际输出秒数（4–30 秒）。平台按冻结费率结算后交付视频。` : "视频已交付。请按原任务核实实际 token 数，平台将按冻结费率结算一次。") : narration ? "请按配音请求 ID 核实供应商记录。补录的音频须对应同一完整脚本；平台验证后复用该音轨继续制作，不重新提交配音。配音是平台后期基础设施，本入口不新增客户扣费。" : "这是上游提交结果未知时的管理员异常恢复入口。本阶段尚未结算且不占余额；请先核实供应商记录。正常生成成功后由平台自动结算，普通用户无需核对，也不要重新发起生成。"}
             </Notice>
+            {needsImageUsage ? (
+              <Notice k="Tokon 图片用量">
+                结算需要供应商确认的输入张数、输出张数和逐张尺寸。仅在确认上游未受理时使用此处的零扣关闭。
+              </Notice>
+            ) : null}
             {!stageSupported ? (
               <Notice tone="stop" k="无法恢复">
                 任务阶段缺失或不受支持，无法安全选择恢复结果或关闭请求身份。请先修复任务阶段记录。

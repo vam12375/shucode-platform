@@ -62,6 +62,7 @@ export interface MediaReconciliationProject {
     kind: string;
     adapter?: string;
     upstreamModel: string;
+    tokonSeedream?: boolean;
   }[];
 }
 
@@ -90,6 +91,12 @@ export function hasAsyncImageReconciliation(
   if (!modelID) return false;
   const model = project.models?.find((item) => item.id === modelID);
   return model?.kind === "image" && model.adapter === "toapis" && ASYNC_IMAGE_MODELS.has(model.upstreamModel);
+}
+
+export function requiresImageUsageEvidence(project: MediaReconciliationProject): boolean {
+  const request = project.canvas ?? project.agentGeneration;
+  const modelID = request ? request.kind === "image" ? request.modelId : undefined : project.brief?.imageModel;
+  return Boolean(modelID && project.models?.some((model) => model.id === modelID && model.kind === "image" && model.tokonSeedream));
 }
 
 export function reconciliationOutcomesForStage(

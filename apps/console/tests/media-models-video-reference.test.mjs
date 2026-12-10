@@ -99,6 +99,44 @@ test("editing media prices and JSON round trips retain the root display name", (
   assert.equal(output.toApiModel(output.draftsFromJson(JSON.stringify([saved]))[0]).displayName, "门道视频");
 });
 
+test("Tokon Seedream Pro preserves group billing through edits and JSON round trips", () => {
+  const group50 = { id: "tokon-50", name: "Tokon 7折Seedream", baseUrl: "https://tokon.tech/v1", enabled: false };
+  const group55 = { ...group50, id: "tokon-55", name: "Tokon 8.5折Seedream 5.5" };
+  const pro = {
+    id: "tokon-seedream-5.0-pro",
+    name: "Tokon Seedream 5.0 Pro",
+    kind: "image",
+    adapter: "ark",
+    providerId: group50.id,
+    upstreamModel: "doubao-seedream-5-0-pro-260628",
+    tokonSeedream: true,
+    resolutions: ["1K", "1.5K", "2K"],
+    generateAudio: false,
+    priceVersion: "v1",
+    priceMicro: 78_000_000,
+    costMicro: 54_600_000,
+    imagePricing: {
+      freeInputs: 1,
+      inputPriceMicro: 2_000_000,
+      inputCostMicro: 1_400_000,
+      outputTiers: [
+        { maxPixels: 2_610_000, priceMicro: 30_000_000, costMicro: 21_000_000 },
+        { maxPixels: 8_300_000, priceMicro: 60_000_000, costMicro: 42_000_000 },
+      ],
+    },
+  };
+  const draft = output.toDraft(pro);
+  assert.equal(output.validateDrafts([draft], [group50, group55]), null);
+  assert.match(output.validateDrafts([{ ...draft, providerId: group55.id }], [group50, group55]), /对应的 Tokon Seedream 分组/);
+  assert.deepEqual(JSON.parse(JSON.stringify(output.toApiModel(draft))), pro);
+  const imported = output.draftsFromJson(JSON.stringify([pro]))[0];
+  assert.deepEqual(JSON.parse(JSON.stringify(output.toApiModel(imported))), pro);
+
+  imported.imagePricing.inputPriceCredits = "0.03";
+  assert.equal(output.toApiModel(imported).priceMicro, 87_000_000);
+  assert.equal(output.toApiModel(imported).imagePricing.freeInputs, 1);
+});
+
 test("legacy sparse duration lists retain their saved semantics on load and JSON round trip", () => {
   const legacy = { ...model, durations: [4, 5, 10, 15] };
   const draft = output.toDraft(legacy);
