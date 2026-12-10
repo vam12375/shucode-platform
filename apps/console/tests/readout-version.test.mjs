@@ -5,12 +5,15 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import * as time from "../src/time.ts";
+import * as ranges from "../src/usage-range.ts";
 
 const require = createRequire(import.meta.url);
 const source = await readFile(new URL("../src/components/ReadoutRail.tsx", import.meta.url), "utf8");
-async function renderRail(canManagePlatform, canManageTeam, failUsage = false) {
+async function renderRail(canManagePlatform, canManageTeam, failUsage = false, hidden = false) {
   const slots = [], effects = [], calls = [];
+  const tab = new EventTarget();
+  tab.hidden = hidden;
+  let onInterval;
   let cursor = 0;
   const hooks = {
     useState(initial) {
@@ -29,7 +32,7 @@ async function renderRail(canManagePlatform, canManageTeam, failUsage = false) {
     "../auth.js": { useAuth: () => ({
       canManagePlatform, canManageTeam, teamId: "team", teams: [],
       team: { name: "测试团队", quotaCredits: "100", usedCredits: "25" },
-      user: { email: "test@example.test" }, refreshSession: async () => {},
+      user: { email: "test@example.test" }, refreshSession: async () => { calls.push("refreshSession"); },
     }) },
     "../api.js": { api: async (path) => {
       calls.push(path);
@@ -38,11 +41,11 @@ async function renderRail(canManagePlatform, canManageTeam, failUsage = false) {
       if (path.startsWith("/devices")) return { devices: [] };
       if (path.startsWith("/usage")) {
         if (failUsage) throw new Error("暂时不可用");
-        return { aggregates: [] };
+        return { series: [] };
       }
       throw new Error(`Unexpected API ${path}`);
     } },
-    "../time.js": time,
+    "../usage-range.js": ranges,
     "./Gauge.js": { useCountUp: String },
     "./Icon.js": { Glyph: () => null },
     "./Select.js": { Select: () => null },
@@ -53,14 +56,16 @@ async function renderRail(canManagePlatform, canManageTeam, failUsage = false) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, {
     exports,
-    window: { setInterval: () => 1, clearInterval: () => {} },
+    AbortController, URLSearchParams,
+    document: tab,
+    window: { setInterval: fn => { onInterval = fn; return 1; }, clearInterval: () => {} },
     require: (name) => imports[name] ?? require(name),
   });
   exports.ReadoutRail();
   effects.splice(0).forEach((effect) => effect());
   await new Promise(setImmediate);
   cursor = 0;
-  return { html: renderToStaticMarkup(exports.ReadoutRail()), calls };
+  return { html: renderToStaticMarkup(exports.ReadoutRail()), calls, tab, onInterval };
 }
 
 test("root sees the software tag and update title without querying config releases", async () => {
@@ -85,4 +90,20 @@ test("usage errors do not replace the software version with a config revision", 
   assert.match(html, /读数加载失败/);
   assert.match(html, /v0\.102\.5/);
   assert.doesNotMatch(html, />R\d+</);
+});
+
+test("hidden tabs do no polling and a visible tab reads a single scoped daily series", async () => {
+  const { calls, tab, onInterval } = await renderRail(false, true, false, true);
+  onInterval();
+  assert.deepEqual(calls, []);
+  tab.hidden = false;
+  tab.dispatchEvent(new Event("visibilitychange"));
+  await new Promise(setImmediate);
+  const usage = calls.filter(path => path.startsWith("/usage"));
+  assert.equal(usage.length, 1);
+  assert.match(usage[0], /^\/usage\/series\?/);
+  const query = new URLSearchParams(usage[0].split("?")[1]);
+  assert.equal(query.get("teamId"), "team");
+  assert.equal(query.get("granularity"), "day");
+  assert.equal(calls.filter(path => path === "refreshSession").length, 1);
 });

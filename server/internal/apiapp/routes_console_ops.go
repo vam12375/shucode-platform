@@ -913,7 +913,7 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		baseFilter, okFilter, _ := parseUsageQueryFilter(c)
-		if !okFilter {
+		if !okFilter || !prepareModelDisplay(c, deps) {
 			return
 		}
 		optionsFilter := baseFilter
@@ -940,10 +940,14 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			pageFilter.CursorCreatedAt = &parsed
 			pageFilter.CursorID = cursorID
 		}
-		aggregates, err := deps.Store.AggregateUsage(ctx, baseFilter)
-		if err != nil {
-			internalError(c, deps, err)
-			return
+		// 不按模型筛选时，下拉选项与响应汇总取自同一组数据。
+		aggregates := optionsRows
+		if baseFilter.Model != "" || baseFilter.Models != nil {
+			aggregates, err = deps.Store.AggregateUsage(ctx, baseFilter)
+			if err != nil {
+				internalError(c, deps, err)
+				return
+			}
 		}
 		// 采购成本仅 root 可见；按筛选范围全量汇总，而不是只算当前页。
 		var costSummary *store.UsageCostSummary
@@ -969,9 +973,6 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			last := records[len(records)-1]
 			cursor := encodeUsageCursor(last.CreatedAt, last.ID)
 			nextCursor = &cursor
-		}
-		if !prepareModelDisplay(c, deps) {
-			return
 		}
 		aggregateRows := aggregateUsageForConsole(c, aggregates)
 		recordRows := make([]any, 0, len(records))
@@ -1047,7 +1048,7 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		filter, okFilter, _ := parseUsageQueryFilter(c)
-		if !okFilter {
+		if !okFilter || !prepareModelDisplay(c, deps) {
 			return
 		}
 		records, err := deps.Store.ListUsageForExport(c.Request.Context(), filter, 100_000)

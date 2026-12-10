@@ -113,8 +113,6 @@ interface OverviewData {
   ops: OpsSummary | null;
   topologyOps: OpsSummary | null;
   topologyUsage: Aggregate[] | null;
-  today: Aggregate[] | null;
-  yesterday: Aggregate[] | null;
   daily: SeriesRow[] | null;
   opsSeries: OpsSeriesRow[] | null;
   devices: DeviceRow[] | null;
@@ -192,8 +190,6 @@ export function OverviewPage() {
     const now = new Date();
     const range = resolveUsageChartRange(period, "", "", now);
     const hourlyRange = resolveUsageChartRange("last24h", "", "", now);
-    const todayRange = resolveUsageChartRange("today", "", "", now);
-    const yesterdayRange = resolveUsageChartRange("yesterday", "", "", now);
     const dailyRange = resolveUsageChartRange("14d", "", "", now);
     const errors: string[] = [];
     const get = async <T,>(label: string, path: string): Promise<T | null> => {
@@ -208,7 +204,7 @@ export function OverviewPage() {
     const hourlyQuery = new URLSearchParams({ teamId: "", from: hourlyRange.queryFrom, to: hourlyRange.queryTo, granularity: "hour" });
     const rangeQuery = (value: { queryFrom: string; queryTo: string }) => new URLSearchParams({ teamId: "", from: value.queryFrom, to: value.queryTo }).toString();
     const hourQuery = new URLSearchParams({ teamId: "", from: new Date(now.getTime() - 3_600_000).toISOString().slice(0, -1), to: now.toISOString().slice(0, -1) });
-    const [ops, teamResult, modelResult, providerResult, usage, trendResult, hourlyResult, alertResult, quotaResult, orderResult, topologyOps, flowUsage, todayUsage, yesterdayUsage, dailyUsage, opsTimeseries, deviceResult] = await Promise.all([
+    const [ops, teamResult, modelResult, providerResult, usage, trendResult, hourlyResult, alertResult, quotaResult, orderResult, topologyOps, flowUsage, dailyUsage, opsTimeseries, deviceResult] = await Promise.all([
       get<OpsSummary>("运行读数", "/ops/overview?hours=24"),
       get<{ teams: Team[] }>("团队", "/teams"),
       get<{ models: TopologyModel[] }>("模型路由", "/models?includeDisabled=1&teamId="),
@@ -221,8 +217,6 @@ export function OverviewPage() {
       get<{ orders: Order[] }>("最近充值", "/payments/orders"),
       get<OpsSummary>("拓扑小时流量", "/ops/overview?hours=1"),
       get<{ aggregates: Aggregate[] }>("拓扑模型流量", `/usage?${hourQuery.toString()}&limit=1`),
-      get<{ aggregates: Aggregate[] }>("今日用量", `/usage?${rangeQuery(todayRange)}&limit=1`),
-      get<{ aggregates: Aggregate[] }>("昨日用量", `/usage?${rangeQuery(yesterdayRange)}&limit=1`),
       get<{ series: SeriesRow[] }>("缓存日趋势", `/usage/series?${rangeQuery(dailyRange)}&granularity=day`),
       get<{ series: OpsSeriesRow[] }>("运行趋势", "/ops/series?hours=24&bucketMinutes=5"),
       get<{ devices: DeviceRow[] }>("设备最近活跃", "/devices?teamId="),
@@ -258,7 +252,7 @@ export function OverviewPage() {
         }
       }
     }
-    setData({ ops, topologyOps, topologyUsage: flowUsage?.aggregates ?? null, today: todayUsage?.aggregates ?? null, yesterday: yesterdayUsage?.aggregates ?? null, daily: dailyUsage?.series ?? null, opsSeries: opsTimeseries?.series ?? null, devices: deviceResult?.devices ?? null, teams: teamResult?.teams ?? null, models, providers: providerResult?.providers ?? null, aggregates: usage?.aggregates ?? null, records: usage?.records ?? null, hourly: hourlyResult?.series ?? null, trend: trendResult ? [...zeroed.values()] : null, trendSeries, alerts: alertResult?.alerts ?? null, quota: quotaResult?.requests.filter((row) => row.status === "pending") ?? null, orders: orderResult?.orders.slice(0, 5) ?? null, errors, updatedAt: now });
+    setData({ ops, topologyOps, topologyUsage: flowUsage?.aggregates ?? null, daily: dailyUsage?.series ?? null, opsSeries: opsTimeseries?.series ?? null, devices: deviceResult?.devices ?? null, teams: teamResult?.teams ?? null, models, providers: providerResult?.providers ?? null, aggregates: usage?.aggregates ?? null, records: usage?.records ?? null, hourly: hourlyResult?.series ?? null, trend: trendResult ? [...zeroed.values()] : null, trendSeries, alerts: alertResult?.alerts ?? null, quota: quotaResult?.requests.filter((row) => row.status === "pending") ?? null, orders: orderResult?.orders.slice(0, 5) ?? null, errors, updatedAt: now });
     setLoading(false);
   }, [canManagePlatform, period]);
 
@@ -307,11 +301,15 @@ export function OverviewPage() {
     const index = histLimits.findIndex((limit) => row.latencyMs! < limit);
     if (index >= 0) histogram[index].requests = Number(histogram[index].requests) + 1;
   }
-  const todayRequests = data?.today?.reduce((sum, row) => sum + row.requests, 0) ?? null;
-  const todayCredits = data?.today?.reduce((sum, row) => sum + row.creditsMicro / MICRO_CREDITS_PER_CREDIT, 0) ?? null;
-  const yesterdayRequests = data?.yesterday?.reduce((sum, row) => sum + row.requests, 0) ?? null;
-  const yesterdayCredits = data?.yesterday?.reduce((sum, row) => sum + row.creditsMicro / MICRO_CREDITS_PER_CREDIT, 0) ?? null;
   const currentDate = data ? formatShanghaiTime(data.updatedAt.toISOString()).slice(0, 10) : "";
+  const previousDate = data ? formatShanghaiTime(new Date(data.updatedAt.getTime() - 86_400_000).toISOString()).slice(0, 10) : "";
+  // 14 天趋势已经包含今天和昨天；成功的查询缺桶表示零，查询失败保留未知。
+  const today = data?.daily?.find(row => row.bucketStart.startsWith(currentDate));
+  const yesterday = data?.daily?.find(row => row.bucketStart.startsWith(previousDate));
+  const todayRequests = data?.daily ? (today?.requests ?? 0) : null;
+  const todayCredits = data?.daily ? (today?.creditsMicro ?? 0) / MICRO_CREDITS_PER_CREDIT : null;
+  const yesterdayRequests = data?.daily ? (yesterday?.requests ?? 0) : null;
+  const yesterdayCredits = data?.daily ? (yesterday?.creditsMicro ?? 0) / MICRO_CREDITS_PER_CREDIT : null;
   const todayHours = data?.hourly?.filter((row) => row.bucketStart.slice(0, 10) === currentDate) ?? [];
   // 滚动 24 小时的首尾可能属于同一个墙钟小时；当前小时读数只取今天的这个桶。
   const currentHourKey = data ? formatShanghaiTime(data.updatedAt.toISOString()).replace(" ", "T").slice(0, 13) : "";
@@ -351,7 +349,7 @@ export function OverviewPage() {
         {data?.models && data.providers ? <RequestTopology models={data.models} providers={data.providers} requests={data.topologyOps?.providerStats ?? []} activeDevices={data.topologyOps?.activeDevices ?? 0} modelRequests={data.topologyUsage ?? []} windowRequests={data.topologyOps?.requests} /> : <Empty failed={Boolean(data)}>正在加载模型路由…</Empty>}
       </Panel>
       <Panel title="夜钟 · 近 24 小时" subtitle="扇形长度为每小时请求数，高亮为当前小时" span={4}>
-        {data?.hourly ? <><NightClock hours={hourly} now={data.updatedAt} todayRequests={data.today?.reduce((sum, row) => sum + row.requests, 0)} /><div className="polar-substats"><div><small>峰值时段</small><b>{peak?.requests ? `${String(peak.hour).padStart(2, "0")}:00` : "—"}</b></div><div><small>当前小时</small><b>{currentHourRequests === null ? "—" : number(currentHourRequests)}</b></div><div title="近 14 日周末请求日均 / 工作日请求日均"><small>周末系数</small><b>{weekendFactor === null ? "—" : `${weekendFactor.toFixed(2)}×`}</b></div></div></> : <Empty failed={Boolean(data)}>正在加载小时读数…</Empty>}
+        {data?.hourly ? <><NightClock hours={hourly} now={data.updatedAt} todayRequests={todayRequests ?? undefined} /><div className="polar-substats"><div><small>峰值时段</small><b>{peak?.requests ? `${String(peak.hour).padStart(2, "0")}:00` : "—"}</b></div><div><small>当前小时</small><b>{currentHourRequests === null ? "—" : number(currentHourRequests)}</b></div><div title="近 14 日周末请求日均 / 工作日请求日均"><small>周末系数</small><b>{weekendFactor === null ? "—" : `${weekendFactor.toFixed(2)}×`}</b></div></div></> : <Empty failed={Boolean(data)}>正在加载小时读数…</Empty>}
       </Panel>
       <section className="polar-panel polar-span-12 polar-readings" aria-label="平台关键读数">{metrics.map((reading) => <OverviewReading key={reading.label} reading={reading} />)}</section>
       <Panel title={`消费趋势 · 近 ${period === "30d" ? "30" : "7"} 天`} subtitle="每日 credit 实扣 · 按上海墙钟日界分桶" span={8} action={<div className="polar-segmented"><button type="button" aria-pressed={period === "7d"} onClick={() => { if (period !== "7d") { setData(null); setPeriod("7d"); } }}>7 天</button><button type="button" aria-pressed={period === "30d"} onClick={() => { if (period !== "30d") { setData(null); setPeriod("30d"); } }}>30 天</button></div>}>

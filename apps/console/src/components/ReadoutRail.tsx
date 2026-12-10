@@ -1,18 +1,15 @@
 import { MICRO_CREDITS_PER_CREDIT, formatCreditsDisplay } from "@shucode-platform/contracts/credits";
 import { Activity, Building2, Coins, MonitorSmartphone, Rocket, UserRound, Wallet } from "lucide-react";
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useAuth } from "../auth.js";
 import { api } from "../api.js";
-import {
-  shanghaiDateOf,
-  shanghaiDayEndUtc,
-  shanghaiDayStartUtc,
-} from "../time.js";
+import { resolveUsageChartRange } from "../usage-range.js";
 import { useCountUp } from "./Gauge.js";
 import { Glyph } from "./Icon.js";
 import { Select } from "./Select.js";
 
-interface UsageAggregate {
+interface DailyUsage {
+  bucketStart: string;
   requests: number;
   creditsMicro: number;
 }
@@ -51,38 +48,17 @@ const EMPTY: RailData = {
   totalDevices: 0,
 };
 
-function sumAggregates(rows: UsageAggregate[]): {
-  requests: number;
-  creditsMicro: number;
-} {
-  return rows.reduce(
-    (sum, row) => ({
-      requests: sum.requests + row.requests,
-      creditsMicro: sum.creditsMicro + row.creditsMicro,
-    }),
-    { requests: 0, creditsMicro: 0 },
-  );
-}
-
-async function loadRail(teamId: string): Promise<RailData> {
-  const scope = teamId ? `&teamId=${encodeURIComponent(teamId)}` : "";
-  const now = new Date();
-  // 展示按上海日期取今日；服务端按 UTC 解析 from/to，必须换算上海日界。
-  const today = shanghaiDateOf(now);
-  const start = shanghaiDateOf(new Date(now.getTime() - 13 * 86_400_000));
-  const [todayUsage, windowUsage, devicesRes] = await Promise.all([
-    api<{ aggregates: UsageAggregate[] }>(
-      `/usage?from=${shanghaiDayStartUtc(today)}&to=${shanghaiDayEndUtc(today)}${scope}`,
-    ),
-    api<{ aggregates: UsageAggregate[] }>(
-      `/usage?from=${shanghaiDayStartUtc(start)}&to=${shanghaiDayEndUtc(today)}${scope}`,
-    ),
+async function loadRail(teamId: string, signal: AbortSignal): Promise<RailData> {
+  const range = resolveUsageChartRange("14d");
+  const query = new URLSearchParams({ teamId, from: range.queryFrom, to: range.queryTo, granularity: "day" });
+  // 一次上海日分桶即可得到今日和 14 日基线，避免两次读取用量明细、价格与模型选项。
+  const [{ series }, devicesRes] = await Promise.all([
+    api<{ series: DailyUsage[] }>(`/usage/series?${query}`, { signal }),
     api<{ devices: DeviceRow[] }>(
-      `/devices${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ""}`,
+      `/devices${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ""}`, { signal },
     ),
   ]);
-  const todaySum = sumAggregates(todayUsage.aggregates);
-  const windowSum = sumAggregates(windowUsage.aggregates);
+  const today = series.find(row => row.bucketStart === `${range.to}T00:00:00`);
   const activeDevices = devicesRes.devices.filter(
     (device) =>
       !device.revokedAt &&
@@ -90,10 +66,10 @@ async function loadRail(teamId: string): Promise<RailData> {
       Date.now() - Date.parse(device.lastUsedAt) < 86_400_000,
   ).length;
   return {
-    requests: todaySum.requests,
-    creditsMicro: todaySum.creditsMicro,
-    avgRequests: windowSum.requests / 14,
-    avgCredits: windowSum.creditsMicro / 14,
+    requests: today?.requests ?? 0,
+    creditsMicro: today?.creditsMicro ?? 0,
+    avgRequests: series.reduce((sum, row) => sum + row.requests, 0) / 14,
+    avgCredits: series.reduce((sum, row) => sum + row.creditsMicro, 0) / 14,
     activeDevices,
     totalDevices: devicesRes.devices.length,
   };
@@ -108,36 +84,56 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
   const [loadError, setLoadError] = useState<string | null>(null);
   const [live, setLive] = useState<LiveOverview | null>(null);
   const [alerts, setAlerts] = useState<number | null>(null);
+  const [retry, setRetry] = useState(0);
   const [liveFailed, setLiveFailed] = useState(false);
 
-  const refresh = useCallback(() => {
-    // 软件版本独立加载，避免用量接口失败时把版本误显示为配置发布序号。
-    void api<AppVersion>("/version").then(setVersion).catch(() => setVersion(null));
-    if (canManagePlatform) {
-      void api<LiveOverview>("/ops/overview?hours=1").then((next) => { setLive(next); setLiveFailed(false); }).catch(() => { setLive(null); setLiveFailed(true); });
-      void api<{ alerts: { id: string }[] }>("/ops/alerts?status=open&limit=200").then((next) => { setAlerts(next.alerts.length); onAlerts?.(next.alerts.length); }).catch(() => { setAlerts(null); onAlerts?.(null); });
-    }
-    loadRail(teamId)
-      .then((next) => {
-        setData(next);
-        setLoadError(null);
-      })
-      .catch((error: unknown) => {
-        // 失败时保留 null，读数显示“—”而不是 0，避免把故障伪装成真实零用量。
-        setData(null);
-        setLoadError(error instanceof Error ? error.message : "读数加载失败");
-      });
-  }, [canManagePlatform, teamId, onAlerts]);
-
   useEffect(() => {
-    refresh();
-    const timer = window.setInterval(() => {
-      refresh();
-      // 余额来自会话内团队快照；轮询同时更新快照，避免读数长期停在登录时余额。
-      void refreshSession().catch(() => {});
-    }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [refresh, refreshSession]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    let loading = false;
+    let lastRefresh = 0;
+    const refresh = async (updateSession: boolean) => {
+      if (document.hidden || loading || signal.aborted) return;
+      lastRefresh = Date.now();
+      loading = true;
+      const tasks: Promise<void>[] = [
+        api<AppVersion>("/version", { signal }).then(setVersion).catch(() => { if (!signal.aborted) setVersion(null); }),
+        loadRail(teamId, signal).then((next) => {
+          if (signal.aborted) return;
+          setData(next);
+          setLoadError(null);
+        }).catch((error: unknown) => {
+          if (signal.aborted) return;
+          setData(null);
+          setLoadError(error instanceof Error ? error.message : "读数加载失败");
+        }),
+      ];
+      if (canManagePlatform) {
+        tasks.push(
+          api<LiveOverview>("/ops/overview?hours=1", { signal })
+            .then(next => { if (!signal.aborted) { setLive(next); setLiveFailed(false); } })
+            .catch(() => { if (!signal.aborted) { setLive(null); setLiveFailed(true); } }),
+          api<{ alerts: { id: string }[] }>("/ops/alerts?status=open&limit=200", { signal })
+            .then(next => { if (!signal.aborted) { setAlerts(next.alerts.length); onAlerts?.(next.alerts.length); } })
+            .catch(() => { if (!signal.aborted) { setAlerts(null); onAlerts?.(null); } }),
+        );
+      }
+      if (updateSession) tasks.push(refreshSession().catch(() => {}));
+      await Promise.all(tasks);
+      loading = false;
+    };
+    void refresh(false);
+    const onVisible = () => {
+      if (Date.now() - lastRefresh >= 60_000) void refresh(true);
+    };
+    const timer = window.setInterval(onVisible, 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      controller.abort();
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+    };
+  }, [canManagePlatform, teamId, onAlerts, refreshSession, retry]);
 
   const displayed = data ?? EMPTY;
   const requestsText = useCountUp(displayed.requests, 0);
@@ -219,7 +215,7 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
             type="button"
             title={loadError}
             style={{ marginTop: 6, width: "100%" }}
-            onClick={refresh}
+            onClick={() => setRetry(value => value + 1)}
           >
             读数加载失败 · 重试
           </button>

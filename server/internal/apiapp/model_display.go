@@ -296,12 +296,12 @@ func aggregateUsageForConsole(c *gin.Context, rows []store.UsageAggregateRow) []
 }
 
 func resolveUsageModelFilter(c *gin.Context, deps *Deps, filter *store.UsageFilter) bool {
-	if !prepareModelDisplay(c, deps) {
-		return false
-	}
 	user, _ := c.Get(consoleUserKey)
 	if user == nil || user.(*store.UserRecord).Role == store.RoleRoot || filter.Model == "" {
 		return true
+	}
+	if !prepareModelDisplay(c, deps) {
+		return false
 	}
 	key := filter.Model
 	// 只反查当前授权范围，不让对外筛选键突破原团队、成员或时间范围。
