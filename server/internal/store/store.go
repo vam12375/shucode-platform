@@ -82,7 +82,10 @@ type PlatformStore interface {
 	CreatePaymentOrder(ctx context.Context, record PaymentOrderRecord) (*PaymentOrderRecord, error)
 	GetPaymentOrder(ctx context.Context, outTradeNo string) (*PaymentOrderRecord, error)
 	ListPaymentOrders(ctx context.Context, filter PaymentOrderFilter) ([]PaymentOrderRecord, error)
-	DeferPaymentReconciliation(ctx context.Context, outTradeNo string, until time.Time) error
+	// 首次核对在付款期限到达时领取；显式重试时间或上一轮未完成的租约到期后可重新领取。
+	ClaimDuePaymentReconciliation(ctx context.Context, at, leaseUntil time.Time) (*PaymentOrderRecord, error)
+	// 只有持有当前租约且仍待确认的订单才能重排。后台调度不阻塞手动查询和支付通知。
+	FinishPaymentReconciliation(ctx context.Context, outTradeNo string, leaseUntil, next time.Time) error
 	ClaimPaymentSuccess(ctx context.Context, input PaymentSuccessInput) (order *PaymentOrderRecord, alreadyApplied bool, err error)
 	ClosePaymentOrder(ctx context.Context, outTradeNo string, at time.Time) (*PaymentOrderRecord, error)
 	GetPaymentPackageCatalog(ctx context.Context) (*PaymentPackageCatalog, error)

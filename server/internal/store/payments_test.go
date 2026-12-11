@@ -49,23 +49,6 @@ func testPaymentOrders(t *testing.T, ctx context.Context, s PlatformStore) {
 	if _, err = s.CreatePaymentOrder(ctx, conflict); !errors.Is(err, ErrPaymentConflict) {
 		t.Fatalf("conflicting create: %v", err)
 	}
-	// 后台延迟只影响到期扫描；手动核对、通知和控制台列表仍能立即看到该订单。
-	retry := now.Add(time.Hour)
-	if err := s.DeferPaymentReconciliation(ctx, record.OutTradeNo, retry); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.DeferPaymentReconciliation(ctx, record.OutTradeNo, now); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		at   *time.Time
-		want int
-	}{{&now, 0}, {&retry, 1}, {nil, 1}} {
-		rows, err := s.ListPaymentOrders(ctx, PaymentOrderFilter{TeamID: team.ID, Status: PaymentPending, DueForReconcileAt: tc.at})
-		if err != nil || len(rows) != tc.want {
-			t.Fatalf("pending retry scan at %v: got %d, want %d, error %v", tc.at, len(rows), tc.want, err)
-		}
-	}
 	input := success(record)
 	for label, bad := range map[string]PaymentSuccessInput{"amount": func() PaymentSuccessInput { v := input; v.AmountFen++; return v }(), "target": func() PaymentSuccessInput { v := input; v.TargetID = other.ID; return v }(), "team": func() PaymentSuccessInput { v := input; v.TeamID = other.ID; return v }(), "app": func() PaymentSuccessInput { v := input; v.AppID = "wrong"; return v }(), "seller": func() PaymentSuccessInput { v := input; v.SellerID = "wrong"; return v }()} {
 		if _, _, err = s.ClaimPaymentSuccess(ctx, bad); !errors.Is(err, ErrPaymentConflict) {
@@ -196,4 +179,99 @@ func testPaymentOrders(t *testing.T, ctx context.Context, s PlatformStore) {
 	if order, err := s.GetPaymentOrder(ctx, missing); err != nil || order != nil {
 		t.Fatalf("missing lookup: %+v %v", order, err)
 	}
+}
+
+func testPaymentReconciliation(t *testing.T, ctx context.Context, s PlatformStore) {
+	// 固定过去时间，覆盖迁移前没有 reconcile_after 的历史订单，隔离其它用例的数据。
+	expires := time.Date(2020, 12, 10, 0, 30, 0, 123456000, time.UTC)
+	user := mustUser(t, ctx, s, "payment-schedule@store.test")
+	team, err := s.CreateTeam(ctx, CreateTeamInput{Name: "payment-schedule", QuotaCredits: "10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(id string, deadline time.Time) PaymentOrderRecord {
+		t.Helper()
+		order, err := s.CreatePaymentOrder(ctx, PaymentOrderRecord{
+			ID: id, OutTradeNo: "pay_" + id, Provider: PaymentProviderAlipay, ConfigurationID: uuid.NewString(),
+			TargetType: PaymentTargetTeam, TargetID: team.ID, TeamID: team.ID, UserID: user.ID,
+			AppID: "2026000000000001", SellerID: "2088000000000001", AmountFen: 100, CreditMicro: 100 * MicroCreditsPerFen,
+			Subject: "余额充值", CreatedAt: deadline.Add(-30 * time.Minute), ExpiresAt: deadline,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *order
+	}
+	claim := func(at, until time.Time, want string) {
+		t.Helper()
+		rec, err := s.ClaimDuePaymentReconciliation(ctx, at, until)
+		if err != nil || (rec == nil) != (want == "") || rec != nil && rec.ID != want {
+			t.Fatalf("claim at %v: got %+v, want %q, error %v", at, rec, want, err)
+		}
+	}
+	second := create("00000000-0000-4000-8000-000000000002", expires)
+	first := create("00000000-0000-4000-8000-000000000001", expires)
+	lease := expires.Add(time.Minute + 789*time.Nanosecond)
+	claim(expires.Add(-time.Microsecond), lease, "")
+	claim(expires, lease, first.ID)
+	claim(expires, lease, second.ID)
+	claim(expires, lease, "")
+
+	retry := expires.Add(time.Hour)
+	if err := s.FinishPaymentReconciliation(ctx, first.OutTradeNo, lease, retry); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListPaymentOrders(ctx, PaymentOrderFilter{TeamID: team.ID, Status: PaymentPending})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("leased or deferred orders missing from history: %+v %v", rows, err)
+	}
+
+	// 模拟领取后进程退出：同一份到期任务只交给一名接手者。
+	nextLease := lease.Add(2 * time.Minute)
+	var claims atomic.Int64
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec, err := s.ClaimDuePaymentReconciliation(ctx, lease, nextLease)
+			if err != nil {
+				t.Error(err)
+			} else if rec != nil {
+				if rec.ID != second.ID {
+					t.Errorf("unexpected reclaimed order: %s", rec.ID)
+				}
+				claims.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if claims.Load() != 1 {
+		t.Fatalf("expected one lease, got %d", claims.Load())
+	}
+	// 原进程晚到的完成动作不能覆盖接手者的租约，更不能把任务提前交回队列。
+	if err := s.FinishPaymentReconciliation(ctx, second.OutTradeNo, lease, expires); err != nil {
+		t.Fatal(err)
+	}
+	claim(lease, nextLease, "")
+
+	if _, err := s.ClosePaymentOrder(ctx, second.OutTradeNo, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishPaymentReconciliation(ctx, second.OutTradeNo, nextLease, retry); err != nil {
+		t.Fatal(err)
+	}
+	claim(retry.Add(-time.Microsecond), retry, "")
+	claim(retry, retry.Add(time.Minute), first.ID)
+	if _, _, err := s.ClaimPaymentSuccess(ctx, PaymentSuccessInput{
+		OutTradeNo: first.OutTradeNo, TargetType: first.TargetType, TargetID: first.TargetID,
+		TeamID: team.ID, AppID: first.AppID, SellerID: first.SellerID, AmountFen: first.AmountFen,
+		TradeNo: "txn_" + first.ID, PaidAt: expires.Add(-time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishPaymentReconciliation(ctx, first.OutTradeNo, retry.Add(time.Minute), retry); err != nil {
+		t.Fatal(err)
+	}
+	claim(retry.Add(time.Hour), retry.Add(2*time.Hour), "")
 }

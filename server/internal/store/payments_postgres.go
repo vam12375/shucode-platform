@@ -83,7 +83,7 @@ func (s *PostgresStore) ListPaymentOrders(ctx context.Context, filter PaymentOrd
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+paymentOrderCols+` FROM payment_orders WHERE ($1='' OR team_id=NULLIF($1,'')::uuid) AND ($2='' OR user_id=NULLIF($2,'')::uuid) AND ($3='' OR status=$3) AND ($4::timestamptz IS NULL OR (created_at,id)<($4,NULLIF($5,'')::uuid)) AND ($6='' OR target_type=$6) AND ($7='' OR target_id=NULLIF($7,'')::uuid) AND ($9::timestamptz IS NULL OR reconcile_after IS NULL OR reconcile_after <= $9) ORDER BY created_at DESC,id DESC LIMIT $8`, filter.TeamID, filter.UserID, filter.Status, filter.BeforeCreatedAt, filter.BeforeID, filter.TargetType, filter.TargetID, filter.Limit, filter.DueForReconcileAt)
+	rows, err := s.pool.Query(ctx, `SELECT `+paymentOrderCols+` FROM payment_orders WHERE ($1='' OR team_id=NULLIF($1,'')::uuid) AND ($2='' OR user_id=NULLIF($2,'')::uuid) AND ($3='' OR status=$3) AND ($4::timestamptz IS NULL OR (created_at,id)<($4,NULLIF($5,'')::uuid)) AND ($6='' OR target_type=$6) AND ($7='' OR target_id=NULLIF($7,'')::uuid) ORDER BY created_at DESC,id DESC LIMIT $8`, filter.TeamID, filter.UserID, filter.Status, filter.BeforeCreatedAt, filter.BeforeID, filter.TargetType, filter.TargetID, filter.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -99,11 +99,25 @@ func (s *PostgresStore) ListPaymentOrders(ctx context.Context, filter PaymentOrd
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) DeferPaymentReconciliation(ctx context.Context, outTradeNo string, until time.Time) error {
-	if !paymentReferencePattern.MatchString(outTradeNo) || until.IsZero() {
+func (s *PostgresStore) ClaimDuePaymentReconciliation(ctx context.Context, at, leaseUntil time.Time) (*PaymentOrderRecord, error) {
+	at, leaseUntil = paymentScheduleTime(at), paymentScheduleTime(leaseUntil)
+	if at.IsZero() || !leaseUntil.After(at) {
+		return nil, ErrInvalidInput
+	}
+	// 多实例依次领取已到期订单，行锁仅用于本条 SQL；调用支付渠道期间由到期租约负责排重。
+	return scanPaymentOrder(s.pool.QueryRow(ctx, `UPDATE payment_orders SET reconcile_after=$2
+		WHERE id=(SELECT id FROM payment_orders WHERE status='pending' AND COALESCE(reconcile_after,expires_at) <= $1
+			ORDER BY COALESCE(reconcile_after,expires_at),id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING `+paymentOrderCols, at, leaseUntil))
+}
+
+func (s *PostgresStore) FinishPaymentReconciliation(ctx context.Context, outTradeNo string, leaseUntil, next time.Time) error {
+	leaseUntil, next = paymentScheduleTime(leaseUntil), paymentScheduleTime(next)
+	if !paymentReferencePattern.MatchString(outTradeNo) || leaseUntil.IsZero() || next.IsZero() {
 		return ErrInvalidInput
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE payment_orders SET reconcile_after=$2 WHERE out_trade_no=$1 AND status='pending' AND (reconcile_after IS NULL OR reconcile_after<$2)`, outTradeNo, until.UTC())
+	_, err := s.pool.Exec(ctx, `UPDATE payment_orders SET reconcile_after=$3
+		WHERE out_trade_no=$1 AND status='pending' AND reconcile_after=$2`, outTradeNo, leaseUntil, next)
 	return err
 }
 

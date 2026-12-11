@@ -63,9 +63,6 @@ func (s *memoryStore) ListPaymentOrders(_ context.Context, filter PaymentOrderFi
 		if filter.TargetType != "" && record.TargetType != filter.TargetType || filter.TargetID != "" && record.TargetID != filter.TargetID || filter.TeamID != "" && record.TeamID != filter.TeamID || filter.UserID != "" && record.UserID != filter.UserID || filter.Status != "" && record.Status != filter.Status {
 			continue
 		}
-		if filter.DueForReconcileAt != nil && record.reconcileAfter != nil && record.reconcileAfter.After(*filter.DueForReconcileAt) {
-			continue
-		}
 		if filter.BeforeCreatedAt != nil && (record.CreatedAt.After(*filter.BeforeCreatedAt) || record.CreatedAt.Equal(*filter.BeforeCreatedAt) && record.ID >= filter.BeforeID) {
 			continue
 		}
@@ -83,15 +80,47 @@ func (s *memoryStore) ListPaymentOrders(_ context.Context, filter PaymentOrderFi
 	return out, nil
 }
 
-func (s *memoryStore) DeferPaymentReconciliation(_ context.Context, outTradeNo string, until time.Time) error {
-	if !paymentReferencePattern.MatchString(outTradeNo) || until.IsZero() {
+func (s *memoryStore) ClaimDuePaymentReconciliation(_ context.Context, at, leaseUntil time.Time) (*PaymentOrderRecord, error) {
+	at, leaseUntil = paymentScheduleTime(at), paymentScheduleTime(leaseUntil)
+	if at.IsZero() || !leaseUntil.After(at) {
+		return nil, ErrInvalidInput
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var first PaymentOrderRecord
+	var firstDue time.Time
+	for _, record := range s.paymentOrders {
+		if record.Status != PaymentPending {
+			continue
+		}
+		due := paymentScheduleTime(record.ExpiresAt)
+		if record.reconcileAfter != nil {
+			due = *record.reconcileAfter
+		}
+		if due.After(at) {
+			continue
+		}
+		if first.ID == "" || due.Before(firstDue) || (due.Equal(firstDue) && record.ID < first.ID) {
+			first, firstDue = record, due
+		}
+	}
+	if first.ID == "" {
+		return nil, nil
+	}
+	first.reconcileAfter = &leaseUntil
+	s.paymentOrders[first.OutTradeNo] = first
+	return clonePaymentOrder(first), nil
+}
+
+func (s *memoryStore) FinishPaymentReconciliation(_ context.Context, outTradeNo string, leaseUntil, next time.Time) error {
+	leaseUntil, next = paymentScheduleTime(leaseUntil), paymentScheduleTime(next)
+	if !paymentReferencePattern.MatchString(outTradeNo) || leaseUntil.IsZero() || next.IsZero() {
 		return ErrInvalidInput
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, exists := s.paymentOrders[outTradeNo]
-	if exists && record.Status == PaymentPending && (record.reconcileAfter == nil || record.reconcileAfter.Before(until)) {
-		next := until.UTC()
+	if exists && record.Status == PaymentPending && record.reconcileAfter != nil && record.reconcileAfter.Equal(leaseUntil) {
 		record.reconcileAfter = &next
 		s.paymentOrders[outTradeNo] = record
 	}

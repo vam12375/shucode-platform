@@ -42,6 +42,7 @@ func runSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 	t.Run("sessions", func(t *testing.T) { testSessions(t, ctx, s) })
 	t.Run("teams", func(t *testing.T) { testTeams(t, ctx, s) })
 	t.Run("payment-orders", func(t *testing.T) { testPaymentOrders(t, ctx, s) })
+	t.Run("payment-reconciliation", func(t *testing.T) { testPaymentReconciliation(t, ctx, s) })
 	t.Run("billing-session-bindings", func(t *testing.T) { testBillingSessionBindings(t, ctx, s) })
 	t.Run("billing-session-reauthentication", func(t *testing.T) { testBillingSessionReauthentication(t, ctx, s) })
 	t.Run("payment-packages", func(t *testing.T) { testPaymentPackages(t, ctx, s) })

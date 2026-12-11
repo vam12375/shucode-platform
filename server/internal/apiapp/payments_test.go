@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -153,6 +154,60 @@ func TestPaymentAPILinkAndReplay(t *testing.T) {
 	}
 	if rec = f.do("GET", "/console/api/payments/orders/"+out, rootCookie, ""); rec.Code != 200 {
 		t.Fatalf("read order: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+type paymentConfigReadFailureStore struct {
+	store.PlatformStore
+	reads int
+}
+
+func (s *paymentConfigReadFailureStore) GetConfigValue(ctx context.Context, key string) ([]byte, error) {
+	if key == paymentConfigKey || strings.HasPrefix(key, paymentConfigVersionPrefix) {
+		s.reads++
+		return nil, errors.New("expired replay must not load payment configuration")
+	}
+	return s.PlatformStore.GetConfigValue(ctx, key)
+}
+
+func TestExpiredPaymentReplayStopsBeforeLoadingConfiguration(t *testing.T) {
+	f := newAPIFixture(t)
+	cookie := f.loginAdmin()
+	user, err := f.store.FindUserByEmail(context.Background(), "admin@mendao.chat")
+	if err != nil || user == nil {
+		t.Fatalf("find root account: %v", err)
+	}
+	account, err := f.store.EnsurePersonalAccount(context.Background(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestID := uuid.NewString()
+	now := time.Now().UTC()
+	_, err = f.store.CreatePaymentOrder(context.Background(), store.PaymentOrderRecord{
+		ID: uuid.NewString(), OutTradeNo: createPaymentReference(user.ID, requestID), Provider: store.PaymentProviderAlipay,
+		ConfigurationID: uuid.NewString(), TargetType: store.PaymentTargetPersonal, TargetID: user.ID, TeamID: account.ID,
+		UserID: user.ID, AppID: "2026000000000001", SellerID: "2088000000000001", AmountFen: 100,
+		CreditMicro: 100_000_000, Subject: "门道 credit 充值", CreatedAt: now.Add(-90 * time.Minute),
+		ExpiresAt: now.Add(-60 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := f.store.GetPaymentOrder(context.Background(), createPaymentReference(user.ID, requestID))
+	if err != nil || stored == nil {
+		t.Fatalf("construct matching idempotency record: order=%+v err=%v", stored, err)
+	}
+	unavailableConfig := &paymentConfigReadFailureStore{PlatformStore: f.store}
+	f.deps.Store = unavailableConfig
+	replay := f.do("POST", "/console/api/payments/orders", cookie,
+		`{"requestId":"`+requestID+`","targetType":"personal","amountYuan":"1.00"}`)
+	if replay.Code != http.StatusConflict {
+		t.Fatalf("expired replay status: %d %s", replay.Code, replay.Body.String())
+	}
+	body := jsonRecorderBody(t, replay)
+	details, ok := body["details"].(map[string]any)
+	if !ok || details["reason"] != "order_expired" || unavailableConfig.reads != 0 {
+		t.Fatalf("expired response or configuration reads: %v reads=%d", body, unavailableConfig.reads)
 	}
 }
 

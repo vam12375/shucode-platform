@@ -67,14 +67,16 @@ func TestAmountAndPagePay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := c.PagePayURL("order-1", "充值", 1, false, time.Now().Add(time.Minute))
+	expiresAt := time.Now().Add(time.Minute)
+	raw, err := c.PagePayURL("order-1", "充值", 1, false, expiresAt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	u, _ := url.Parse(raw)
 	q := u.Query()
 	var biz map[string]string
-	if json.Unmarshal([]byte(q.Get("biz_content")), &biz) != nil || biz["total_amount"] != "0.01" || biz["product_code"] != "FAST_INSTANT_TRADE_PAY" {
+	if json.Unmarshal([]byte(q.Get("biz_content")), &biz) != nil || biz["total_amount"] != "0.01" || biz["product_code"] != "FAST_INSTANT_TRADE_PAY" ||
+		biz["time_expire"] != expiresAt.Truncate(time.Second).In(shanghai).Format("2006-01-02 15:04:05") || biz["timeout_express"] != "" {
 		t.Fatal(biz)
 	}
 	d := sha256.Sum256([]byte(canonical(q, false)))
@@ -82,8 +84,29 @@ func TestAmountAndPagePay(t *testing.T) {
 	if rsa.VerifyPKCS1v15(&appKey.PublicKey, crypto.SHA256, d[:], sig) != nil {
 		t.Fatal("signature")
 	}
-	if _, err := c.PagePayURL("order-1", "充值", 1, false, time.Now().Add(-time.Minute)); err == nil {
+	if _, err := c.PagePayURL("order-1", "充值", 1, false, time.Now().Add(-time.Minute)); !errors.Is(err, ErrOrderExpired) {
 		t.Fatal("expired")
+	}
+}
+
+func TestPagePayUsesAbsoluteExpiryAndCapsFutureDeadline(t *testing.T) {
+	client, err := New(config(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := time.Now().Add(2 * time.Hour)
+	raw, err := client.PagePayURL("order-1", "充值", 100, false, expiry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _ := url.Parse(raw)
+	var business map[string]string
+	if err := json.Unmarshal([]byte(parsed.Query().Get("biz_content")), &business); err != nil {
+		t.Fatal(err)
+	}
+	got, err := time.ParseInLocation("2006-01-02 15:04:05", business["time_expire"], shanghai)
+	if err != nil || time.Until(got) > 31*time.Minute || business["timeout_express"] != "" {
+		t.Fatalf("absolute expiration was not capped: %q %v", business["time_expire"], err)
 	}
 }
 func notification(t *testing.T) url.Values {
@@ -134,6 +157,51 @@ func TestQuery(t *testing.T) {
 	})})
 	if _, err = c.Query(context.Background(), "order-1"); !errors.Is(err, ErrTradeNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestSignedBusinessFailureClassificationAndIdentity(t *testing.T) {
+	known := `{"code":"40004","sub_code":"ACQ.TRADE_STATUS_ERROR","sub_msg":"private upstream detail"}`
+	client, err := New(config(t), &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
+		envelope := `{"alipay_trade_query_response":` + known + `, "sign":"` + signFor(t, known) + `"}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(envelope)), Request: r}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Query(context.Background(), "order-1")
+	if !errors.Is(err, ErrBusinessFailure) {
+		t.Fatalf("business error lost errors.Is identity: %v", err)
+	}
+	code, subCode := BusinessFailureCodes(err)
+	if code != "40004" || subCode != "ACQ.TRADE_STATUS_ERROR" || strings.Contains(err.Error(), "private upstream detail") {
+		t.Fatalf("unsafe or missing error classification: %q %q %v", code, subCode, err)
+	}
+
+	unknown := `{"code":"49999","sub_code":"secret.free.form","sub_msg":"sensitive detail"}`
+	client, err = New(config(t), &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
+		envelope := `{"alipay_trade_query_response":` + unknown + `, "sign":"` + signFor(t, unknown) + `"}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(envelope)), Request: r}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Query(context.Background(), "order-1")
+	code, subCode = BusinessFailureCodes(err)
+	if !errors.Is(err, ErrBusinessFailure) || code != "" || subCode != "" || strings.Contains(err.Error(), "sensitive detail") {
+		t.Fatalf("unrecognized provider text escaped: %q %q %v", code, subCode, err)
+	}
+
+	mismatched := `{"code":"40004","sub_code":"ACQ.TRADE_NOT_EXIST","out_trade_no":"another-order"}`
+	client, err = New(config(t), &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
+		envelope := `{"alipay_trade_query_response":` + mismatched + `, "sign":"` + signFor(t, mismatched) + `"}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(envelope)), Request: r}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Query(context.Background(), "order-1"); !errors.Is(err, ErrInvalidSignature) || errors.Is(err, ErrTradeNotExist) {
+		t.Fatalf("mismatched echoed order was treated as absent: %v", err)
 	}
 }
 
@@ -215,8 +283,19 @@ func TestClose(t *testing.T) {
 		t.Fatalf("%+v %v", trade, err)
 	}
 
-	// Invalid response signature is not a business not-found result.
 	notFound := `{"code":"40004","sub_code":"ACQ.TRADE_NOT_EXIST"}`
+	c, err = New(config(t), &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
+		envelope := `{"alipay_trade_close_response":` + notFound + `, "sign":"` + signFor(t, notFound) + `"}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(envelope)), Request: r}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Close(context.Background(), "order-1"); !errors.Is(err, ErrTradeNotExist) {
+		t.Fatalf("signed close not-found classification: %v", err)
+	}
+
+	// Invalid response signature is not a business not-found result.
 	badEnvelope := `{"alipay_trade_close_response":` + notFound + `,"sign":"invalid"}`
 	c, err = New(config(t), &http.Client{Transport: rt(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(badEnvelope)), Request: r}, nil

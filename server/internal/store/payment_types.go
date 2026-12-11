@@ -71,15 +71,19 @@ type PaymentSuccessInput struct {
 }
 
 type PaymentOrderFilter struct {
-	TargetType        PaymentTargetType
-	TargetID          string
-	TeamID            string
-	UserID            string
-	Status            PaymentOrderStatus
-	DueForReconcileAt *time.Time
-	BeforeCreatedAt   *time.Time
-	BeforeID          string
-	Limit             int64
+	TargetType      PaymentTargetType
+	TargetID        string
+	TeamID          string
+	UserID          string
+	Status          PaymentOrderStatus
+	BeforeCreatedAt *time.Time
+	BeforeID        string
+	Limit           int64
+}
+
+// PostgreSQL timestamptz 精确到微秒；租约写入与完成时比较必须使用相同精度。
+func paymentScheduleTime(at time.Time) time.Time {
+	return at.UTC().Truncate(time.Microsecond)
 }
 
 func normalizePaymentOrder(record PaymentOrderRecord) (PaymentOrderRecord, error) {

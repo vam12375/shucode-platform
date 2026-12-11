@@ -59,7 +59,15 @@ func paymentConfigForOrder(ctx context.Context, deps *Deps, order *store.Payment
 	if order == nil || order.ConfigurationID == "" {
 		return paymentConfiguration{}, errors.New("payment configuration unavailable")
 	}
-	return loadPaymentConfig(ctx, deps, order.ConfigurationID)
+	config, err := loadPaymentConfig(ctx, deps, order.ConfigurationID)
+	if err != nil {
+		return paymentConfiguration{}, err
+	}
+	// 查单失败响应可以省略商户身份，须先确认历史配置匹配订单冻结的应用和卖家。
+	if config.ID != order.ConfigurationID || config.AppID != order.AppID || config.SellerID != order.SellerID {
+		return paymentConfiguration{}, store.ErrPaymentConflict
+	}
+	return config, nil
 }
 
 func paymentClientForOrder(ctx context.Context, deps *Deps, order *store.PaymentOrderRecord) (*alipay.Client, error) {
@@ -75,17 +83,30 @@ func writePaymentCheckout(c *gin.Context, deps *Deps, order *store.PaymentOrderR
 		c.JSON(200, okData(gin.H{"order": paymentOrderForConsole(c, order), "payUrl": ""}))
 		return
 	}
+	// 重放已过期订单无需读取和解密历史配置，即使该配置暂不可用也应返回同一到期结果。
+	if !deps.Now().Before(order.ExpiresAt.Truncate(time.Second)) {
+		writePaymentOrderExpired(c)
+		return
+	}
 	client, err := paymentClientForOrder(c.Request.Context(), deps, order)
 	if err != nil {
 		c.JSON(503, fail(503, "支付配置版本不可用，暂时无法生成收银台链接"))
 		return
 	}
 	payURL, err := client.PagePayURL(order.OutTradeNo, order.Subject, order.AmountFen, mobile, order.ExpiresAt)
+	if errors.Is(err, alipay.ErrOrderExpired) {
+		writePaymentOrderExpired(c)
+		return
+	}
 	if err != nil {
-		c.JSON(409, fail(409, "订单已过期，请重新创建充值订单"))
+		c.JSON(503, fail(503, "暂时无法生成收银台链接，请稍后重试"))
 		return
 	}
 	c.JSON(200, okData(gin.H{"order": paymentOrderForConsole(c, order), "payUrl": payURL}))
+}
+
+func writePaymentOrderExpired(c *gin.Context) {
+	c.JSON(http.StatusConflict, gin.H{"code": http.StatusConflict, "msg": "订单已过期，请重新创建充值订单", "details": gin.H{"reason": "order_expired"}})
 }
 
 func createPaymentReference(userID, requestID string) string {
@@ -273,7 +294,7 @@ func registerPaymentRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		if existing != nil {
-			if existing.UserID != actor.ID || existing.TargetType != store.PaymentTargetType(targetType) || existing.TargetID != targetID || existing.TeamID != teamID || existing.AmountFen != amountFen || existing.TestPayment != testPayment {
+			if existing.UserID != actor.ID || existing.TargetType != store.PaymentTargetType(targetType) || existing.TargetID != targetID || existing.TeamID != teamID || existing.AmountFen != amountFen || existing.TestPayment != testPayment || existing.PurchaseKind == store.PaymentPurchasePlan {
 				c.JSON(409, fail(409, "同一 requestId 的充值金额或目标不能改变"))
 				return
 			}

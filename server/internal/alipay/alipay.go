@@ -29,10 +29,64 @@ const (
 )
 
 var (
+	ErrOrderExpired     = errors.New("alipay: order has expired")
 	ErrInvalidSignature = errors.New("alipay: invalid signature")
 	ErrTradeNotExist    = errors.New("alipay: trade not exist")
 	ErrBusinessFailure  = errors.New("alipay: business failure")
 )
+
+type businessFailure struct {
+	code    string
+	subCode string
+}
+
+func (e businessFailure) Error() string { return ErrBusinessFailure.Error() }
+func (e businessFailure) Unwrap() error { return ErrBusinessFailure }
+
+// BusinessFailureCodes 只返回验签业务错误中的已知枚举，未知值和上游自由文本均不进入日志。
+func BusinessFailureCodes(err error) (code, subCode string) {
+	var failure businessFailure
+	if errors.As(err, &failure) {
+		return failure.code, failure.subCode
+	}
+	return "", ""
+}
+
+type responseStatus struct {
+	Code       string `json:"code"`
+	SubCode    string `json:"sub_code"`
+	OutTradeNo string `json:"out_trade_no"`
+	AppID      string `json:"app_id"`
+	SellerID   string `json:"seller_id"`
+}
+
+func (c *Client) checkResponseStatus(response responseStatus, order string) error {
+	// 支付宝的失败响应可省略交易身份；如明确回传了其它订单、应用或卖家，不得用它关闭当前订单。
+	if (response.OutTradeNo != "" && response.OutTradeNo != order) ||
+		(response.AppID != "" && response.AppID != c.config.AppID) ||
+		(response.SellerID != "" && response.SellerID != c.config.SellerID) {
+		return ErrInvalidSignature
+	}
+	if response.Code == "10000" && response.SubCode == "" {
+		return nil
+	}
+	if response.Code == "40004" && response.SubCode == "ACQ.TRADE_NOT_EXIST" {
+		return ErrTradeNotExist
+	}
+	var failure businessFailure
+	switch response.Code {
+	case "20000", "20001", "40001", "40002", "40003", "40004", "40006":
+		failure.code = response.Code
+	}
+	switch response.SubCode {
+	case "ACQ.SYSTEM_ERROR", "ACQ.INVALID_PARAMETER", "ACQ.ACCESS_FORBIDDEN",
+		"ACQ.TRADE_STATUS_ERROR", "ACQ.TRADE_HAS_SUCCESS", "ACQ.TRADE_HAS_CLOSE",
+		"isv.insufficient-isv-permissions", "isv.invalid-signature", "isv.invalid-app-id",
+		"isv.invalid-app-auth-token", "isv.missing-signature", "isp.unknow-error":
+		failure.subCode = response.SubCode
+	}
+	return failure
+}
 
 type Config struct {
 	AppID      string
@@ -122,39 +176,31 @@ func (c *Client) PagePayURL(outTradeNo, subject string, amountFen int64, mobile 
 	if amountFen <= 0 || amountFen > 999_999_999_999 {
 		return "", errors.New("alipay: amount must be positive")
 	}
-	if expiresAt.IsZero() {
-		expiresAt = time.Now().Add(30 * time.Minute)
+	now := time.Now()
+	limit := now.Add(30 * time.Minute)
+	if expiresAt.IsZero() || expiresAt.After(limit) {
+		expiresAt = limit
 	}
-	remaining := time.Until(expiresAt)
-	if remaining <= 0 {
-		return "", errors.New("alipay: order has expired")
-	}
-	if remaining > 30*time.Minute {
-		expiresAt = time.Now().Add(30 * time.Minute)
-		remaining = 30 * time.Minute
-	}
-	minutes := int((remaining + time.Minute - 1) / time.Minute)
-	if minutes < 1 {
-		minutes = 1
+	// 支付宝按秒读取绝对截止。再次打开旧链接时，按分钟计算的相对超时可能延长原订单。
+	expiresAt = expiresAt.Truncate(time.Second)
+	if !now.Before(expiresAt) {
+		return "", ErrOrderExpired
 	}
 	method, product := "alipay.trade.page.pay", "FAST_INSTANT_TRADE_PAY"
 	if mobile {
 		method, product = "alipay.trade.wap.pay", "QUICK_WAP_WAY"
 	}
 	biz := map[string]string{
-		"out_trade_no":    outTradeNo,
-		"product_code":    product,
-		"total_amount":    FormatAmountFen(amountFen),
-		"subject":         subject,
-		"timeout_express": strconv.Itoa(minutes) + "m",
-	}
-	if !expiresAt.IsZero() {
-		biz["time_expire"] = expiresAt.In(shanghai).Format("2006-01-02 15:04:05")
+		"out_trade_no": outTradeNo,
+		"product_code": product,
+		"total_amount": FormatAmountFen(amountFen),
+		"subject":      subject,
+		"time_expire":  expiresAt.In(shanghai).Format("2006-01-02 15:04:05"),
 	}
 	bizJSON, _ := json.Marshal(biz)
 	params := url.Values{
 		"app_id": {c.config.AppID}, "method": {method}, "format": {"JSON"}, "charset": {"utf-8"},
-		"sign_type": {"RSA2"}, "timestamp": {time.Now().In(shanghai).Format("2006-01-02 15:04:05")}, "version": {"1.0"},
+		"sign_type": {"RSA2"}, "timestamp": {now.In(shanghai).Format("2006-01-02 15:04:05")}, "version": {"1.0"},
 		"biz_content": {string(bizJSON)},
 	}
 	if c.config.NotifyURL != "" {
@@ -245,12 +291,8 @@ func (c *Client) Query(ctx context.Context, outTradeNo string) (*Trade, error) {
 		return nil, ErrInvalidSignature
 	}
 	var response struct {
-		Code        string `json:"code"`
-		SubCode     string `json:"sub_code"`
-		OutTradeNo  string `json:"out_trade_no"`
+		responseStatus
 		TradeNo     string `json:"trade_no"`
-		AppID       string `json:"app_id"`
-		SellerID    string `json:"seller_id"`
 		TradeStatus string `json:"trade_status"`
 		TotalAmount string `json:"total_amount"`
 		SendPayDate string `json:"send_pay_date"`
@@ -258,14 +300,11 @@ func (c *Client) Query(ctx context.Context, outTradeNo string) (*Trade, error) {
 	if err := json.Unmarshal(responseRaw, &response); err != nil {
 		return nil, errors.New("alipay: invalid query response")
 	}
-	if response.SubCode == "ACQ.TRADE_NOT_EXIST" {
-		return nil, ErrTradeNotExist
-	}
-	if response.Code != "10000" {
-		return nil, ErrBusinessFailure
+	if err := c.checkResponseStatus(response.responseStatus, outTradeNo); err != nil {
+		return nil, err
 	}
 	amountFen, err := ParseAmountFen(response.TotalAmount)
-	if err != nil || amountFen <= 0 || !validTradeStatus(response.TradeStatus) || !tradeNumberPattern.MatchString(response.TradeNo) || response.OutTradeNo != outTradeNo || (response.AppID != "" && response.AppID != c.config.AppID) || (response.SellerID != "" && response.SellerID != c.config.SellerID) {
+	if err != nil || amountFen <= 0 || !validTradeStatus(response.TradeStatus) || !tradeNumberPattern.MatchString(response.TradeNo) || response.OutTradeNo != outTradeNo {
 		return nil, ErrInvalidSignature
 	}
 	return &Trade{OutTradeNo: response.OutTradeNo, TradeNo: response.TradeNo, AppID: c.config.AppID, SellerID: c.config.SellerID, Status: response.TradeStatus, AmountFen: amountFen, PaidAt: parseTime(response.SendPayDate)}, nil
@@ -326,23 +365,16 @@ func (c *Client) Close(ctx context.Context, outTradeNo string) (*Trade, error) {
 		return nil, ErrInvalidSignature
 	}
 	var response struct {
-		Code       string `json:"code"`
-		SubCode    string `json:"sub_code"`
-		OutTradeNo string `json:"out_trade_no"`
-		TradeNo    string `json:"trade_no"`
-		AppID      string `json:"app_id"`
-		SellerID   string `json:"seller_id"`
+		responseStatus
+		TradeNo string `json:"trade_no"`
 	}
 	if err := json.Unmarshal(responseRaw, &response); err != nil {
 		return nil, errors.New("alipay: invalid close response")
 	}
-	if response.SubCode == "ACQ.TRADE_NOT_EXIST" {
-		return nil, ErrTradeNotExist
+	if err := c.checkResponseStatus(response.responseStatus, outTradeNo); err != nil {
+		return nil, err
 	}
-	if response.Code != "10000" {
-		return nil, ErrBusinessFailure
-	}
-	if !orderNumberPattern.MatchString(response.OutTradeNo) || response.OutTradeNo != outTradeNo || !tradeNumberPattern.MatchString(response.TradeNo) || (response.AppID != "" && response.AppID != c.config.AppID) || (response.SellerID != "" && response.SellerID != c.config.SellerID) {
+	if response.OutTradeNo != outTradeNo || !tradeNumberPattern.MatchString(response.TradeNo) {
 		return nil, ErrInvalidSignature
 	}
 	return &Trade{OutTradeNo: response.OutTradeNo, TradeNo: response.TradeNo, AppID: c.config.AppID, SellerID: c.config.SellerID, Status: "TRADE_CLOSED"}, nil
