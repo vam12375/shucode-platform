@@ -2,6 +2,7 @@ import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Check, ChartColumn, RefreshCw, TriangleAlert, X } from "lucide-react";
 import { api } from "../api.js";
+import { paymentPhase, paymentStatusText, type PaymentStatus } from "../payments.js";
 import { useAuth } from "../auth.js";
 import { confirmDialog, toastErr, toastOk } from "../components/Feedback.js";
 import { Glyph } from "../components/Icon.js";
@@ -105,7 +106,8 @@ interface Order {
   teamId?: string;
   amountYuan: string;
   creditAmount: string;
-  status: string;
+  status: PaymentStatus;
+  expiresAt: string;
   createdAt: string;
 }
 
@@ -377,7 +379,10 @@ export function OverviewPage() {
       </Panel>
       <Panel title="最近充值" subtitle="平台近期订单 · 支付结果以可信确认入账为准" span={6} action={<a className="btn btn-ghost btn-sm" href="#/payments">充值与余额</a>}>
         <div className="table-scroll"><table className="table"><thead><tr><th>时间</th><th>对象</th><th className="num">金额</th><th className="num">credit</th><th>状态</th></tr></thead><tbody>
-          {data?.orders?.map((order) => <tr key={order.id}><td className="num">{formatShanghaiTime(order.createdAt).slice(5, 16)}</td><td>{order.targetType === "team" ? data.teams?.find((team) => team.id === (order.teamId || order.targetId))?.name ?? "团队账户" : "个人账户"}</td><td className="num">¥{credits(Number(order.amountYuan))}</td><td className="num">+{credits(Number(order.creditAmount))}</td><td><Chip tone={order.status === "paid" ? "ok" : order.status === "closed" ? "mute" : "info"}>{order.status === "paid" ? "已确认入账" : order.status === "closed" ? "已关闭" : "待付款 / 待确认"}</Chip></td></tr>)}
+          {data?.orders?.map((order) => {
+            const status = paymentStatusText[paymentPhase(order, Date.now())];
+            return <tr key={order.id}><td className="num">{formatShanghaiTime(order.createdAt).slice(5, 16)}</td><td>{order.targetType === "team" ? data.teams?.find((team) => team.id === (order.teamId || order.targetId))?.name ?? "团队账户" : "个人账户"}</td><td className="num">¥{credits(Number(order.amountYuan))}</td><td className="num">+{credits(Number(order.creditAmount))}</td><td><Chip tone={status.tone}>{status.label}</Chip></td></tr>;
+          })}
           {!data?.orders?.length ? <tr><td colSpan={5} className="readout">{data?.orders === null ? "充值记录加载失败。" : "暂无充值记录。"}</td></tr> : null}
         </tbody></table></div>
       </Panel>

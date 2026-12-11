@@ -10,6 +10,7 @@ export function apiUrl(path: string): string {
 
 export interface ApiError extends Error {
   code?: number;
+  reason?: string;
   retryAfter?: number;
 }
 
@@ -32,6 +33,7 @@ export async function apiWithResponse<T>(
     code?: number;
     data?: T;
     msg?: string;
+    details?: { reason?: string };
   } | null;
   if (!response.ok || (body?.code !== undefined && body.code !== 0)) {
     if (response.status === 401 && path !== "/auth/login") {
@@ -41,6 +43,7 @@ export async function apiWithResponse<T>(
       body?.msg ?? `请求失败 (${response.status})`,
     ) as ApiError;
     error.code = body?.code ?? response.status;
+    if (typeof body?.details?.reason === "string") error.reason = body.details.reason;
     const retryAfter = Number.parseInt(
       response.headers.get("retry-after") ?? "",
       10,

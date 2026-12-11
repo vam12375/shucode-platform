@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alipayURL, paymentAmount, rechargeTeams, restorePaymentAttempt, sameAttempt } from "../src/payments.ts";
+import { alipayURL, paymentAmount, paymentPhase, rechargeTeams, restorePaymentAttempt, sameAttempt } from "../src/payments.ts";
 
 test("充值金额以分规范化，普通充值不接受0.01测试金额", () => {
   for (const [value, expected] of [["1", "1.00"], [" 25.1 ", "25.10"], ["100000.00", "100000.00"], ["1.01", "1.01"]]) assert.equal(paymentAmount(value), expected);
@@ -29,4 +29,12 @@ test("网络失败后的相同充值草稿复用requestId，金额或目标改�
   assert.equal(restorePaymentAttempt(JSON.stringify({ ...attempt, amountYuan: "1e4" })), null);
   assert.equal(restorePaymentAttempt(JSON.stringify({ ...attempt, requestId: "invalid" })), null);
   assert.equal(restorePaymentAttempt(JSON.stringify({ ...attempt, amountYuan: "0.01", testPayment: true })).testPayment, true);
+});
+
+test("付款截止只改变显示阶段，可信订单状态仍由服务端状态决定", () => {
+  const pending = { status: "pending", expiresAt: "2026-12-10T10:00:00.000Z" };
+  assert.equal(paymentPhase(pending, Date.parse(pending.expiresAt) - 1), "pending");
+  assert.equal(paymentPhase(pending, Date.parse(pending.expiresAt)), "expired");
+  assert.equal(paymentPhase({ ...pending, status: "paid" }, Date.parse(pending.expiresAt) + 1), "paid");
+  assert.equal(paymentPhase({ ...pending, status: "closed" }, Date.parse(pending.expiresAt) + 1), "closed");
 });
