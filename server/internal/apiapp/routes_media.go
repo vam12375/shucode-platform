@@ -257,6 +257,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 		}
 		// 素材目录只展示用户素材；历史 QA 帧等内部资产不因报告引用而例外暴露。
 		visibleAssets := make([]media.Asset, 0, len(assets))
+		deliveryAssets := make(map[string]media.Asset, len(assets))
 		for _, asset := range assets {
 			if asset.Internal {
 				continue
@@ -264,10 +265,12 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 
 			asset = s.Blobs.WithPreviewURL(m.Team.ID, asset)
 			visibleAssets = append(visibleAssets, asset)
+			deliveryAssets[asset.ID] = asset
 		}
 		assets = visibleAssets
 		projects := []media.ProjectView{}
 		generations := []media.ProjectView{}
+		mayPublish := canPublishCanvas(c, deps, a.User.ID, m.Team.ID)
 		for _, p := range all {
 			// Agent 对话任务由独立接口按用户读取，不能混入团队级制作单或画布投影。
 			if p.Agent != nil || p.TeamID != m.Team.ID {
@@ -279,7 +282,10 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 				if c.GetHeader("X-Mendao-Canvas-Version") != "2" && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
 					continue
 				}
-				generations = append(generations, s.ProjectView(ctx, &p))
+				view := s.ProjectView(ctx, &p)
+				view.CanPublishToTeam = mayPublish && p.UserID == a.User.ID
+				view.PendingLocalDeliveryIDs = p.PendingLocalDeliveryIDs(a.User.ID, a.Device.ID, deliveryAssets)
+				generations = append(generations, view)
 			} else {
 				projects = append(projects, s.ProjectView(ctx, &p))
 			}

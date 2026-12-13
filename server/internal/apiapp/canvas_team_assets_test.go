@@ -3,6 +3,7 @@ package apiapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -32,7 +33,7 @@ func seedCanvasArchiveProject(t *testing.T, f *apiFixture, team string, actor te
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := media.Asset{ID: id, Name: "generated.png", Kind: "image", Mime: "image/png", Size: size, CreatedAt: time.Now().UTC()}
+	source := media.Asset{ID: id, Name: "generated.png", Kind: "image", Mime: "image/png", Size: size, Checksum: fmt.Sprintf("%x", sha256.Sum256(raw)), CreatedAt: time.Now().UTC()}
 	if err := f.deps.Media.Repo.AddAsset(ctx, team, source); err != nil {
 		t.Fatal(err)
 	}
@@ -46,13 +47,101 @@ func seedCanvasArchiveProject(t *testing.T, f *apiFixture, team string, actor te
 	return p, source, raw
 }
 
-func TestCanvasTeamAssetAutomaticBackfillOwnershipAndIndependentBytes(t *testing.T) {
+func publishTestOutput(t *testing.T, f *apiFixture, actor teamAssetTestActor, id, source string, want int) media.ProjectView {
+	t.Helper()
+	r := teamAssetTestRequest(f, actor, http.MethodPost, "/api/v1/media/generations/"+id+"/publish", "application/json", strings.NewReader(fmt.Sprintf(`{"sourceAssetId":%q}`, source)))
+	if r.Code != want {
+		t.Fatalf("publish: got %d want %d: %s", r.Code, want, r.Body.String())
+	}
+	var envelope struct {
+		Data media.ProjectView `json:"data"`
+	}
+	if want == 200 && json.Unmarshal(r.Body.Bytes(), &envelope) != nil {
+		t.Fatal("invalid response")
+	}
+	return envelope.Data
+}
+
+func TestCanvasPublishNeverCopiesPersonalResultsToOrganization(t *testing.T) {
+	f, _ := newTeamAssetTestFixture(t)
+	author := newTeamAssetTestActor(t, f, "个人创作者")
+	organization := newTeamAssetTestTeam(t, f, author)
+	ctx := context.Background()
+	personal, err := f.store.EnsurePersonalAccount(ctx, author.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetBillingMode(ctx, author.userID, "personal"); err != nil {
+		t.Fatal(err)
+	}
+	p, source, _ := seedCanvasArchiveProject(t, f, personal.ID, author)
+	overview := teamAssetTestRequest(f, author, http.MethodGet, "/api/v1/media/overview", "", nil)
+	if overview.Code != 200 || strings.Contains(overview.Body.String(), `"canPublishToTeam":true`) {
+		t.Fatal("personal billing exposed team publication")
+	}
+	publishTestOutput(t, f, author, p.ID, source.ID, 403)
+	f.deps.Media.Tick(ctx)
+	for _, team := range []string{organization, personal.ID} {
+		page, err := f.store.ListTeamAssetPage(ctx, team, nil, "", 1)
+		if err != nil || len(page.Records) > 0 || page.UsedBytes != 0 {
+			t.Fatalf("unauthorized team copy: %v", err)
+		}
+	}
+}
+
+func TestCanvasTeamAssetPublishRequiresExplicitOwnerAndExactSource(t *testing.T) {
+	f, _ := newTeamAssetTestFixture(t)
+	author := newTeamAssetTestActor(t, f, "原作者")
+	viewer := newTeamAssetTestActor(t, f, "同事")
+	outsider := newTeamAssetTestActor(t, f, "其他团队")
+	team := newTeamAssetTestTeam(t, f, author, viewer)
+	newTeamAssetTestTeam(t, f, outsider)
+	p, source, _ := seedCanvasArchiveProject(t, f, team, author)
+	ctx := context.Background()
+	for range 3 {
+		f.deps.Media.Tick(ctx)
+	}
+	page, _ := f.store.ListTeamAssetPage(ctx, team, nil, "", 100)
+	if len(page.Records) != 0 || page.UsedBytes != 0 {
+		t.Fatal("unrequested backfill")
+	}
+	for _, actor := range []teamAssetTestActor{author, viewer} {
+		r := teamAssetTestRequest(f, actor, http.MethodGet, "/api/v1/media/overview", "", nil)
+		if r.Code != 200 || strings.Contains(r.Body.String(), `"canPublishToTeam":true`) != (actor.userID == author.userID) {
+			t.Fatalf("bad capability: %d", r.Code)
+		}
+	}
+	publishTestOutput(t, f, viewer, p.ID, source.ID, 403)
+	publishTestOutput(t, f, outsider, p.ID, source.ID, 404)
+	publishTestOutput(t, f, author, p.ID, uuid.NewString(), 404)
+	publishTestOutput(t, f, author, p.ID, "invalid", 400)
+	bad := teamAssetTestRequest(f, author, http.MethodPost, "/api/v1/media/generations/"+p.ID+"/publish", "application/json", strings.NewReader(fmt.Sprintf(`{"sourceAssetId":%q,"url":"file:///invalid"}`, source.ID)))
+	if bad.Code != 400 {
+		t.Fatal("client URL accepted")
+	}
+	if current, _ := f.deps.Media.Repo.Get(ctx, team, p.ID); current.Version != p.Version || len(current.TeamAssetArchives) != 0 {
+		t.Fatal("unauthorized write")
+	}
+	first := publishTestOutput(t, f, author, p.ID, source.ID, 200)
+	again := publishTestOutput(t, f, author, p.ID, source.ID, 200)
+	if first.Version != again.Version || len(first.TeamAssetArchives) != 1 || first.TeamAssetArchives[0].Status != "pending" {
+		t.Fatalf("duplicate command: %+v", again)
+	}
+	f.deps.Media.Tick(ctx)
+	saved := publishTestOutput(t, f, author, p.ID, source.ID, 200)
+	if saved.TeamAssetArchives[0].Status != "saved" || saved.Version != first.Version+1 {
+		t.Fatal("replay restarted publish")
+	}
+}
+
+func TestCanvasTeamAssetExplicitPublicationOwnershipAndIndependentBytes(t *testing.T) {
 	f, root := newTeamAssetTestFixture(t)
 	author := newTeamAssetTestActor(t, f, "原生成者")
 	viewer := newTeamAssetTestActor(t, f, "同团队查看者")
 	team := newTeamAssetTestTeam(t, f, author, viewer)
 	p, source, raw := seedCanvasArchiveProject(t, f, team, author)
 	ctx := context.Background()
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 	f.deps.Media.Tick(ctx)
 	page := teamAssetTestDecodePage(t, teamAssetTestRequest(f, viewer, http.MethodGet, "/api/v1/team-assets", "", nil))
 	if len(page.Data.Assets) != 1 || page.Data.Team.Storage.UsedBytes != int64(len(raw)) {
@@ -119,6 +208,7 @@ func TestCanvasTeamAssetAutomaticBackfillOwnershipAndIndependentBytes(t *testing
 	if current.TeamAssetArchives[0].Status != "deleted" || current.ChargedMicro != p.ChargedMicro || current.Status != p.Status {
 		t.Fatalf("deleted archive changed generation: %+v", current)
 	}
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 	f.deps.Media.Tick(ctx)
 	if got, _ := f.store.GetTeamAsset(ctx, team, asset.ID); got != nil {
 		t.Fatal("approved archive resurrected")
@@ -145,10 +235,15 @@ func TestCanvasTeamAssetQuotaAndPermissionRecovery(t *testing.T) {
 		}
 		used += size
 	}
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 	f.deps.Media.Tick(ctx)
 	current, _ := f.deps.Media.Repo.Get(ctx, team, p.ID)
 	if len(current.TeamAssetArchives) != 1 || current.TeamAssetArchives[0].Status != "failed" || current.TeamAssetArchives[0].Error != "canvas_archive_storage_limit" || current.Status != "completed" || current.ChargedMicro != p.ChargedMicro {
 		t.Fatalf("quota archive failure: %+v", current)
+	}
+	overview := teamAssetTestRequest(f, author, http.MethodGet, "/api/v1/media/overview", "", nil)
+	if overview.Code != 200 || !strings.Contains(overview.Body.String(), `"error":"canvas_archive_storage_limit"`) {
+		t.Fatal("public overview lost safe storage limit code")
 	}
 	r, err := f.store.RequestTeamAssetDeletion(ctx, team, author.userID, filler.ID, uuid.NewString(), time.Now())
 	if err != nil {
@@ -157,6 +252,11 @@ func TestCanvasTeamAssetQuotaAndPermissionRecovery(t *testing.T) {
 	if _, err := f.store.ReviewTeamAssetDeletion(ctx, team, admin.userID, r.ID, "approve", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	f.deps.Media.Tick(ctx)
+	if stored, _ := f.deps.Media.Repo.Get(ctx, team, p.ID); stored.Version != current.Version {
+		t.Fatal("quota recovery retried without approval")
+	}
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 	at := time.Now()
 	if _, err := f.store.UpdateTeamMember(ctx, team, author.userID, store.TeamMemberPatch{HasDisabled: true, DisabledAt: &at}); err != nil {
 		t.Fatal(err)
@@ -169,6 +269,7 @@ func TestCanvasTeamAssetQuotaAndPermissionRecovery(t *testing.T) {
 	if _, err := f.store.UpdateTeamMember(ctx, team, author.userID, store.TeamMemberPatch{HasDisabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 	f.deps.Media.Tick(ctx)
 	current, _ = f.deps.Media.Repo.Get(ctx, team, p.ID)
 	if current.TeamAssetArchives[0].Status != "saved" || current.ChargedMicro != p.ChargedMicro || current.QuoteMicro != p.QuoteMicro || current.Status != p.Status {
@@ -202,6 +303,7 @@ func TestCanvasTeamAssetCommittedBeforeReceiptRecoveryAndDeletionRace(t *testing
 			ctx := context.Background()
 			blocked := &blockCanvasArchiveReceiptStore{PlatformStore: f.store, block: true}
 			f.deps.Media.Repo.Store = blocked
+			publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 			f.deps.Media.Tick(ctx)
 			current, _ := f.deps.Media.Repo.Get(ctx, team, p.ID)
 			page, _ := f.store.ListTeamAssetPage(ctx, team, nil, "", 100)
@@ -253,6 +355,7 @@ func TestCanvasTeamAssetSizeFailureKeepsGeneration(t *testing.T) {
 	if err := f.store.SetConfigValue(ctx, "media:assets:"+team, encoded); err != nil {
 		t.Fatal(err)
 	}
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 	f.deps.Media.Tick(ctx)
 	current, _ := f.deps.Media.Repo.Get(ctx, team, p.ID)
 	if len(current.TeamAssetArchives) != 1 || current.TeamAssetArchives[0].Error != "canvas_archive_size_limit" || current.Status != p.Status || current.ChargedMicro != p.ChargedMicro {
@@ -274,6 +377,7 @@ func TestCanvasTeamAssetStableIDCollisionWithDifferentBytesDoesNotPublish(t *tes
 	if _, err := uploader.Upload(context.Background(), team, author.userID, author.name, id, source.Name, bytes.NewReader(other)); err != nil {
 		t.Fatal(err)
 	}
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
 	f.deps.Media.Tick(context.Background())
 	current, _ := f.deps.Media.Repo.Get(context.Background(), team, p.ID)
 	page, _ := f.store.ListTeamAssetPage(context.Background(), team, nil, "", 10)
@@ -282,7 +386,7 @@ func TestCanvasTeamAssetStableIDCollisionWithDifferentBytesDoesNotPublish(t *tes
 	}
 }
 
-func TestCanvasGenerationCompletesWithAutomaticTeamAssetsAndSingleCharge(t *testing.T) {
+func TestCanvasGenerationCompletesWithoutTeamAssetsAndPublishesOneWithSingleCharge(t *testing.T) {
 	f, _ := newTeamAssetTestFixture(t)
 	author := newTeamAssetTestActor(t, f, "真实生成者")
 	viewer := newTeamAssetTestActor(t, f, "同事")
@@ -320,12 +424,18 @@ func TestCanvasGenerationCompletesWithAutomaticTeamAssetsAndSingleCharge(t *test
 		f.deps.Media.Tick(ctx)
 	}
 	p, err := f.deps.Media.Repo.Get(ctx, team, id)
-	if err != nil || p.Status != "completed" || len(p.TeamAssetArchives) != 2 || p.ChargedMicro != 20_000_000 || submissions.Load() != 2 {
+	if err != nil || p.Status != "completed" || len(p.TeamAssetArchives) != 0 || p.ChargedMicro != 20_000_000 || submissions.Load() != 2 {
 		t.Fatalf("generation/archive lifecycle: %+v submissions=%d err=%v", p, submissions.Load(), err)
 	}
 	page := teamAssetTestDecodePage(t, teamAssetTestRequest(f, viewer, http.MethodGet, "/api/v1/team-assets", "", nil))
-	if len(page.Data.Assets) != 2 || page.Data.Team.Storage.UsedBytes != 2*int64(len(raw)) {
-		t.Fatalf("multiple outputs not automatically published: %+v", page.Data)
+	if len(page.Data.Assets) != 0 || page.Data.Team.Storage.UsedBytes != 0 {
+		t.Fatal("automatically published generation")
+	}
+	publishTestOutput(t, f, author, p.ID, p.Shots[0].OutputAssetID, 200)
+	f.deps.Media.Tick(ctx)
+	page = teamAssetTestDecodePage(t, teamAssetTestRequest(f, viewer, http.MethodGet, "/api/v1/team-assets", "", nil))
+	if len(page.Data.Assets) != 1 || page.Data.Team.Storage.UsedBytes != int64(len(raw)) {
+		t.Fatalf("expected exactly one published output: %+v", page.Data)
 	}
 	for _, asset := range page.Data.Assets {
 		if asset.UploadedBy.ID != author.userID {
