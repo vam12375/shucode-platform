@@ -1,4 +1,19 @@
 {
+  "canvasLocalAcks": [
+    {"body":{"outputs":[{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","size":42,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"valid":true},
+    {"body":{"outputs":[]},"valid":false},
+    {"body":{"outputs":[{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","size":0,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"valid":false},
+    {"body":{"outputs":[{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","size":42,"sha256":"bad"}]},"valid":false},
+    {"body":{"outputs":[{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","size":42,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":"not-accepted"}]},"valid":false},
+    {"body":{"outputs":[{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","size":42,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","size":42,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"valid":false}
+  ],
+  "canvasPublishCommands": [
+    {"body":{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410"},"valid":true},
+    {"body":{"sourceAssetId":"not-an-id"},"valid":false},
+    {"body":{},"valid":false},
+    {"body":{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","teamId":"5514a286-c86a-43f0-9e82-47e427627410"},"valid":false},
+    {"body":{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","path":"/not-accepted"},"valid":false}
+  ],
   "provisioningVersions": [
     { "values": [], "version": 1 },
     { "values": ["1"], "version": 1 },
