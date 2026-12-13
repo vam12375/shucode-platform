@@ -512,6 +512,8 @@ type Project struct {
 	AnalysisFee          *FixedFee                     `json:"analysisFee,omitempty"`
 	AnalysisChargedMicro int64                         `json:"analysisChargedMicro"`
 	Canvas               *CanvasRequest                `json:"canvas,omitempty"`
+	LocalDeliveryV1      bool                          `json:"localDeliveryV1,omitempty"`
+	LocalDeliveries      map[string]LocalDelivery      `json:"localDeliveries,omitempty"`
 	Agent                *AgentGenerationRequest       `json:"agentGeneration,omitempty"`
 	TeamAssetArchives    []CanvasTeamAssetArchive      `json:"teamAssetArchives,omitempty"`
 	ID                   string                        `json:"id"`
@@ -544,36 +546,38 @@ type Project struct {
 
 // 用户投影不携带供应商路由、准入身份、锁定售价或 worker lease；opaque task ID 仅用于受理证据与排查。
 type ProjectView struct {
-	RetryContext         *RetryContext            `json:"retryContext,omitempty"`
-	PlanningResult       *PlanningResult          `json:"planningResult,omitempty"`
-	ImageAnalysis        *ImageAnalysis           `json:"imageAnalysis,omitempty"`
-	TemplateSnapshot     *TemplateSnapshot        `json:"templateSnapshot,omitempty"`
-	MachineReview        *VideoMachineReview      `json:"machineReview,omitempty"`
-	PlanReview           *PlanReview              `json:"planReview,omitempty"`
-	Composition          *VideoCompositionState   `json:"composition,omitempty"`
-	QualityReport        *VideoQualityReport      `json:"qualityReport,omitempty"`
-	NarrationAvailable   bool                     `json:"narrationAvailable,omitempty"`
-	SourceAnalysis       *SourceAnalysis          `json:"sourceAnalysis,omitempty"`
-	AnalysisChargedMicro int64                    `json:"analysisChargedMicro"`
-	Canvas               *CanvasRequest           `json:"canvas,omitempty"`
-	TeamAssetArchives    []CanvasTeamAssetArchive `json:"teamAssetArchives,omitempty"`
-	ReservedMicro        int64                    `json:"reservedMicro"`
-	ReleasedMicro        int64                    `json:"releasedMicro"`
-	ID                   string                   `json:"id"`
-	Version              int64                    `json:"version"`
-	Status               string                   `json:"status"`
-	Brief                Brief                    `json:"brief"`
-	CreatedAt            time.Time                `json:"createdAt"`
-	UpdatedAt            time.Time                `json:"updatedAt"`
-	Analysis             *Analysis                `json:"analysis,omitempty"`
-	Plan                 *Plan                    `json:"plan,omitempty"`
-	Shots                []ShotView               `json:"shots"`
-	QuoteMicro           int64                    `json:"quoteMicro"`
-	ChargedMicro         int64                    `json:"chargedMicro"`
-	OutputAssetID        string                   `json:"outputAssetId,omitempty"`
-	Error                string                   `json:"error,omitempty"`
-	TemplateAutoStopped  bool                     `json:"templateAutoStopped,omitempty"`
-	CancelRequested      bool                     `json:"cancelRequested"`
+	PendingLocalDeliveryIDs []string                 `json:"pendingLocalDeliveryIds,omitempty"`
+	CanPublishToTeam        bool                     `json:"canPublishToTeam,omitempty"`
+	RetryContext            *RetryContext            `json:"retryContext,omitempty"`
+	PlanningResult          *PlanningResult          `json:"planningResult,omitempty"`
+	ImageAnalysis           *ImageAnalysis           `json:"imageAnalysis,omitempty"`
+	TemplateSnapshot        *TemplateSnapshot        `json:"templateSnapshot,omitempty"`
+	MachineReview           *VideoMachineReview      `json:"machineReview,omitempty"`
+	PlanReview              *PlanReview              `json:"planReview,omitempty"`
+	Composition             *VideoCompositionState   `json:"composition,omitempty"`
+	QualityReport           *VideoQualityReport      `json:"qualityReport,omitempty"`
+	NarrationAvailable      bool                     `json:"narrationAvailable,omitempty"`
+	SourceAnalysis          *SourceAnalysis          `json:"sourceAnalysis,omitempty"`
+	AnalysisChargedMicro    int64                    `json:"analysisChargedMicro"`
+	Canvas                  *CanvasRequest           `json:"canvas,omitempty"`
+	TeamAssetArchives       []CanvasTeamAssetArchive `json:"teamAssetArchives,omitempty"`
+	ReservedMicro           int64                    `json:"reservedMicro"`
+	ReleasedMicro           int64                    `json:"releasedMicro"`
+	ID                      string                   `json:"id"`
+	Version                 int64                    `json:"version"`
+	Status                  string                   `json:"status"`
+	Brief                   Brief                    `json:"brief"`
+	CreatedAt               time.Time                `json:"createdAt"`
+	UpdatedAt               time.Time                `json:"updatedAt"`
+	Analysis                *Analysis                `json:"analysis,omitempty"`
+	Plan                    *Plan                    `json:"plan,omitempty"`
+	Shots                   []ShotView               `json:"shots"`
+	QuoteMicro              int64                    `json:"quoteMicro"`
+	ChargedMicro            int64                    `json:"chargedMicro"`
+	OutputAssetID           string                   `json:"outputAssetId,omitempty"`
+	Error                   string                   `json:"error,omitempty"`
+	TemplateAutoStopped     bool                     `json:"templateAutoStopped,omitempty"`
+	CancelRequested         bool                     `json:"cancelRequested"`
 }
 type ShotView struct {
 	UsagePending     bool           `json:"usagePending,omitempty"`

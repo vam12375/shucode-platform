@@ -238,9 +238,12 @@ func TestCanvasMultimodalTailFrameRetriesWithoutResubmitOrVideoDownload(t *testi
 				f.s.ArchiveCanvasOutput = func(_ context.Context, input CanvasArchiveInput) CanvasTeamAssetArchive {
 					return CanvasTeamAssetArchive{SourceAssetID: input.Source.ID, Status: "saved", TeamAssetID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(input.Source.ID)).String()}
 				}
+				if _, err := f.s.PublishCanvasOutput(ctx, f.team, f.user, p.ID, p.Shots[0].LastFrameAssetID); err != nil {
+					t.Fatal(err)
+				}
 				f.s.Tick(ctx)
 				p = current(t, f, p)
-				if len(p.View().TeamAssetArchives) != 2 || p.View().TeamAssetArchives[1].SourceAssetID != p.Shots[0].LastFrameAssetID || f.submits.Load() != 1 || p.ChargedMicro != 50000000 {
+				if len(p.View().TeamAssetArchives) != 1 || p.View().TeamAssetArchives[0].SourceAssetID != p.Shots[0].LastFrameAssetID || f.submits.Load() != 1 || p.ChargedMicro != 50000000 {
 					t.Fatalf("tail frame not archived independently: %+v", p.View())
 				}
 			} else if p.Status != "reconciliation_required" || p.Error != "last_frame_result_missing" || p.ChargedMicro != 0 {

@@ -118,7 +118,11 @@ func (b Blobs) downloadWithID(ctx context.Context, team, id, rawURL, kind string
 		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 			return Asset{}, fmt.Errorf("invalid_image_result")
 		}
-		return Asset{ID: id, Kind: kind, Mime: mime, Name: "generated", Size: info.Size(), CreatedAt: time.Now().UTC()}, nil
+		digest, err := checksumFile(b.Path(team, id))
+		if err != nil {
+			return Asset{}, err
+		}
+		return Asset{ID: id, Kind: kind, Mime: mime, Name: "generated", Size: info.Size(), Checksum: digest, CreatedAt: time.Now().UTC()}, nil
 	}
 	if !ValidURL(rawURL) {
 		return Asset{}, ErrInvalid
@@ -159,5 +163,10 @@ func (b Blobs) downloadWithID(ctx context.Context, team, id, rawURL, kind string
 	if e != nil {
 		return Asset{}, e
 	}
-	return Asset{ID: id, Kind: kind, Mime: mime, Name: name, Size: n, CreatedAt: time.Now().UTC()}, nil
+	// 并发发布时下载流可能是输家；确认必须绑定稳定路径上实际交付的字节。
+	digest, err := checksumFile(b.Path(team, id))
+	if err != nil {
+		return Asset{}, err
+	}
+	return Asset{ID: id, Kind: kind, Mime: mime, Name: name, Size: n, Checksum: digest, CreatedAt: time.Now().UTC()}, nil
 }

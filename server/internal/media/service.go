@@ -467,7 +467,8 @@ func (s *Service) Tick(ctx context.Context) {
 func nextArchiveCheck(p Project, now time.Time) time.Time {
 	var delay time.Duration
 	archives := currentGeneratedArchives(p)
-	if len(archives) != len(generatedArchiveSources(p)) {
+	// 只有非画布项目才需要为缺失回执的来源排队。
+	if p.Canvas == nil && len(archives) != len(generatedArchiveSources(p)) {
 		return now
 	}
 	for _, archive := range archives {
@@ -479,6 +480,9 @@ func nextArchiveCheck(p Project, now time.Time) time.Time {
 				delay = 10*time.Minute + offset
 			}
 		case "failed":
+			if p.Canvas != nil {
+				continue
+			}
 			// 回执从 pending 首次写为 failed 会主动唤醒；持续失败时等待容量或权限恢复。
 			delay = time.Minute
 		default:
@@ -492,7 +496,7 @@ func nextArchiveCheck(p Project, now time.Time) time.Time {
 }
 
 func (s *Service) tickProject(ctx context.Context, p Project, now time.Time) time.Time {
-	// 归档有独立恢复事实；先处理所有成功shot，终态和部分成功也不能漏收录。
+	// 归档独立于生成终态；画布只处理显式请求与已保存副本的删除。
 	p = s.reconcileCanvasArchives(ctx, p)
 	if p.Status == "cancelled" && p.CompositionAssetID != "" {
 		// 合成落盘与取消可并发；稳定身份让取消后的恢复轮次能幂等删除最终媒体，避免团队资产留下孤儿。

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -12,63 +14,98 @@ import (
 func TestCanvasArchiveRecoveryDoesNotRegenerateOrCharge(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	r := canvasRequest(t, f)
-	p, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), r)
+	p, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), canvasRequest(t, f))
 	if err != nil {
 		t.Fatal(err)
+	}
+	calls := 0
+	f.s.ArchiveCanvasOutput = func(ctx context.Context, input CanvasArchiveInput) CanvasTeamAssetArchive {
+		calls++
+		stored, err := f.s.Repo.Get(ctx, input.TeamID, input.ProjectID)
+		if err != nil || len(stored.TeamAssetArchives) != 1 || !input.Previous.Explicit || input.Previous.Status != "pending" || input.UserID != f.user {
+			t.Fatal("missing durable authorization")
+		}
+		if calls == 1 {
+			return CanvasTeamAssetArchive{SourceAssetID: input.Source.ID, Status: "failed", Error: "canvas_archive_storage_limit"}
+		}
+		return CanvasTeamAssetArchive{SourceAssetID: input.Source.ID, Status: "saved", TeamAssetID: uuid.NewString()}
 	}
 	for range 16 {
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
 	before := p.View()
-	calls := 0
-	f.s.ArchiveCanvasOutput = func(ctx context.Context, input CanvasArchiveInput) CanvasTeamAssetArchive {
-		calls++
-		stored, err := f.s.Repo.Get(ctx, input.TeamID, input.ProjectID)
+	if calls != 0 || len(before.TeamAssetArchives) != 0 || !nextArchiveCheck(*p, time.Now()).IsZero() {
+		t.Fatal("unrequested copy or reschedule")
+	}
+	source := p.Shots[1].OutputAssetID
+	for _, status := range []string{"pending", "failed"} {
+		p, err = f.s.Mutate(ctx, f.team, p.ID, p.Version, func(v *Project) error {
+			v.TeamAssetArchives = []CanvasTeamAssetArchive{{SourceAssetID: source, Status: status}}
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := false
-		for _, archive := range stored.TeamAssetArchives {
-			if archive.SourceAssetID == input.Source.ID {
-				found = true
+		f.s.Tick(ctx)
+		if calls != 0 || len(p.View().TeamAssetArchives) != 0 || !nextArchiveCheck(*p, time.Now()).IsZero() {
+			t.Fatal("automatic archive survived upgrade")
+		}
+	}
+	var group sync.WaitGroup
+	for range 8 {
+		group.Go(func() {
+			if _, err := f.s.PublishCanvasOutput(ctx, f.team, f.user, p.ID, source); err != nil {
+				t.Error(err)
 			}
-		}
-		if !found || input.UserID != f.user {
-			t.Fatalf("archive before durable pending or wrong owner: %+v", input)
-		}
-		if calls <= 2 {
-			return CanvasTeamAssetArchive{SourceAssetID: input.Source.ID, Status: "failed", Error: "canvas_archive_storage_limit"}
-		}
-		return CanvasTeamAssetArchive{SourceAssetID: input.Source.ID, Status: "saved", TeamAssetID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(input.Source.ID)).String()}
+		})
 	}
-	f.s.Tick(ctx)
-	p = current(t, f, p)
-	if len(p.TeamAssetArchives) != 2 || p.TeamAssetArchives[0].Status != "failed" || p.Version <= before.Version || p.Status != before.Status || p.ChargedMicro != before.ChargedMicro || p.QuoteMicro != before.QuoteMicro {
-		t.Fatalf("archive failure changed generation or lost projection: %+v", p)
+	group.Wait()
+	next := current(t, f, p)
+	if next.Version != p.Version+1 || len(next.View().TeamAssetArchives) != 1 || !next.View().TeamAssetArchives[0].Explicit {
+		t.Fatal("duplicate or missing intent")
 	}
-	// worker 重启后从持久化回执恢复，不能依赖进程内 pending 状态。
 	f.s.WorkerID = uuid.NewString()
 	f.s.Tick(ctx)
-	p = current(t, f, p)
-	for _, archive := range p.View().TeamAssetArchives {
-		if archive.Status != "saved" || archive.TeamAssetID == "" || archive.Error != "" {
-			t.Fatalf("archive not recovered: %+v", archive)
-		}
-	}
-	if p.Status != before.Status || p.ChargedMicro != before.ChargedMicro || f.submits.Load() != 2 {
-		t.Fatalf("archive regenerated/recharged: %+v calls=%d", p, f.submits.Load())
-	}
-	version := p.Version
 	f.s.Tick(ctx)
 	p = current(t, f, p)
-	if p.Version != version {
-		t.Fatal("identical archive facts churn project version")
+	if calls != 1 || p.TeamAssetArchives[0].Status != "failed" || !p.TeamAssetArchives[0].Explicit || !nextArchiveCheck(*p, time.Now()).IsZero() {
+		t.Fatalf("automatic retry: %+v", p.TeamAssetArchives)
+	}
+	if _, err = f.s.PublishCanvasOutput(ctx, f.team, f.user, p.ID, source); err != nil {
+		t.Fatal(err)
+	}
+	f.s.Tick(ctx)
+	f.s.Tick(ctx)
+	p = current(t, f, p)
+	if calls != 2 || len(p.TeamAssetArchives) != 1 || p.TeamAssetArchives[0].Status != "saved" || p.TeamAssetArchives[0].SourceAssetID != source || p.Status != before.Status || p.ChargedMicro != before.ChargedMicro || p.QuoteMicro != before.QuoteMicro || f.submits.Load() != 2 {
+		t.Fatalf("publication changed generation: %+v calls=%d", p, calls)
 	}
 }
 
-func TestCanvasArchiveTerminalPartialBackfillAndWire(t *testing.T) {
+func TestCanvasPublishOnlySuccessfulLayer(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	layer, main, failed, ref := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	p := &Project{ID: uuid.NewString(), Version: 1, TeamID: f.team, UserID: f.user, Canvas: &CanvasRequest{AssetIDs: []string{ref}}, Status: "failed", Shots: []Shot{{Status: "succeeded", OutputAssetID: main, ImageOutputs: []ImageOutput{{AssetID: main}, {AssetID: layer}}}, {Status: "failed", OutputAssetID: failed}}}
+	if err := f.s.Repo.Save(ctx, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{failed, ref} {
+		if _, err := f.s.PublishCanvasOutput(ctx, f.team, f.user, p.ID, source); err != ErrAssetNotFound {
+			t.Fatalf("non-output accepted: %v", err)
+		}
+	}
+	if _, err := f.s.PublishCanvasOutput(ctx, f.team, uuid.NewString(), p.ID, main); err != ErrAssetForbidden {
+		t.Fatal(err)
+	}
+	result, err := f.s.PublishCanvasOutput(ctx, f.team, f.user, p.ID, layer)
+	if err != nil || len(result.TeamAssetArchives) != 1 || result.TeamAssetArchives[0].SourceAssetID != layer {
+		t.Fatalf("wrong layer: %v", err)
+	}
+}
+
+func TestCanvasArchiveTerminalPartialPublicationAndWire(t *testing.T) {
 	for _, status := range []string{"completed", "failed", "cancelled", "reconciliation_required"} {
 		t.Run(status, func(t *testing.T) {
 			f := setup(t)
@@ -94,6 +131,13 @@ func TestCanvasArchiveTerminalPartialBackfillAndWire(t *testing.T) {
 			f.s.ArchiveCanvasOutput = func(_ context.Context, input CanvasArchiveInput) CanvasTeamAssetArchive {
 				calls++
 				return CanvasTeamAssetArchive{SourceAssetID: input.Source.ID, Status: "deleted", TeamAssetID: uuid.NewString()}
+			}
+			f.s.Tick(ctx)
+			if calls != 0 {
+				t.Fatal("terminal project was backfilled")
+			}
+			if _, err := f.s.PublishCanvasOutput(ctx, f.team, f.user, p.ID, p.Shots[0].OutputAssetID); err != nil {
+				t.Fatal(err)
 			}
 			f.s.Tick(ctx)
 			f.s.Tick(ctx)

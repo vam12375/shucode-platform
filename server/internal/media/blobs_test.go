@@ -1,8 +1,11 @@
 package media
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +15,23 @@ import (
 
 	"github.com/google/uuid"
 )
+
+func TestCanvasDownloadHashesStoredWinnerAndReplay(t *testing.T) {
+	b := Blobs{Root: t.TempDir()}
+	team, id := uuid.NewString(), uuid.NewString()
+	raw := "\x89PNG\r\n\x1a\nfixture"
+	for i := range 2 {
+		got, err := b.downloadWithID(t.Context(), team, id, "https://example.test/image.png", "image", func(*http.Request) (*http.Response, error) {
+			if i > 0 {
+				t.Fatal("fetched existing blob")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+		})
+		if err != nil || got.Checksum != fmt.Sprintf("%x", sha256.Sum256([]byte(raw))) {
+			t.Fatalf("digest %v %v", got, err)
+		}
+	}
+}
 
 type blockedBlobReader struct {
 	reader  io.Reader

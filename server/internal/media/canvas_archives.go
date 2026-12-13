@@ -11,6 +11,7 @@ type CanvasTeamAssetArchive struct {
 	TeamAssetID   string `json:"teamAssetId,omitempty"`
 	Status        string `json:"status"`
 	Error         string `json:"error,omitempty"`
+	Explicit      bool   `json:"explicit,omitempty"`
 }
 
 // CanvasArchiveInput 只传原生成者与已落盘媒体；适配器在组合层连接资产域，避免循环依赖。
@@ -53,6 +54,10 @@ func currentGeneratedArchives(p Project) []CanvasTeamAssetArchive {
 	for _, source := range generatedArchiveSources(p) {
 		for _, archive := range p.TeamAssetArchives {
 			if archive.SourceAssetID == source {
+				// 历史自动任务既不是同意发布，也不能驱动客户端轮询。
+				if p.Canvas != nil && !archive.Explicit && (archive.Status == "pending" || archive.Status == "failed") {
+					break
+				}
 				out = append(out, archive)
 				break
 			}
@@ -109,12 +114,78 @@ func (s *Service) saveCanvasArchive(ctx context.Context, p Project, archive Canv
 	return p, ErrConflict
 }
 
+// PublishCanvasOutput 只写入指定成功来源的授权。重复确认不重排已提交的请求，失败则需重新确认。
+func (s *Service) PublishCanvasOutput(ctx context.Context, team, user, id, source string) (*Project, error) {
+	p, err := s.Repo.Get(ctx, team, id)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil || p.ID != id || p.TeamID != team || p.Canvas == nil || p.Agent != nil {
+		return nil, ErrAssetNotFound
+	}
+	if user == "" || p.UserID != user {
+		return nil, ErrAssetForbidden
+	}
+	if !slices.Contains(generatedArchiveSources(*p), source) {
+		return nil, ErrAssetNotFound
+	}
+	var expected *CanvasTeamAssetArchive
+	for _, previous := range p.TeamAssetArchives {
+		if previous.SourceAssetID != source {
+			continue
+		}
+		if previous.Status == "saved" || previous.Status == "deleted" || (previous.Explicit && previous.Status == "pending") {
+			return p, nil
+		}
+		expected = &previous
+		break
+	}
+	next, err := s.saveCanvasArchive(ctx, *p, CanvasTeamAssetArchive{SourceAssetID: source, Status: "pending", Explicit: true}, expected)
+	if err != nil {
+		return nil, err
+	}
+	return &next, nil
+}
+
+// 旧版会把所有成功输出视作待上传。画布只有显式 pending 可复制；saved 只核验墓碑，绝不补建。
+func (s *Service) canvasPublishQueue(ctx context.Context, p Project) (Project, []string) {
+	var pending []string
+	for _, receipt := range currentGeneratedArchives(p) {
+		switch receipt.Status {
+		case "pending":
+			if receipt.Explicit {
+				pending = append(pending, receipt.SourceAssetID)
+			}
+		case "saved":
+			deleted, err := s.Repo.Store.IsTeamAssetDeleted(ctx, p.TeamID, receipt.TeamAssetID)
+			if err == nil && deleted {
+				next := receipt
+				next.Status = "deleted"
+				next.Error = ""
+				if stored, err := s.saveCanvasArchive(ctx, p, next, &receipt); err == nil {
+					p = stored
+				}
+			}
+		}
+	}
+	return p, pending
+}
+
 func (s *Service) reconcileCanvasArchives(ctx context.Context, p Project) Project {
-	if s.ArchiveCanvasOutput == nil || len(generatedArchiveSources(p)) == 0 {
+	var queue []string
+	if p.Canvas != nil {
+		if len(p.TeamAssetArchives) == 0 {
+			return p
+		}
+		p, queue = s.canvasPublishQueue(ctx, p)
+	} else {
+		queue = generatedArchiveSources(p)
+	}
+	if s.ArchiveCanvasOutput == nil || len(queue) == 0 {
 		return p
 	}
-	// 回执仅对应当前成功输出；旧/损坏快照不能突破公共数组上限或误认失败输出。
-	if current := currentGeneratedArchives(p); !slices.Equal(current, p.TeamAssetArchives) {
+	// 非画布生成按原策略收录；画布不能用投影视图覆盖旧授权或删除记录。
+	if current := currentGeneratedArchives(p); p.Canvas == nil && !slices.Equal(current, p.TeamAssetArchives) {
 		next, err := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
 			v.TeamAssetArchives = current
 			return nil
@@ -132,7 +203,7 @@ func (s *Service) reconcileCanvasArchives(ctx context.Context, p Project) Projec
 	for _, asset := range assets {
 		sources[asset.ID] = asset
 	}
-	for _, sourceID := range generatedArchiveSources(p) {
+	for _, sourceID := range queue {
 		if ctx.Err() != nil {
 			break
 		}
@@ -144,7 +215,7 @@ func (s *Service) reconcileCanvasArchives(ctx context.Context, p Project) Projec
 				break
 			}
 		}
-		if archive.Status == "deleted" {
+		if archive.Status == "deleted" || (p.Canvas != nil && (!archive.Explicit || archive.Status != "pending")) {
 			continue
 		}
 		if !found {
@@ -166,6 +237,7 @@ func (s *Service) reconcileCanvasArchives(ctx context.Context, p Project) Projec
 		if source, ok := sources[sourceID]; ok {
 			result = s.ArchiveCanvasOutput(ctx, CanvasArchiveInput{TeamID: p.TeamID, UserID: p.UserID, ProjectID: p.ID, Source: source, Previous: archive})
 		}
+		result.Explicit = archive.Explicit
 		if result != archive {
 			if next, err := s.saveCanvasArchive(ctx, p, result, &archive); err == nil {
 				p = next

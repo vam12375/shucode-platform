@@ -25,6 +25,9 @@ func TestCanvasReplayUsesAcceptedSnapshotBeforeCurrentCatalogueAndAssets(t *test
 	if accepted.Canvas.VideoReferences[0].ReferenceClipAssetID != "" {
 		t.Fatal("internal clip field leaked into public frozen request")
 	}
+	if !accepted.LocalDeliveryV1 {
+		t.Fatal("new local canvas missing delivery policy")
+	}
 	for _, key := range []string{ConfigKey, assetKey(f.team)} {
 		if err := f.s.Repo.Store.SetConfigValue(ctx, key, []byte("[]")); err != nil {
 			t.Fatal(err)
