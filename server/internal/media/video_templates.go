@@ -82,7 +82,37 @@ type TemplateExperiment struct {
 	Instructions string `json:"instructions,omitempty"`
 }
 
+func cloneTemplateField[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	return new(*p)
+}
+
+func cloneVideoTemplate(t VideoTemplate) VideoTemplate {
+	t.Experiment = cloneTemplateField(t.Experiment)
+	t.Preview = cloneTemplateField(t.Preview)
+	t.Provenance = cloneTemplateField(t.Provenance)
+	t.Style = cloneTemplateField(t.Style)
+	t.SkillIDs = slices.Clone(t.SkillIDs)
+	t.Industries = slices.Clone(t.Industries)
+	t.Objectives = slices.Clone(t.Objectives)
+	t.Keywords = slices.Clone(t.Keywords)
+	t.RequiredFacts = slices.Clone(t.RequiredFacts)
+	t.AssetRequirements = slices.Clone(t.AssetRequirements)
+	t.AvoidWhen = slices.Clone(t.AvoidWhen)
+	t.AspectRatios = slices.Clone(t.AspectRatios)
+	t.Beats = slices.Clone(t.Beats)
+	t.QualityChecks = slices.Clone(t.QualityChecks)
+	t.VerifiedModelIDs = slices.Clone(t.VerifiedModelIDs)
+	return t
+}
+
 func VideoTemplateDefinitions() ([]VideoTemplate, error) {
+	return copyTemplateDefinitions(builtinRegularTemplates())
+}
+
+func loadRegularTemplates() ([]VideoTemplate, error) {
 	out, err := loadVideoTemplateCatalog(videoTemplateFiles)
 	if err != nil {
 		return nil, fmt.Errorf("video_templates_unavailable")

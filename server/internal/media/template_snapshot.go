@@ -36,9 +36,9 @@ func cloneTemplateSnapshot(value *TemplateSnapshot) *TemplateSnapshot {
 	if value == nil {
 		return nil
 	}
-	raw, _ := json.Marshal(value)
-	var out TemplateSnapshot
-	_ = json.Unmarshal(raw, &out)
+	out := *value
+	out.Template = cloneVideoTemplate(value.Template)
+	out.Skills = slices.Clone(value.Skills)
 	return &out
 }
 

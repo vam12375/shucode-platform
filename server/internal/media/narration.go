@@ -154,6 +154,8 @@ func narrationPlan(p *Project) Plan {
 	return plan
 }
 
+var narrationPeakPattern = regexp.MustCompile(`max_volume:\s*(-?[0-9.]+) dB`)
+
 func (s *Service) persistNarrationAudio(ctx context.Context, team string, raw []byte) (Asset, error) {
 	id, size, err := s.Blobs.Put(team, bytes.NewReader(raw), maxNarrationBytes)
 	if err != nil {
@@ -167,7 +169,7 @@ func (s *Service) persistNarrationAudio(ctx context.Context, team string, raw []
 	decodeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	decoded, decodeErr := exec.CommandContext(decodeCtx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-xerror", "-protocol_whitelist", "file,pipe", "-i", path, "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-").CombinedOutput()
-	peak := regexp.MustCompile(`max_volume:\s*(-?[0-9.]+) dB`).FindSubmatch(decoded)
+	peak := narrationPeakPattern.FindSubmatch(decoded)
 	peakDB := math.Inf(-1)
 	if len(peak) == 2 {
 		peakDB, _ = strconv.ParseFloat(string(peak[1]), 64)

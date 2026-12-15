@@ -32,6 +32,58 @@ func TestTemplateFilesManifestAndIsolation(t *testing.T) {
 	}
 }
 
+func TestBuiltinTemplateCacheIsolation(t *testing.T) {
+	want, err := AllVideoTemplateDefinitions()
+	if err != nil || len(want) != 104+productAdDirectorCount {
+		t.Fatalf("catalog: %d %v", len(want), err)
+	}
+	for range 4 {
+		t.Run("independent", func(t *testing.T) {
+			t.Parallel()
+			got, err := AllVideoTemplateDefinitions()
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal("模板定义受先前调用影响", err)
+			}
+			for i := range got {
+				v := &got[i]
+				v.ID = "modified"
+				v.Beats[0].Action = "modified"
+				for _, list := range [][]string{v.SkillIDs, v.Industries, v.Objectives, v.Keywords, v.RequiredFacts, v.AssetRequirements, v.AvoidWhen, v.AspectRatios, v.QualityChecks} {
+					if len(list) > 0 {
+						list[0] = "modified"
+					}
+				}
+				if v.Style != nil {
+					v.Style.Look = "modified"
+				}
+				if v.Provenance != nil {
+					v.Provenance.URL = "modified"
+				}
+				if v.Experiment != nil {
+					v.Experiment.Instructions = "modified"
+				}
+			}
+			again, err := AllVideoTemplateDefinitions()
+			if err != nil || !reflect.DeepEqual(again, want) {
+				t.Fatal("返回的模板共享可变数据", err)
+			}
+		})
+	}
+}
+
+func BenchmarkBuiltinVideoTemplates(b *testing.B) {
+	for name, load := range map[string]func() ([]VideoTemplate, error){"decode": loadRegularTemplates, "cached": VideoTemplateDefinitions} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := load(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestTemplateFilesRejectAmbiguousCatalog(t *testing.T) {
 	file := &fstest.MapFile{Data: []byte(`{"id":"a","version":"3.0.0"}`)}
 	for name, files := range map[string]fstest.MapFS{

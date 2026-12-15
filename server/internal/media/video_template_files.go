@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -25,7 +26,28 @@ const (
 	legacyFormulaVersion     = "3.0.0-test.2"
 )
 
+// 嵌入文件在进程内不变，连同校验结果只读一次。开关、技能与模型兼容性仍按请求解析。
+var (
+	builtinRegularTemplates = sync.OnceValues(loadRegularTemplates)
+	builtinFormulaTemplates = sync.OnceValues(loadFormulaTemplates)
+)
+
+func copyTemplateDefinitions(defs []VideoTemplate, err error) ([]VideoTemplate, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]VideoTemplate, len(defs))
+	for i := range defs {
+		out[i] = cloneVideoTemplate(defs[i])
+	}
+	return out, nil
+}
+
 func VideoFormulaTestDefinitions() ([]VideoTemplate, error) {
+	return copyTemplateDefinitions(builtinFormulaTemplates())
+}
+
+func loadFormulaTemplates() ([]VideoTemplate, error) {
 	out, err := loadVideoTemplateCatalogAt(videoFormulaTestFiles, "video_formula_tests")
 	if err != nil || len(out) != productAdDirectorCount {
 		return nil, fmt.Errorf("video_templates_unavailable")

@@ -17,6 +17,8 @@ import (
 
 const teamAssetMultipartOverhead int64 = 1 << 20
 
+var teamAssetHashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
 func registerTeamAssetRoutes(router *gin.Engine, deps *Deps) {
 	assets := router.Group("/api/v1/team-assets")
 	assets.Use(func(c *gin.Context) {
@@ -104,7 +106,7 @@ func registerTeamAssetRoutes(router *gin.Engine, deps *Deps) {
 		}
 		expectedHash := ""
 		if values, ok := form.Value["contentHash"]; ok {
-			if len(values) != 1 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(values[0]) {
+			if len(values) != 1 || !teamAssetHashPattern.MatchString(values[0]) {
 				c.JSON(400, fail(400, "team_asset_invalid"))
 				return
 			}
