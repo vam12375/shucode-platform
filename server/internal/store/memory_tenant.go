@@ -317,30 +317,37 @@ func (s *memoryStore) reservationBudgetAllowedLocked(input ReserveQuotaInput, at
 		return ReserveDeniedBudget, nil
 	}
 	day, endDay, month, endMonth := budgetWindow(at)
+	from, to := month, endMonth
+	if memberBudget == "" && policy.MonthlyBudgetCredits == "" {
+		from, to = day, endDay
+	}
 	var daily, monthly, personal int64
-	for _, usage := range s.usage {
-		if usage.TeamID != input.TeamID {
+	for i := range s.usage {
+		usage := &s.usage[i]
+		if usage.TeamID != input.TeamID || usage.CreatedAt.Before(from) || !usage.CreatedAt.Before(to) {
 			continue
 		}
-		if !usage.CreatedAt.Before(day) && usage.CreatedAt.Before(endDay) {
+		if policy.DailyBudgetCredits != "" && !usage.CreatedAt.Before(day) && usage.CreatedAt.Before(endDay) {
 			daily = addBudgetSpent(daily, usage.CreditsMicro)
 		}
-		if !usage.CreatedAt.Before(month) && usage.CreatedAt.Before(endMonth) {
+		if policy.MonthlyBudgetCredits != "" {
 			monthly = addBudgetSpent(monthly, usage.CreditsMicro)
-			if usage.UserID == input.UserID {
-				personal = addBudgetSpent(personal, usage.CreditsMicro)
-			}
+		}
+		if memberBudget != "" && usage.UserID == input.UserID {
+			personal = addBudgetSpent(personal, usage.CreditsMicro)
 		}
 	}
-	for _, reservation := range s.reservations {
-		if input.Postpaid || reservation.TeamID != input.TeamID || reservation.Status != ReservationReserved {
-			continue
-		}
-		// 跨上海日/月界的在途请求可能在新周期结算，活动预留必须继续占用新周期预算。
-		daily = addBudgetSpent(daily, reservation.ReservedMicro)
-		monthly = addBudgetSpent(monthly, reservation.ReservedMicro)
-		if reservation.UserID == input.UserID {
-			personal = addBudgetSpent(personal, reservation.ReservedMicro)
+	if !input.Postpaid {
+		for _, reservation := range s.reservations {
+			if reservation.TeamID != input.TeamID || reservation.Status != ReservationReserved {
+				continue
+			}
+			// 跨上海日/月界的在途请求可能在新周期结算，活动预留必须继续占用新周期预算。
+			daily = addBudgetSpent(daily, reservation.ReservedMicro)
+			monthly = addBudgetSpent(monthly, reservation.ReservedMicro)
+			if reservation.UserID == input.UserID {
+				personal = addBudgetSpent(personal, reservation.ReservedMicro)
+			}
 		}
 	}
 	for _, check := range []struct {

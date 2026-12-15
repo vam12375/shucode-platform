@@ -89,6 +89,12 @@ func runUsageSnapshotSuite(t *testing.T, ctx context.Context, s PlatformStore) {
 			assertStored(exported, err)
 			exported[0].PriceSnapshot.Cost.Rates.Currency = "CNY"
 			assertStored(s.ListUsageForExport(ctx, filter, 10))
+			csv, err := s.ListUsageCSV(ctx, filter, 10, false)
+			if err != nil || len(csv) != 1 || csv[0].ReasoningBudgetTokens == nil || *csv[0].ReasoningBudgetTokens != 8192 || csv[0].CreditsMicro != record.CreditsMicro || csv[0].Status != record.Status || csv[0].UpstreamModel != "" {
+				t.Fatalf("CSV 列投影异常: %+v %v", csv, err)
+			}
+			*csv[0].ReasoningBudgetTokens = 0
+			assertStored(s.ListUsage(ctx, filter))
 			old := record
 			old.ID, old.RequestID, old.PriceSnapshot = uuid.NewString(), record.RequestID+"-legacy", nil
 			old.ReasoningEffort, old.ReasoningBudgetTokens = "", nil

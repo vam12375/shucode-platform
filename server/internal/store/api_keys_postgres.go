@@ -90,38 +90,38 @@ func (s *PostgresStore) UpdateAPIKeyLimits(ctx context.Context, userID, keyID st
 // apiKeyLimitDecision 在准入事务内按已结算用量判断密钥额度与滑动窗口，不预留、不冻结。
 // 与团队准入同口径：已用 >= 上限即拒绝；窗口按准入时刻向前回溯。
 func apiKeyLimitDecision(ctx context.Context, tx pgx.Tx, key *APIKeyRecord, now time.Time) (ReserveResult, error) {
-	if key.QuotaMicro == nil && key.Window5hMicro == nil && key.Window1dMicro == nil && key.Window7dMicro == nil {
+	from, check := key.admissionUsageFrom(now)
+	if !check {
 		return ReserveReserved, nil
 	}
-	var total, w5h, w1d, w7d int64
-	err := tx.QueryRow(ctx, `
-		SELECT COALESCE(sum(credits_micro), 0)::bigint,
-			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $2), 0)::bigint,
-			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $3), 0)::bigint,
-			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $4), 0)::bigint
-		FROM usage_records
-		WHERE api_key_id = $1::uuid AND ($5::boolean OR created_at >= $4)`,
-		key.ID, now.Add(-5*time.Hour), now.Add(-24*time.Hour), now.Add(-7*24*time.Hour), key.QuotaMicro != nil).
-		Scan(&total, &w5h, &w1d, &w7d)
+	totals, err := queryAPIKeyUsage(ctx, tx, key.ID, now, from)
 	if err != nil {
 		return "", err
 	}
-	return apiKeyLimitVerdict(key, total, w5h, w1d, w7d), nil
+	return apiKeyLimitVerdict(key, totals.TotalMicro, totals.Window5hMicro, totals.Window1dMicro, totals.Window7dMicro), nil
 }
 
 func (s *PostgresStore) SumAPIKeyUsage(ctx context.Context, keyID string, now time.Time) (APIKeyUsageTotals, error) {
-	var out APIKeyUsageTotals
 	if !canonicalUUID(keyID) {
-		return out, nil
+		return APIKeyUsageTotals{}, nil
 	}
-	err := s.pool.QueryRow(ctx, `
+	return queryAPIKeyUsage(ctx, s.pool, keyID, now, time.Time{})
+}
+
+func queryAPIKeyUsage(ctx context.Context, q tenantRowQuerier, keyID string, now, from time.Time) (APIKeyUsageTotals, error) {
+	query := `
 		SELECT COALESCE(sum(credits_micro), 0)::bigint,
 			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $2), 0)::bigint,
 			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $3), 0)::bigint,
 			COALESCE(sum(credits_micro) FILTER (WHERE created_at >= $4), 0)::bigint
-		FROM usage_records WHERE api_key_id = $1::uuid`,
-		keyID, now.Add(-5*time.Hour), now.Add(-24*time.Hour), now.Add(-7*24*time.Hour)).
-		Scan(&out.TotalMicro, &out.Window5hMicro, &out.Window1dMicro, &out.Window7dMicro)
+		FROM usage_records WHERE api_key_id = $1::uuid`
+	args := []any{keyID, now.Add(-5 * time.Hour), now.Add(-24 * time.Hour), now.Add(-7 * 24 * time.Hour)}
+	if !from.IsZero() {
+		query += ` AND created_at >= $5`
+		args = append(args, from)
+	}
+	var out APIKeyUsageTotals
+	err := q.QueryRow(ctx, query, args...).Scan(&out.TotalMicro, &out.Window5hMicro, &out.Window1dMicro, &out.Window7dMicro)
 	return out, err
 }
 

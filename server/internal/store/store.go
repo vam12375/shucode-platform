@@ -104,6 +104,8 @@ type PlatformStore interface {
 	FindDeviceTokenByHash(ctx context.Context, tokenHash string) (*DeviceTokenRecord, error)
 	FindDeviceTokenByID(ctx context.Context, id string) (*DeviceTokenRecord, error)
 	ListDeviceTokens(ctx context.Context, userID string) ([]DeviceTokenRecord, error)
+	ListDeviceTokensPage(ctx context.Context, filter DeviceTokenFilter) ([]DeviceTokenRecord, error)
+	SummarizeDeviceTokens(ctx context.Context, filter DeviceTokenFilter, recentSince, dailySince time.Time, includeTeams, includeDaily bool) (*DeviceTokenSummary, error)
 	TouchDeviceToken(ctx context.Context, id string, at time.Time) error
 	RevokeDeviceToken(ctx context.Context, id string, at time.Time) error
 	// 吊销用户全部设备凭据,返回本次新吊销条数;已吊销保持原 revoked_at。
@@ -203,12 +205,18 @@ type PlatformStore interface {
 	ListUsage(ctx context.Context, filter UsageFilter) ([]UsageRecord, error)
 	// ListUsageForExport:导出专用，允许超过列表默认 500 条上限。
 	ListUsageForExport(ctx context.Context, filter UsageFilter, max int64) ([]UsageRecord, error)
+	// ListUsageCSV 只投影导出字段，只有 root 导出时才读取上游路由与客户端 IP。
+	ListUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool) ([]UsageCSVRow, error)
+	// ListUsageModels 只返回筛选范围内不同的历史模型键。
+	ListUsageModels(ctx context.Context, filter UsageFilter) ([]string, error)
 	AggregateUsage(ctx context.Context, filter UsageFilter) ([]UsageAggregateRow, error)
 	// AggregateUsageCosts:按筛选范围汇总冻结成本快照，不读取当前价格回填历史。
 	AggregateUsageCosts(ctx context.Context, filter UsageFilter) (*UsageCostSummary, error)
 	// 时间桶按上海墙钟(UTC+8)切分;空桶不返回,按桶起点升序。
 	// 无维度过滤时优先读小时 rollup，带维度过滤时回退明细。
 	AggregateUsageSeries(ctx context.Context, filter UsageFilter, granularity UsageSeriesGranularity) ([]UsageSeriesRow, error)
+	// groupIDs 为 nil 时不额外筛选，空切片不匹配任何组。total 仅用于单团队成员排行。
+	AggregateUsageSeriesByGroup(ctx context.Context, filter UsageFilter, granularity UsageSeriesGranularity, dimension UsageSeriesGroupDimension, groupIDs []string) ([]UsageSeriesGroupRow, error)
 
 	// ---- quota(Gateway 临界区) ----
 	// 原子检查已结算余额/预算并登记请求身份；准入不预留金额，结算按实际费用完整入账。

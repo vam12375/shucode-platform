@@ -18,7 +18,7 @@ import (
 func (s *memoryStore) CreateDeviceToken(_ context.Context, record DeviceTokenRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.deviceTokens[record.ID] = record
+	s.deviceTokens[record.ID] = *cloneDeviceToken(&record)
 	return nil
 }
 
@@ -50,13 +50,128 @@ func (s *memoryStore) ListDeviceTokens(_ context.Context, userID string) ([]Devi
 		if userID != "" && token.UserID != userID {
 			continue
 		}
-		out = append(out, token)
+		out = append(out, *cloneDeviceToken(&token))
 	}
 	// Postgres:id 按用户过滤则全量返回,否则 LIMIT 500;均按创建时间倒序。
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	if userID == "" && len(out) > 500 {
 		out = out[:500]
 	}
+	return out, nil
+}
+
+// 团队过滤独立于是否展开团队统计；仅查询某团队总数时也必须保留其成员。
+func (s *memoryStore) matchesDeviceLocked(userID string, filter DeviceTokenFilter) bool {
+	if filter.UserID != "" && userID != filter.UserID {
+		return false
+	}
+	if filter.TeamID == "" {
+		return true
+	}
+	_, ok := s.members[filter.TeamID][userID]
+	return ok
+}
+
+func (s *memoryStore) ListDeviceTokensPage(_ context.Context, filter DeviceTokenFilter) ([]DeviceTokenRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []DeviceTokenRecord{}
+	add := func(token DeviceTokenRecord) {
+		if !s.matchesDeviceLocked(token.UserID, filter) {
+			return
+		}
+		if filter.CursorCreatedAt != nil && filter.CursorID != "" && !cursorOlder(token.CreatedAt, token.ID, *filter.CursorCreatedAt, filter.CursorID) {
+			return
+		}
+		token.TokenHash, token.TokenCiphertext = "", ""
+		out = append(out, token)
+	}
+	if filter.ID != "" {
+		if token, ok := s.deviceTokens[filter.ID]; ok {
+			add(token)
+		}
+	} else {
+		out = make([]DeviceTokenRecord, 0, len(s.deviceTokens))
+		for _, token := range s.deviceTokens {
+			add(token)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return cursorOlder(out[j].CreatedAt, out[j].ID, out[i].CreatedAt, out[i].ID)
+	})
+	out = out[:min(len(out), filter.pageLimit())]
+	for i := range out {
+		token := &out[i]
+		token.UserEmail = s.users[token.UserID].Email
+		if token.UserEmail == "" {
+			token.UserEmail = "(已删除)"
+		}
+		token.LastUsedAt = copyTime(token.LastUsedAt)
+		token.RevokedAt = copyTime(token.RevokedAt)
+	}
+	return out[:len(out):len(out)], nil
+}
+
+func (s *memoryStore) SummarizeDeviceTokens(_ context.Context, filter DeviceTokenFilter, recentSince, dailySince time.Time, includeTeams, includeDaily bool) (*DeviceTokenSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := &DeviceTokenSummary{Teams: []DeviceTokenTeamSummary{}, Daily: []DeviceTokenDailySummary{}}
+	// 先反向索引一次成员关系，避免为每台设备扫描所有团队。
+	teamsByUser := map[string][]string{}
+	if includeTeams && filter.UserID == "" {
+		for teamID, members := range s.members {
+			if filter.TeamID != "" && filter.TeamID != teamID {
+				continue
+			}
+			for userID := range members {
+				teamsByUser[userID] = append(teamsByUser[userID], teamID)
+			}
+		}
+	}
+	byTeam := map[string]*DeviceTokenTeamSummary{}
+	byDay := map[string]int64{}
+	recentUntil := recentSince.Add(24 * time.Hour)
+	for _, token := range s.deviceTokens {
+		if !s.matchesDeviceLocked(token.UserID, filter) {
+			continue
+		}
+		out.Total++
+		active := token.RevokedAt == nil
+		lastUsed := token.LastUsedAt
+		recent := active && lastUsed != nil && !lastUsed.Before(recentSince) && lastUsed.Before(recentUntil)
+		if active {
+			out.Active++
+			if recent {
+				out.RecentlyActive++
+			}
+			if includeDaily && lastUsed != nil && !lastUsed.Before(dailySince) && lastUsed.Before(recentUntil) {
+				bucket := seriesBucket(*lastUsed, SeriesGranularityDay)[:10]
+				byDay[bucket]++
+			}
+		}
+		for _, teamID := range teamsByUser[token.UserID] {
+			row := byTeam[teamID]
+			if row == nil {
+				row = &DeviceTokenTeamSummary{TeamID: teamID}
+				byTeam[teamID] = row
+			}
+			row.Total++
+			if active {
+				row.Active++
+			}
+			if recent {
+				row.RecentlyActive++
+			}
+		}
+	}
+	for _, row := range byTeam {
+		out.Teams = append(out.Teams, *row)
+	}
+	sort.Slice(out.Teams, func(i, j int) bool { return out.Teams[i].TeamID < out.Teams[j].TeamID })
+	for day, active := range byDay {
+		out.Daily = append(out.Daily, DeviceTokenDailySummary{Day: day, Active: active})
+	}
+	sort.Slice(out.Daily, func(i, j int) bool { return out.Daily[i].Day < out.Daily[j].Day })
 	return out, nil
 }
 
@@ -597,9 +712,14 @@ func (s *memoryStore) ReportUpstreamSuccess(_ context.Context, id string) error 
 	return nil
 }
 
-func cloneDeviceToken(t *DeviceTokenRecord) *DeviceTokenRecord { c := *t; return &c }
-func cloneLoginFlow(f *LoginFlowRecord) *LoginFlowRecord       { c := *f; return &c }
-func cloneRelease(r *ReleaseRecord) *ReleaseRecord             { c := *r; return &c }
+func cloneDeviceToken(t *DeviceTokenRecord) *DeviceTokenRecord {
+	c := *t
+	c.LastUsedAt = copyTime(t.LastUsedAt)
+	c.RevokedAt = copyTime(t.RevokedAt)
+	return &c
+}
+func cloneLoginFlow(f *LoginFlowRecord) *LoginFlowRecord { c := *f; return &c }
+func cloneRelease(r *ReleaseRecord) *ReleaseRecord       { c := *r; return &c }
 func cloneModel(m *PlatformModelRecord) *PlatformModelRecord {
 	c := *m
 	c.ModelConfig = append([]byte(nil), m.ModelConfig...)

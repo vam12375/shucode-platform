@@ -489,12 +489,32 @@ func reservationBudgetAllowed(ctx context.Context, tx pgx.Tx, input ReserveQuota
 		return ReserveDeniedBudget, nil
 	}
 	day, endDay, month, endMonth := budgetWindow(at)
+	from, to := month, endMonth
+	if memberBudget == "" && policy.MonthlyBudgetCredits == "" {
+		from, to = day, endDay
+	}
 	var daily, monthly, personal int64
-	// 后付费只统计已结算用量；旧预留模式仍计算跨日/月在途占款，保持历史兼容。
-	err = tx.QueryRow(ctx, `WITH costs AS (
- SELECT created_at,user_id,credits_micro::numeric AS micro,false AS active FROM usage_records WHERE team_id=$1::uuid AND created_at >= $4 AND created_at < $5
- UNION ALL SELECT created_at,user_id,reserved_credits*100000000,true FROM quota_reservations WHERE team_id=$1::uuid AND status='reserved' AND NOT $7
- ) SELECT COALESCE(sum(micro) FILTER(WHERE active OR (created_at >= $2 AND created_at < $3)),0)::bigint,COALESCE(sum(micro),0)::bigint,COALESCE(sum(micro) FILTER(WHERE user_id=$6::uuid),0)::bigint FROM costs`, input.TeamID, day, endDay, month, endMonth, nullIfEmpty(input.UserID), input.Postpaid).Scan(&daily, &monthly, &personal)
+	// 后付费只有一项预算时直接按索引范围求和，避免持有团队锁时扫描无关记录。
+	switch {
+	case input.Postpaid && memberBudget == "" && (policy.MonthlyBudgetCredits == "" || policy.DailyBudgetCredits == ""):
+		var spent int64
+		err = tx.QueryRow(ctx, `SELECT COALESCE(sum(credits_micro), 0)::bigint FROM usage_records
+			WHERE team_id=$1::uuid AND created_at >= $2 AND created_at < $3`, input.TeamID, from, to).Scan(&spent)
+		if policy.MonthlyBudgetCredits == "" {
+			daily = spent
+		} else {
+			monthly = spent
+		}
+	case input.Postpaid && policy.DailyBudgetCredits == "" && policy.MonthlyBudgetCredits == "":
+		err = tx.QueryRow(ctx, `SELECT COALESCE(sum(credits_micro), 0)::bigint FROM usage_records
+			WHERE team_id=$1::uuid AND user_id=$2::uuid AND created_at >= $3 AND created_at < $4`, input.TeamID, input.UserID, month, endMonth).Scan(&personal)
+	default:
+		// 月预算或组合限制需要全月明细。旧预留即使跨日、跨月也要计入在途占款。
+		err = tx.QueryRow(ctx, `WITH costs AS (
+			SELECT created_at,user_id,credits_micro::numeric AS micro,false AS active FROM usage_records WHERE team_id=$1::uuid AND created_at >= $4 AND created_at < $5
+			UNION ALL SELECT created_at,user_id,reserved_credits*100000000,true FROM quota_reservations WHERE team_id=$1::uuid AND status='reserved' AND NOT $7
+		) SELECT COALESCE(sum(micro) FILTER(WHERE active OR (created_at >= $2 AND created_at < $3)),0)::bigint,COALESCE(sum(micro),0)::bigint,COALESCE(sum(micro) FILTER(WHERE user_id=$6::uuid),0)::bigint FROM costs`, input.TeamID, day, endDay, from, to, nullIfEmpty(input.UserID), input.Postpaid).Scan(&daily, &monthly, &personal)
+	}
 	if err != nil {
 		return "", err
 	}

@@ -89,6 +89,21 @@ func testUsageSeriesPreciseBoundaries(t *testing.T, s PlatformStore) {
 			{"closed-single-instant", from, from, SeriesGranularityHour, []UsageSeriesRow{
 				point("2026-10-24T23:00:00", 1, 3),
 			}},
+			{"adjacent-partials", from, dayStart, SeriesGranularityHour, []UsageSeriesRow{
+				point("2026-10-24T23:00:00", 2, 7), point("2026-10-25T00:00:00", 1, 5),
+			}},
+			{"closed-hour-start", wholeHourFrom, dayStart, SeriesGranularityHour, []UsageSeriesRow{
+				point("2026-10-24T23:00:00", 4, 10), point("2026-10-25T00:00:00", 1, 5),
+			}},
+			{"open-hour-start", dayStart.Add(time.Nanosecond), wholeHourTo, SeriesGranularityDay, []UsageSeriesRow{
+				point("2026-10-25T00:00:00", 5, 40),
+			}},
+			{"last-microsecond-excluded", dayStart, dayStart.Add(24*time.Hour - time.Millisecond), SeriesGranularityDay, []UsageSeriesRow{
+				point("2026-10-25T00:00:00", 5, 35),
+			}},
+			{"last-microsecond-included", dayStart, dayStart.Add(24*time.Hour - time.Microsecond), SeriesGranularityDay, []UsageSeriesRow{
+				point("2026-10-25T00:00:00", 6, 45),
+			}},
 		} {
 			t.Run(scope+"/"+test.name, func(t *testing.T) {
 				filter := UsageFilter{From: &test.from, To: &test.to}
@@ -102,6 +117,18 @@ func testUsageSeriesPreciseBoundaries(t *testing.T, s PlatformStore) {
 				assertJSONEq(t, got, test.want, "趋势必须精确应用首尾闭区间，再按上海墙钟分桶")
 			})
 		}
+	}
+	for _, f := range []UsageFilter{{From: &from}, {To: &to}, {From: &from, To: &wholeHourTo}, {}} {
+		actual, err := s.AggregateUsageSeries(ctx, f, SeriesGranularityDay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.TeamID = team.ID
+		expected, err := s.AggregateUsageSeries(ctx, f, SeriesGranularityDay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertJSONEq(t, actual, expected, "单侧与开放区间的汇总必须逐桶等于明细")
 	}
 }
 

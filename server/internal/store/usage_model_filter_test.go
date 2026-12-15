@@ -31,7 +31,7 @@ func testUsageModelFilterPaginationExport(t *testing.T, ctx context.Context, s P
 		if err := s.InsertUsage(ctx, UsageRecord{
 			ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", 7000+index), RequestID: fmt.Sprintf("model-filter-%d", index),
 			UserID: user.ID, TeamID: team.ID, Model: model, UpstreamModel: "private-route", Status: UsageStatusOk,
-			CreditsMicro: int64(index), CreatedAt: at,
+			CreditsMicro: int64(index), CreatedAt: at, LatencyMs: ptr(int64(index)), ClientIP: "192.0.2.1",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -69,6 +69,21 @@ func testUsageModelFilterPaginationExport(t *testing.T, ctx context.Context, s P
 	if got := ids(s.ListUsageForExport(ctx, filter, 100)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("全量导出必须保留筛选与稳定顺序: %v", got)
 	}
+	for _, routing := range []bool{false, true} {
+		rows, err := s.ListUsageCSV(ctx, filter, 3, routing)
+		if err != nil || len(rows) != 3 {
+			t.Fatalf("CSV 行数 %d, err=%v", len(rows), err)
+		}
+		wantModel, wantIP := "", ""
+		if routing {
+			wantModel, wantIP = "private-route", "192.0.2.1"
+		}
+		for i, row := range rows {
+			if row.RequestID != want[i] || row.UpstreamModel != wantModel || row.ClientIP != wantIP || row.LatencyMs == nil || *row.LatencyMs != row.CreditsMicro {
+				t.Fatalf("CSV 顺序或路由投影错误: %+v", row)
+			}
+		}
+	}
 	filter.Model = "media:route-pool-1k"
 	if got := ids(s.ListUsageForExport(ctx, filter, 100)); !reflect.DeepEqual(got, []string{"model-filter-3", "model-filter-1"}) {
 		t.Fatalf("单模型与多模型条件取交集: %v", got)
@@ -79,6 +94,9 @@ func testUsageModelFilterPaginationExport(t *testing.T, ctx context.Context, s P
 	}
 	if got := ids(s.ListUsageForExport(ctx, filter, 100)); len(got) != 0 {
 		t.Fatalf("空集合导出不得泄露未授权模型: %v", got)
+	}
+	if rows, err := s.ListUsageCSV(ctx, filter, 100, true); err != nil || len(rows) != 0 {
+		t.Fatalf("空集合 CSV 应返回空列表: %d, %v", len(rows), err)
 	}
 	filter.Models = nil
 	if got := ids(s.ListUsageForExport(ctx, filter, 100)); len(got) != 6 {

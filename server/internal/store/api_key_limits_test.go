@@ -13,6 +13,28 @@ import (
 
 func int64Ptr(v int64) *int64 { return &v }
 
+func TestAPIKeyAdmissionUsageFrom(t *testing.T) {
+	now := time.Date(2026, 10, 17, 16, 0, 0, 0, time.UTC)
+	limits := APIKeyLimits{ConcurrencyLimit: 2}
+	if _, check := limits.admissionUsageFrom(now); check {
+		t.Fatal("只有并发限制时不应统计用量")
+	}
+	for _, tc := range []struct {
+		field **int64
+		want  time.Time
+	}{
+		{&limits.Window5hMicro, now.Add(-5 * time.Hour)},
+		{&limits.Window1dMicro, now.Add(-24 * time.Hour)},
+		{&limits.Window7dMicro, now.Add(-7 * 24 * time.Hour)},
+		{&limits.QuotaMicro, time.Time{}},
+	} {
+		*tc.field = int64Ptr(100)
+		if from, check := limits.admissionUsageFrom(now); !check || !from.Equal(tc.want) {
+			t.Fatalf("from=%v check=%v, want %v", from, check, tc.want)
+		}
+	}
+}
+
 // testAPIKeyLimits 夹住个人密钥的额度、滑动窗口与限制编辑；内存与 Postgres 必须同语义。
 func testAPIKeyLimits(t *testing.T, ctx context.Context, s PlatformStore) {
 	owner := mustUser(t, ctx, s, "key-limits-owner@store.test")
@@ -121,6 +143,35 @@ func testAPIKeyLimits(t *testing.T, ctx context.Context, s PlatformStore) {
 	totals, err := s.SumAPIKeyUsage(ctx, windowed.ID, time.Now())
 	if err != nil || totals.TotalMicro != 140000 || totals.Window5hMicro != 50000 || totals.Window1dMicro != 140000 || totals.Window7dMicro != 140000 {
 		t.Fatalf("usage totals = %+v, %v", totals, err)
+	}
+
+	// 限制可以在请求间修改。最长窗口和累计额度都必须包含更短窗口以外的记录。
+	mixed := newKey(APIKeyLimits{})
+	if err := s.CreateAPIKey(ctx, mixed); err != nil {
+		t.Fatal(err)
+	}
+	for _, age := range []time.Duration{6 * time.Hour, 2 * 24 * time.Hour, 8 * 24 * time.Hour} {
+		req := uuid.NewString()
+		id, got := admit(mixed, req)
+		if got != ReserveReserved {
+			t.Fatalf("unlimited admission = %v", got)
+		}
+		settle(mixed, id, req, 10_000, now.Add(-age))
+	}
+	for _, tc := range []struct {
+		limits APIKeyLimits
+		want   ReserveResult
+	}{
+		{APIKeyLimits{Window5hMicro: int64Ptr(1), Window1dMicro: int64Ptr(10_000)}, ReserveDeniedKeyWindow},
+		{APIKeyLimits{Window1dMicro: int64Ptr(15_000), Window7dMicro: int64Ptr(20_000)}, ReserveDeniedKeyWindow},
+		{APIKeyLimits{Window7dMicro: int64Ptr(25_000), QuotaMicro: int64Ptr(30_000)}, ReserveDeniedKeyQuota},
+	} {
+		if ok, err := s.UpdateAPIKeyLimits(ctx, owner.ID, mixed.ID, tc.limits); !ok || err != nil {
+			t.Fatal("update mixed limits", err)
+		}
+		if _, got := admit(mixed, uuid.NewString()); got != tc.want {
+			t.Fatalf("mixed admission = %v, want %v", got, tc.want)
+		}
 	}
 
 	// 编辑限制：只有持有人能改，已吊销的密钥不可改，非法值被拒绝，结果可读回。

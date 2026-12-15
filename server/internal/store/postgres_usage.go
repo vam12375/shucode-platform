@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"time"
@@ -323,12 +324,21 @@ func (s *PostgresStore) InsertUsage(ctx context.Context, record UsageRecord) err
 	return tx.Commit(ctx)
 }
 
+// PG 只保存微秒，pgx 默认截去更小单位。闭区间起点必须向上取整，
+// 否则 xx:00:00.000000001 会误包含 xx:00:00.000000 的记录。
+func usageLowerBound(from *time.Time) any {
+	if from == nil {
+		return nil
+	}
+	return from.Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
+}
+
 // listUsageWhere:TS postgres.ts 的 WHERE 拼装(可选条件全部用 NULL 短路)。
 // 与 TS 的一致性口径:空字符串一律视为「未过滤」(api 层已做白名单/UUID 校验,
 // 不会传空串;TS 两个实现在空串行为上本就不一致,此处取内存语义为规范)。
 func listUsageWhere(filter UsageFilter) (string, []any) {
 	args := []any{
-		nullableTime(filter.From), nullableTime(filter.To),
+		usageLowerBound(filter.From), nullableTime(filter.To),
 		emptyToNil(filter.TeamID), emptyToNil(filter.UserID),
 		emptyToNil(filter.Model), emptyToNil(filter.ProviderID),
 		nullableUsageStatus(filter.Status),
@@ -354,11 +364,11 @@ func listUsageWhere(filter UsageFilter) (string, []any) {
 			AND ($12::uuid IS NULL OR api_key_id = $12::uuid)`, args
 }
 
-func listUsageQuery(filter UsageFilter, limit int64) (string, []any) {
+func listUsageQuery(filter UsageFilter, limit int64, columns string) (string, []any) {
 	where, args := listUsageWhere(filter)
 	// 多模型筛选追加了 text[] 参数，导出的固定 LIMIT $11 曾误指该数组。
 	// 统一按 WHERE 实参数量生成 LIMIT，并以 id 打破同时间并列，保证游标分页不漏单。
-	query := `SELECT ` + usageCols + ` FROM usage_records ` + where +
+	query := `SELECT ` + columns + ` FROM usage_records ` + where +
 		` ORDER BY created_at DESC, id DESC LIMIT $` + strconv.Itoa(len(args)+1)
 	return query, append(args, limit)
 }
@@ -370,8 +380,39 @@ func nullableUsageStatus(s UsageStatus) any {
 	return string(s)
 }
 
+func (s *PostgresStore) ListUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool) ([]UsageCSVRow, error) {
+	columns := `created_at, request_id, user_id::text, team_id::text, COALESCE(device_token_id::text, ''),
+		model, COALESCE(reasoning_effort, ''), reasoning_budget_tokens, input_tokens, output_tokens,
+		cache_read_tokens, cache_creation_tokens, credits_micro, status, COALESCE(error_type, ''), latency_ms`
+	if includeRouting {
+		columns += `, upstream_model, COALESCE(provider_id::text, ''), COALESCE(client_ip, '')`
+	}
+	query, args := listUsageQuery(filter, usageExportLimit(max), columns)
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// 每行复用扫描目标，追加结构体值时保留各自的可空字段。
+	var row UsageCSVRow
+	fields := []any{&row.CreatedAt, &row.RequestID, &row.UserID, &row.TeamID, &row.DeviceTokenID,
+		&row.Model, &row.ReasoningEffort, &row.ReasoningBudgetTokens, &row.InputTokens, &row.OutputTokens,
+		&row.CacheReadTokens, &row.CacheCreationTokens, &row.CreditsMicro, &row.Status, &row.ErrorType, &row.LatencyMs}
+	if includeRouting {
+		fields = append(fields, &row.UpstreamModel, &row.ProviderID, &row.ClientIP)
+	}
+	out := []UsageCSVRow{}
+	for rows.Next() {
+		if err := rows.Scan(fields...); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) ListUsage(ctx context.Context, filter UsageFilter) ([]UsageRecord, error) {
-	query, args := listUsageQuery(filter, int64(clampLimit(filter.Limit)))
+	query, args := listUsageQuery(filter, int64(clampLimit(filter.Limit)), usageCols)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -386,6 +427,15 @@ func (s *PostgresStore) ListUsage(ctx context.Context, filter UsageFilter) ([]Us
 		out = append(out, *r)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) ListUsageModels(ctx context.Context, filter UsageFilter) ([]string, error) {
+	where, args := listUsageWhere(filter)
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT model COLLATE "C" FROM usage_records `+where+` ORDER BY 1`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func (s *PostgresStore) AggregateUsage(ctx context.Context, filter UsageFilter) ([]UsageAggregateRow, error) {
@@ -420,20 +470,22 @@ func (s *PostgresStore) AggregateUsage(ctx context.Context, filter UsageFilter) 
 
 func (s *PostgresStore) AggregateUsageCosts(ctx context.Context, filter UsageFilter) (*UsageCostSummary, error) {
 	where, args := listUsageWhere(filter)
+	// 单独再查总行数会把两次查询间新增的请求误算成缺失成本。保留缺失组并在同一快照计数。
 	rows, err := s.pool.Query(ctx, `
-		SELECT
-			model,
-			price_snapshot->'cost'->'rates'->>'currency',
-			count(*)::bigint,
-			COALESCE(sum((price_snapshot->'cost'->>'estimatedMicro')::bigint), 0)::bigint,
+		SELECT model, currency, count(*),
+			COALESCE(sum(estimated_micro::bigint) FILTER (WHERE currency <> ''), 0)::bigint,
 			COALESCE(sum(credits_micro), 0)::bigint,
-			count(*) FILTER (WHERE price_snapshot->'cost'->>'usageEstimated' = 'true')::bigint
-		FROM usage_records `+where+`
-			AND price_snapshot->'cost'->>'status' = 'estimated'
-			AND price_snapshot->'cost'->'rates'->>'currency' <> ''
-			AND price_snapshot->'cost'->>'estimatedMicro' ~ '^[0-9]+$'
-		GROUP BY 1, 2
-		ORDER BY 1, 2`, args...)
+			count(*) FILTER (WHERE usage_estimated)
+		FROM (
+			SELECT model, credits_micro,
+				CASE WHEN price_snapshot->'cost'->>'status' = 'estimated'
+					AND price_snapshot->'cost'->>'estimatedMicro' ~ '^[0-9]+$'
+					THEN COALESCE(price_snapshot->'cost'->'rates'->>'currency', '') ELSE '' END AS currency,
+				price_snapshot->'cost'->>'estimatedMicro' AS estimated_micro,
+				price_snapshot->'cost'->>'usageEstimated' = 'true' AS usage_estimated
+			FROM usage_records `+where+`
+		) costs
+		GROUP BY 1, 2 ORDER BY 1, 2`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -445,6 +497,10 @@ func (s *PostgresStore) AggregateUsageCosts(ctx context.Context, filter UsageFil
 			&group.CostMicro, &group.ChargedMicro, &group.EstimatedUsageRequests); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if group.Currency == "" {
+			summary.MissingCostRequests += group.Requests
+			continue
 		}
 		summary.Groups = append(summary.Groups, group)
 		summary.EstimatedRequests += group.Requests
@@ -469,14 +525,6 @@ func (s *PostgresStore) AggregateUsageCosts(ctx context.Context, filter UsageFil
 	sort.SliceStable(summary.Totals, func(i, j int) bool {
 		return summary.Totals[i].Currency < summary.Totals[j].Currency
 	})
-	var totalRequests int64
-	if err := s.pool.QueryRow(ctx, `SELECT count(*)::bigint FROM usage_records `+where, args...).Scan(&totalRequests); err != nil {
-		return nil, err
-	}
-	summary.MissingCostRequests = totalRequests - summary.EstimatedRequests
-	if summary.MissingCostRequests < 0 {
-		summary.MissingCostRequests = 0
-	}
 	return summary, nil
 }
 
@@ -501,77 +549,135 @@ func usageSeriesHasWholeHourBounds(filter UsageFilter) bool {
 	return true
 }
 
+const usageSeriesMetrics = `count(*), sum(input_tokens)::bigint, sum(output_tokens)::bigint,
+	sum(cache_read_tokens)::bigint, sum(cache_creation_tokens)::bigint,
+	sum(credits_micro)::bigint, COALESCE(sum(latency_ms), 0)::bigint`
+
+// 整小时用 [start,end) 读汇总。直接拼接两个受限时间段，让 created_at 索引只扫描边界；
+// 先读完整范围再排除中段会随窗口扩大而反复扫描历史明细。
+func globalUsageSeriesQuery(filter UsageFilter, field string) (string, []any) {
+	var start, end *time.Time
+	if filter.From != nil {
+		at := filter.From.Truncate(time.Hour)
+		if !at.Equal(*filter.From) {
+			at = at.Add(time.Hour)
+		}
+		start = &at
+	}
+	if filter.To != nil {
+		at := filter.To.Add(time.Nanosecond).Truncate(time.Hour)
+		end = &at
+	}
+	if start != nil && end != nil && !start.Before(*end) {
+		// 区间不含完整小时，回到同一条明细查询，避免重复计算相交的首尾段。
+		return "", nil
+	}
+
+	args := []any{start, end, field}
+	source := `SELECT bucket_start, requests, input_tokens, output_tokens, cache_read_tokens,
+			cache_creation_tokens, credits_micro, latency_ms_sum
+		FROM usage_hourly_rollups
+		WHERE ($1::timestamptz IS NULL OR bucket_start >= $1)
+			AND ($2::timestamptz IS NULL OR bucket_start < $2)`
+	if !usageSeriesHasWholeHourBounds(filter) {
+		source += `
+		UNION ALL
+		SELECT date_trunc('hour', created_at, 'UTC'), ` + usageSeriesMetrics + `
+		FROM usage_records
+		WHERE (created_at >= $4::timestamptz AND created_at < $1)
+			OR (created_at >= $2 AND created_at <= $5::timestamptz)
+		GROUP BY 1`
+		args = append(args, usageLowerBound(filter.From), filter.To)
+	}
+	return `SELECT date_trunc($3, bucket_start AT TIME ZONE 'Asia/Shanghai'),
+			sum(requests)::bigint, sum(input_tokens)::bigint, sum(output_tokens)::bigint,
+			sum(cache_read_tokens)::bigint, sum(cache_creation_tokens)::bigint,
+			sum(credits_micro)::bigint, sum(latency_ms_sum)::bigint
+		FROM (` + source + `) AS combined
+		GROUP BY 1 ORDER BY 1`, args
+}
+
 func (s *PostgresStore) AggregateUsageSeries(ctx context.Context, filter UsageFilter, granularity UsageSeriesGranularity) ([]UsageSeriesRow, error) {
 	field := "day"
 	if granularity == SeriesGranularityHour {
 		field = "hour"
 	}
-	// 小时汇总只保留整桶总额，无法还原近 24 小时首尾的部分小时。
-	// 非整桶边界必须回到权威明细按原筛选聚合，避免漏首桶、多算末桶。
-	// GROUP BY 1 明确按转换后的桶聚合；同名 bucket_start 会优先指向原始小时列。
-	if isGlobalUsageFilter(filter) && usageSeriesHasWholeHourBounds(filter) {
-		rows, err := s.pool.Query(ctx, `
-			SELECT
-				to_char(
-					date_trunc($3, bucket_start AT TIME ZONE 'Asia/Shanghai'),
-					'YYYY-MM-DD"T"HH24:MI:SS'
-				) AS bucket_start,
-				COALESCE(sum(requests), 0)::bigint,
-				COALESCE(sum(input_tokens), 0)::bigint,
-				COALESCE(sum(output_tokens), 0)::bigint,
-				COALESCE(sum(cache_read_tokens), 0)::bigint,
-				COALESCE(sum(cache_creation_tokens), 0)::bigint,
-				COALESCE(sum(credits_micro), 0)::bigint,
-				COALESCE(sum(latency_ms_sum), 0)::bigint
-			FROM usage_hourly_rollups
-			WHERE ($1::timestamptz IS NULL OR bucket_start >= $1::timestamptz)
-				AND ($2::timestamptz IS NULL OR bucket_start <= $2::timestamptz)
-			GROUP BY 1
-			ORDER BY 1 ASC`,
-			nullableTime(filter.From), nullableTime(filter.To), field)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		out := []UsageSeriesRow{}
-		for rows.Next() {
-			var r UsageSeriesRow
-			if err := rows.Scan(&r.BucketStart, &r.Requests, &r.InputTokens, &r.OutputTokens,
-				&r.CacheReadTokens, &r.CacheCreationTokens, &r.CreditsMicro, &r.LatencyMsSum); err != nil {
-				return nil, err
-			}
-			out = append(out, r)
-		}
-		return out, rows.Err()
+	var query string
+	var args []any
+	if isGlobalUsageFilter(filter) {
+		query, args = globalUsageSeriesQuery(filter, field)
 	}
-	where, args := listUsageWhere(filter)
-	rows, err := s.pool.Query(ctx, `
-		SELECT
-			to_char(
-				date_trunc($13, created_at AT TIME ZONE 'Asia/Shanghai'),
-				'YYYY-MM-DD"T"HH24:MI:SS'
-			) AS bucket_start,
-			count(*)::int AS requests,
-			COALESCE(sum(input_tokens), 0)::bigint AS input_tokens,
-			COALESCE(sum(output_tokens), 0)::bigint AS output_tokens,
-			COALESCE(sum(cache_read_tokens), 0)::bigint AS cache_read_tokens,
-			COALESCE(sum(cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
-			COALESCE(sum(credits_micro), 0)::bigint AS credits_micro,
-			COALESCE(sum(latency_ms), 0)::bigint AS latency_ms_sum
-		FROM usage_records `+where+`
-		GROUP BY bucket_start
-		ORDER BY bucket_start ASC`, append(args, field)...)
+	if query == "" {
+		where, params := listUsageWhere(filter)
+		query = `SELECT date_trunc($` + strconv.Itoa(len(params)+1) + `, created_at AT TIME ZONE 'Asia/Shanghai'), ` +
+			usageSeriesMetrics + ` FROM usage_records ` + where + ` GROUP BY 1 ORDER BY 1`
+		args = append(params, field)
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []UsageSeriesRow{}
 	for rows.Next() {
-		var r UsageSeriesRow
-		if err := rows.Scan(&r.BucketStart, &r.Requests, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.CreditsMicro, &r.LatencyMsSum); err != nil {
+		var row UsageSeriesRow
+		var bucket time.Time
+		if err := rows.Scan(&bucket, &row.Requests, &row.InputTokens, &row.OutputTokens,
+			&row.CacheReadTokens, &row.CacheCreationTokens, &row.CreditsMicro, &row.LatencyMsSum); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		row.BucketStart = bucket.Format("2006-01-02T15:04:05")
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) AggregateUsageSeriesByGroup(ctx context.Context, filter UsageFilter, granularity UsageSeriesGranularity, dimension UsageSeriesGroupDimension, groupIDs []string) ([]UsageSeriesGroupRow, error) {
+	if !validUsageSeriesGroup(filter, granularity, dimension) {
+		return nil, ErrInvalidInput
+	}
+	if groupIDs != nil && len(groupIDs) == 0 {
+		return []UsageSeriesGroupRow{}, nil
+	}
+	column, arrayType := "model", "text[]"
+	switch dimension {
+	case UsageSeriesGroupTeam:
+		column, arrayType = "team_id", "text[]::uuid[]"
+	case UsageSeriesGroupUser:
+		column, arrayType = "user_id", "text[]::uuid[]"
+	}
+	where, args := listUsageWhere(filter)
+	if groupIDs != nil {
+		// 只转换输入数组，保留原 uuid 列的索引。
+		args = append(args, groupIDs)
+		where += fmt.Sprintf(" AND %s = ANY($%d::%s)", column, len(args), arrayType)
+	}
+	// 直接按时间类型分桶，只格式化分组后的结果；成员总排行无需生成每日明细。
+	bucketExpr := "NULL::timestamp"
+	if granularity != SeriesGranularityTotal {
+		args = append(args, string(granularity))
+		bucketExpr = fmt.Sprintf("date_trunc($%d, created_at AT TIME ZONE 'Asia/Shanghai')", len(args))
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+column+`::text COLLATE "C", `+bucketExpr+`, `+usageSeriesMetrics+`
+		FROM usage_records `+where+`
+		GROUP BY `+column+`, 2 ORDER BY 1, 2`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UsageSeriesGroupRow{}
+	for rows.Next() {
+		var row UsageSeriesGroupRow
+		var bucket *time.Time
+		if err := rows.Scan(&row.GroupID, &bucket, &row.Requests, &row.InputTokens, &row.OutputTokens,
+			&row.CacheReadTokens, &row.CacheCreationTokens, &row.CreditsMicro, &row.LatencyMsSum); err != nil {
+			return nil, err
+		}
+		if bucket != nil {
+			row.BucketStart = bucket.Format("2006-01-02T15:04:05")
+		}
+		out = append(out, row)
 	}
 	return out, rows.Err()
 }

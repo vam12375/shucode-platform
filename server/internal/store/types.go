@@ -137,6 +137,7 @@ type TeamWithUsage struct {
 type DeviceTokenRecord struct {
 	ID              string
 	UserID          string
+	UserEmail       string
 	Name            string
 	Platform        string
 	TokenHash       string
@@ -145,6 +146,42 @@ type DeviceTokenRecord struct {
 	CreatedAt       time.Time
 	LastUsedAt      *time.Time
 	RevokedAt       *time.Time
+}
+
+type DeviceTokenFilter struct {
+	ID              string // 仅用于明细查询，仍受用户与团队范围约束。
+	UserID          string
+	TeamID          string
+	Limit           int64
+	CursorCreatedAt *time.Time
+	CursorID        string
+}
+
+func (f DeviceTokenFilter) pageLimit() int {
+	if f.Limit <= 0 {
+		return 50
+	}
+	return clampLimit(&f.Limit)
+}
+
+type DeviceTokenSummary struct {
+	Total          int64                     `json:"total"`
+	Active         int64                     `json:"active"`
+	RecentlyActive int64                     `json:"recentlyActive"`
+	Teams          []DeviceTokenTeamSummary  `json:"teams"`
+	Daily          []DeviceTokenDailySummary `json:"daily"`
+}
+
+type DeviceTokenDailySummary struct {
+	Day    string `json:"day"`
+	Active int64  `json:"active"`
+}
+
+type DeviceTokenTeamSummary struct {
+	TeamID         string `json:"teamId"`
+	Total          int64  `json:"total"`
+	Active         int64  `json:"active"`
+	RecentlyActive int64  `json:"recentlyActive"`
 }
 
 // Expired:ttl<=0 表示不按年龄过期（仍可由吊销/禁用即时失效）。
@@ -178,6 +215,22 @@ type APIKeyLimits struct {
 	IPAllowlist      []string
 	IPBlocklist      []string
 	AllowedModels    []string
+}
+
+// admissionUsageFrom 只按最长启用窗口读明细。累计额度用零时间表示不设下界，未设金额限制则跳过查询。
+func (l APIKeyLimits) admissionUsageFrom(now time.Time) (time.Time, bool) {
+	switch {
+	case l.QuotaMicro != nil:
+		return time.Time{}, true
+	case l.Window7dMicro != nil:
+		return now.Add(-7 * 24 * time.Hour), true
+	case l.Window1dMicro != nil:
+		return now.Add(-24 * time.Hour), true
+	case l.Window5hMicro != nil:
+		return now.Add(-5 * time.Hour), true
+	default:
+		return time.Time{}, false
+	}
 }
 
 type APIKeyRecord struct {
@@ -516,6 +569,29 @@ type UsageRecord struct {
 	CreatedAt            time.Time             `json:"createdAt"`
 }
 
+const MaxUsageExportRows = 100_000
+
+func usageExportLimit(limit int64) int64 {
+	if limit <= 0 {
+		return 10_000
+	}
+	return min(limit, MaxUsageExportRows)
+}
+
+// UsageCSVRow 不含价格快照、账本绑定和密钥标识，避免导出时解码无用的历史快照。
+type UsageCSVRow struct {
+	CreatedAt                                                       time.Time
+	RequestID, UserID, TeamID, DeviceTokenID                        string
+	Model, ReasoningEffort                                          string
+	ReasoningBudgetTokens                                           *int64
+	InputTokens, OutputTokens, CacheReadTokens, CacheCreationTokens int64
+	CreditsMicro                                                    int64
+	Status                                                          UsageStatus
+	ErrorType                                                       string
+	LatencyMs                                                       *int64
+	UpstreamModel, ProviderID, ClientIP                             string
+}
+
 // PendingSettlementStatus:结算失败后的持久化补偿状态。
 // pending 会按退避重试；超过上限后转 failed，等待人工对账。
 type PendingSettlementStatus string
@@ -809,9 +885,17 @@ type UsageCostSummary struct {
 
 type UsageSeriesGranularity string
 
+type UsageSeriesGroupDimension string
+
 const (
 	SeriesGranularityDay  UsageSeriesGranularity = "day"
 	SeriesGranularityHour UsageSeriesGranularity = "hour"
+	// 成员排行直接按整个筛选区间汇总，每人一行，BucketStart 为空。
+	SeriesGranularityTotal UsageSeriesGranularity = "total"
+
+	UsageSeriesGroupModel UsageSeriesGroupDimension = "model"
+	UsageSeriesGroupTeam  UsageSeriesGroupDimension = "team"
+	UsageSeriesGroupUser  UsageSeriesGroupDimension = "user"
 )
 
 // UsageSeriesRow:bucketStart 为上海墙钟 naive 串(天 "2006-01-02T00:00:00"、
@@ -825,6 +909,11 @@ type UsageSeriesRow struct {
 	CacheCreationTokens int64
 	CreditsMicro        int64
 	LatencyMsSum        int64
+}
+
+type UsageSeriesGroupRow struct {
+	GroupID string
+	UsageSeriesRow
 }
 
 // PricingDocSnapshot 复用 internal/pricing 的快照定义。

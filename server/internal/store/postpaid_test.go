@@ -163,6 +163,39 @@ func testPostpaidUsage(t *testing.T, ctx context.Context, s PlatformStore) {
 			})
 		}
 	})
+	t.Run("shanghai-day-and-month", func(t *testing.T) {
+		team, user := postpaidFixture(t, ctx, s, "day-and-month")
+		start := time.Date(2026, 10, 17, 16, 0, 0, 0, time.UTC)
+		for _, at := range []time.Time{start.Add(-time.Microsecond), start, start.Add(24 * time.Hour)} {
+			if err := s.InsertUsage(ctx, UsageRecord{ID: uuid.NewString(), TeamID: team.ID, UserID: user.ID, RequestID: uuid.NewString(), Model: "m", UpstreamModel: "m", Status: UsageStatusOk, CreditsMicro: 10_000_000, CreatedAt: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		policy, err := s.SaveTeamPolicy(ctx, TeamPolicyRecord{TeamID: team.ID, DailyBudgetCredits: "0.2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(micro int64, want ReserveResult) {
+			t.Helper()
+			id := uuid.NewString()
+			got, err := s.AdmitUsage(ctx, ReserveQuotaInput{ID: id, TeamID: team.ID, UserID: user.ID, RequestID: id, Micro: micro, CreatedAt: start})
+			if err != nil || got != want {
+				t.Fatalf("日界准入 = %s, %v, want %s", got, err, want)
+			}
+			if got == ReserveReserved {
+				if err := s.ReleaseReservationByID(ctx, id, start); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		check(10_000_000, ReserveReserved)
+		check(10_000_001, ReserveDeniedBudget)
+		policy.MonthlyBudgetCredits = "0.3"
+		if _, err := s.SaveTeamPolicy(ctx, *policy); err != nil {
+			t.Fatal(err)
+		}
+		check(0, ReserveDeniedBudget)
+	})
 	t.Run("range-check-is-atomic", func(t *testing.T) {
 		team, user := postpaidFixture(t, ctx, s, "range")
 		id := uuid.NewString()

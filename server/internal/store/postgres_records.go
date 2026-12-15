@@ -87,6 +87,89 @@ func (s *PostgresStore) ListDeviceTokens(ctx context.Context, userID string) ([]
 	return out, rows.Err()
 }
 
+// 空筛选以 NULL 传递，避免空字符串转 uuid 失败；分页与统计使用相同成员范围。
+const deviceTokenScope = `
+	WHERE ($1::uuid IS NULL OR d.user_id = $1)
+		AND ($2::uuid IS NULL OR EXISTS (
+			SELECT 1 FROM team_members m WHERE m.team_id = $2 AND m.user_id = d.user_id
+		))`
+
+func (s *PostgresStore) ListDeviceTokensPage(ctx context.Context, filter DeviceTokenFilter) ([]DeviceTokenRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT d.id::text, d.user_id::text, COALESCE(u.email, '(已删除)'), d.name,
+			COALESCE(d.platform, ''), d.token_hint, d.created_at, d.last_used_at, d.revoked_at
+		FROM device_tokens d
+		LEFT JOIN users u ON u.id = d.user_id `+deviceTokenScope+`
+			AND ($3::timestamptz IS NULL OR $4::uuid IS NULL OR (d.created_at, d.id) < ($3, $4))
+			AND ($5::uuid IS NULL OR d.id = $5)
+		ORDER BY d.created_at DESC, d.id DESC
+		LIMIT $6`, nullIfEmpty(filter.UserID), nullIfEmpty(filter.TeamID), filter.CursorCreatedAt,
+		nullIfEmpty(filter.CursorID), nullIfEmpty(filter.ID), filter.pageLimit())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DeviceTokenRecord{}
+	for rows.Next() {
+		var t DeviceTokenRecord
+		if err := rows.Scan(&t.ID, &t.UserID, &t.UserEmail, &t.Name, &t.Platform, &t.TokenHint, &t.CreatedAt, &t.LastUsedAt, &t.RevokedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) SummarizeDeviceTokens(ctx context.Context, filter DeviceTokenFilter, recentSince, dailySince time.Time, includeTeams, includeDaily bool) (*DeviceTokenSummary, error) {
+	// 同一快照计算总览与可选分组，成员关系只参与团队分组，不会重复累计全局设备。
+	const counts = `count(*), count(*) FILTER (WHERE active), count(*) FILTER (WHERE active AND recent)`
+	query := `WITH devices AS (
+		SELECT d.user_id, d.revoked_at IS NULL AS active, d.last_used_at,
+			d.last_used_at >= $3::timestamptz AND d.last_used_at < $4::timestamptz AS recent
+		FROM device_tokens d ` + deviceTokenScope + `
+	) SELECT 'all' AS kind, '' AS key, ` + counts + ` FROM devices`
+	args := []any{nullIfEmpty(filter.UserID), nullIfEmpty(filter.TeamID), recentSince, recentSince.Add(24 * time.Hour)}
+	if includeTeams && filter.UserID == "" {
+		query += `
+			UNION ALL
+			SELECT 'team', m.team_id::text, ` + counts + `
+			FROM devices d JOIN team_members m ON m.user_id = d.user_id
+			WHERE ($2::uuid IS NULL OR m.team_id = $2)
+			GROUP BY m.team_id`
+	}
+	if includeDaily {
+		query += `
+			UNION ALL
+			SELECT 'day', to_char(last_used_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD'), 0, count(*), 0
+			FROM devices
+			WHERE active AND last_used_at >= $5::timestamptz AND last_used_at < $4
+			GROUP BY 2`
+		args = append(args, dailySince)
+	}
+	rows, err := s.pool.Query(ctx, query+" ORDER BY 1, 2", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := &DeviceTokenSummary{Teams: []DeviceTokenTeamSummary{}, Daily: []DeviceTokenDailySummary{}}
+	for rows.Next() {
+		var kind string
+		var row DeviceTokenTeamSummary
+		if err := rows.Scan(&kind, &row.TeamID, &row.Total, &row.Active, &row.RecentlyActive); err != nil {
+			return nil, err
+		}
+		switch kind {
+		case "all":
+			out.Total, out.Active, out.RecentlyActive = row.Total, row.Active, row.RecentlyActive
+		case "team":
+			out.Teams = append(out.Teams, row)
+		case "day":
+			out.Daily = append(out.Daily, DeviceTokenDailySummary{Day: row.TeamID, Active: row.Active})
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) TouchDeviceToken(ctx context.Context, id string, at time.Time) error {
 	_, err := s.pool.Exec(ctx, `UPDATE device_tokens SET last_used_at = $2::timestamptz WHERE id = $1::uuid`, id, at)
 	return err

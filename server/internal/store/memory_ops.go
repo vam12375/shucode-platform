@@ -749,27 +749,51 @@ func (s *memoryStore) CountPendingSettlements(_ context.Context, status PendingS
 	return count, nil
 }
 
+// 调用方持有 s.mu。只排序索引，截断后再复制所需字段。
+func (s *memoryStore) usageExportIndicesLocked(filter UsageFilter, limit int64) []int {
+	var indices []int
+	for i := range s.usage {
+		if usageMatches(s.usage[i], filter) {
+			indices = append(indices, i)
+		}
+	}
+	sort.SliceStable(indices, func(i, j int) bool {
+		a, b := &s.usage[indices[i]], &s.usage[indices[j]]
+		return cursorOlder(b.CreatedAt, b.ID, a.CreatedAt, a.ID)
+	})
+	return indices[:min(len(indices), int(usageExportLimit(limit)))]
+}
+
 func (s *memoryStore) ListUsageForExport(_ context.Context, filter UsageFilter, max int64) ([]UsageRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if max <= 0 {
-		max = 10_000
+	indices := s.usageExportIndicesLocked(filter, max)
+	out := make([]UsageRecord, len(indices))
+	for i, index := range indices {
+		out[i] = cloneUsage(s.usage[index])
 	}
-	if max > 100_000 {
-		max = 100_000
+	return out, nil
+}
+
+func (s *memoryStore) ListUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool) ([]UsageCSVRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	out := []UsageRecord{}
-	for _, record := range s.usage {
-		if !usageMatches(record, filter) {
-			continue
+	indices := s.usageExportIndicesLocked(filter, max)
+	out := make([]UsageCSVRow, len(indices))
+	for i, index := range indices {
+		u := &s.usage[index]
+		out[i] = UsageCSVRow{
+			CreatedAt: u.CreatedAt, RequestID: u.RequestID, UserID: u.UserID, TeamID: u.TeamID, DeviceTokenID: u.DeviceTokenID,
+			Model: u.Model, ReasoningEffort: u.ReasoningEffort, ReasoningBudgetTokens: copyInt64(u.ReasoningBudgetTokens),
+			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
+			CreditsMicro: u.CreditsMicro, Status: u.Status, ErrorType: u.ErrorType, LatencyMs: copyInt64(u.LatencyMs),
 		}
-		out = append(out, cloneUsage(record))
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return cursorOlder(out[j].CreatedAt, out[j].ID, out[i].CreatedAt, out[i].ID)
-	})
-	if int64(len(out)) > max {
-		out = out[:max]
+		if includeRouting {
+			out[i].UpstreamModel, out[i].ProviderID, out[i].ClientIP = u.UpstreamModel, u.ProviderID, u.ClientIP
+		}
 	}
 	return out, nil
 }

@@ -126,23 +126,25 @@ func (s *memoryStore) UpdateAPIKeyLimits(_ context.Context, userID, keyID string
 func (s *memoryStore) SumAPIKeyUsage(_ context.Context, keyID string, now time.Time) (APIKeyUsageTotals, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sumAPIKeyUsageLocked(keyID, now), nil
+	return s.sumAPIKeyUsageLocked(keyID, now, time.Time{}), nil
 }
 
-func (s *memoryStore) sumAPIKeyUsageLocked(keyID string, now time.Time) APIKeyUsageTotals {
+func (s *memoryStore) sumAPIKeyUsageLocked(keyID string, now, from time.Time) APIKeyUsageTotals {
 	var out APIKeyUsageTotals
-	for _, record := range s.usage {
-		if record.APIKeyID != keyID {
+	start5h, start1d, start7d := now.Add(-5*time.Hour), now.Add(-24*time.Hour), now.Add(-7*24*time.Hour)
+	for i := range s.usage {
+		record := &s.usage[i]
+		if record.APIKeyID != keyID || (!from.IsZero() && record.CreatedAt.Before(from)) {
 			continue
 		}
 		out.TotalMicro += record.CreditsMicro
-		if !record.CreatedAt.Before(now.Add(-5 * time.Hour)) {
+		if !record.CreatedAt.Before(start5h) {
 			out.Window5hMicro += record.CreditsMicro
 		}
-		if !record.CreatedAt.Before(now.Add(-24 * time.Hour)) {
+		if !record.CreatedAt.Before(start1d) {
 			out.Window1dMicro += record.CreditsMicro
 		}
-		if !record.CreatedAt.Before(now.Add(-7 * 24 * time.Hour)) {
+		if !record.CreatedAt.Before(start7d) {
 			out.Window7dMicro += record.CreditsMicro
 		}
 	}
@@ -151,7 +153,11 @@ func (s *memoryStore) sumAPIKeyUsageLocked(keyID string, now time.Time) APIKeyUs
 
 // apiKeyLimitDecisionLocked 与 Postgres 的 apiKeyLimitDecision 同口径，调用方持有 s.mu。
 func (s *memoryStore) apiKeyLimitDecisionLocked(key APIKeyRecord, now time.Time) ReserveResult {
-	t := s.sumAPIKeyUsageLocked(key.ID, now)
+	from, check := key.admissionUsageFrom(now)
+	if !check {
+		return ReserveReserved
+	}
+	t := s.sumAPIKeyUsageLocked(key.ID, now, from)
 	return apiKeyLimitVerdict(&key, t.TotalMicro, t.Window5hMicro, t.Window1dMicro, t.Window7dMicro)
 }
 

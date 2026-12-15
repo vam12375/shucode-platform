@@ -251,6 +251,23 @@ func (s *memoryStore) ListUsage(_ context.Context, filter UsageFilter) ([]UsageR
 	return out, nil
 }
 
+func (s *memoryStore) ListUsageModels(_ context.Context, filter UsageFilter) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	models := map[string]struct{}{}
+	for _, row := range s.usage {
+		if usageMatches(row, filter) {
+			models[row.Model] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(models))
+	for model := range models {
+		out = append(out, model)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func (s *memoryStore) AggregateUsage(_ context.Context, filter UsageFilter) ([]UsageAggregateRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -358,6 +375,26 @@ func aggregateLocked(usage []UsageRecord, filter UsageFilter) []UsageAggregateRo
 	return out
 }
 
+func (row *UsageSeriesRow) addUsage(record UsageRecord) {
+	row.Requests++
+	row.InputTokens += record.InputTokens
+	row.OutputTokens += record.OutputTokens
+	row.CacheReadTokens += record.CacheReadTokens
+	row.CacheCreationTokens += record.CacheCreationTokens
+	row.CreditsMicro += record.CreditsMicro
+	if record.LatencyMs != nil {
+		row.LatencyMsSum += *record.LatencyMs
+	}
+}
+
+func validUsageSeriesGroup(filter UsageFilter, granularity UsageSeriesGranularity, dimension UsageSeriesGroupDimension) bool {
+	if granularity == SeriesGranularityTotal {
+		return dimension == UsageSeriesGroupUser && filter.TeamID != ""
+	}
+	return (granularity == SeriesGranularityDay || granularity == SeriesGranularityHour) &&
+		(dimension == UsageSeriesGroupModel || dimension == UsageSeriesGroupTeam || dimension == UsageSeriesGroupUser)
+}
+
 func (s *memoryStore) AggregateUsageSeries(_ context.Context, filter UsageFilter, granularity UsageSeriesGranularity) ([]UsageSeriesRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,21 +411,69 @@ func (s *memoryStore) AggregateUsageSeries(_ context.Context, filter UsageFilter
 			row = &UsageSeriesRow{BucketStart: key}
 			grouped[key] = row
 		}
-		row.Requests++
-		row.InputTokens += record.InputTokens
-		row.OutputTokens += record.OutputTokens
-		row.CacheReadTokens += record.CacheReadTokens
-		row.CacheCreationTokens += record.CacheCreationTokens
-		row.CreditsMicro += record.CreditsMicro
-		if record.LatencyMs != nil {
-			row.LatencyMsSum += *record.LatencyMs
-		}
+		row.addUsage(record)
 	}
 	sort.Strings(keys)
 	out := make([]UsageSeriesRow, 0, len(keys))
 	for _, key := range keys {
 		out = append(out, *grouped[key])
 	}
+	return out, nil
+}
+
+func (s *memoryStore) AggregateUsageSeriesByGroup(_ context.Context, filter UsageFilter, granularity UsageSeriesGranularity, dimension UsageSeriesGroupDimension, groupIDs []string) ([]UsageSeriesGroupRow, error) {
+	if !validUsageSeriesGroup(filter, granularity, dimension) {
+		return nil, ErrInvalidInput
+	}
+	if groupIDs != nil && len(groupIDs) == 0 {
+		return []UsageSeriesGroupRow{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	allowed := map[string]struct{}{}
+	for _, id := range groupIDs {
+		allowed[id] = struct{}{}
+	}
+	type groupKey struct{ id, bucket string }
+	grouped := map[groupKey]*UsageSeriesGroupRow{}
+	for _, record := range s.usage {
+		if !usageMatches(record, filter) {
+			continue
+		}
+		groupID := record.Model
+		switch dimension {
+		case UsageSeriesGroupTeam:
+			groupID = record.TeamID
+		case UsageSeriesGroupUser:
+			groupID = record.UserID
+		}
+		if groupIDs != nil {
+			if _, ok := allowed[groupID]; !ok {
+				continue
+			}
+		}
+		bucket := ""
+		if granularity != SeriesGranularityTotal {
+			bucket = seriesBucket(record.CreatedAt, granularity)
+		}
+		key := groupKey{groupID, bucket}
+		row := grouped[key]
+		if row == nil {
+			row = &UsageSeriesGroupRow{GroupID: groupID, UsageSeriesRow: UsageSeriesRow{BucketStart: bucket}}
+			grouped[key] = row
+		}
+		row.addUsage(record)
+	}
+	out := make([]UsageSeriesGroupRow, 0, len(grouped))
+	for _, row := range grouped {
+		out = append(out, *row)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].GroupID == out[j].GroupID {
+			return out[i].BucketStart < out[j].BucketStart
+		}
+		return out[i].GroupID < out[j].GroupID
+	})
 	return out, nil
 }
 

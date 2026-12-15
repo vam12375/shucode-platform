@@ -1039,13 +1039,7 @@ func (s *PostgresStore) InsertGatewayAttempt(ctx context.Context, record Gateway
 // ---- usage export ----
 
 func (s *PostgresStore) ListUsageForExport(ctx context.Context, filter UsageFilter, max int64) ([]UsageRecord, error) {
-	if max <= 0 {
-		max = 10_000
-	}
-	if max > 100_000 {
-		max = 100_000
-	}
-	query, args := listUsageQuery(filter, max)
+	query, args := listUsageQuery(filter, usageExportLimit(max), usageCols)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err

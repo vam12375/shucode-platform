@@ -12,16 +12,19 @@ type UsagePricingSnapshot struct {
 }
 
 type UsagePriceSnapshot struct {
-	Unit              string `json:"unit,omitempty"`
-	PerRequest        string `json:"perRequest,omitempty"`
-	PerUnit           string `json:"perUnit,omitempty"`
-	Quantity          int64  `json:"quantity,omitempty"`
-	InputPerMtok      string `json:"inputPerMtok"`
-	OutputPerMtok     string `json:"outputPerMtok"`
-	CacheReadPerMtok  string `json:"cacheReadPerMtok"`
-	CacheWritePerMtok string `json:"cacheWritePerMtok"`
-	Multiplier        string `json:"multiplier"`
-	Currency          string `json:"currency"`
+	Unit               string `json:"unit,omitempty"`
+	PerRequest         string `json:"perRequest,omitempty"`
+	PerUnit            string `json:"perUnit,omitempty"`
+	Quantity           int64  `json:"quantity,omitempty"`
+	InputPerSecond     string `json:"inputPerSecond,omitempty"`
+	InputMilliseconds  int64  `json:"inputMilliseconds,omitempty"`
+	OutputMilliseconds int64  `json:"outputMilliseconds,omitempty"`
+	InputPerMtok       string `json:"inputPerMtok"`
+	OutputPerMtok      string `json:"outputPerMtok"`
+	CacheReadPerMtok   string `json:"cacheReadPerMtok"`
+	CacheWritePerMtok  string `json:"cacheWritePerMtok"`
+	Multiplier         string `json:"multiplier"`
+	Currency           string `json:"currency"`
 }
 
 type UsageCostSnapshot struct {
