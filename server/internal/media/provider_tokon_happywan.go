@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -12,7 +13,20 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/upstreamurl"
 )
 
-const tokonVideoTaskPath = "/contents/generations/tasks"
+const (
+	tokonHappyWanSubmitPath = "/api/v1/services/aigc/video-generation/video-synthesis"
+	tokonHappyWanTaskPath   = "/api/v1/tasks/"
+)
+
+type happyWanMedia struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+type happyWanVideoUsage struct {
+	Input  json.RawMessage `json:"input_video_duration"`
+	Output json.RawMessage `json:"output_video_duration"`
+}
 
 func (p Provider) submitTokonHappyWan(ctx context.Context, m Model, r CanvasRequest, images, videos, audios []string) (string, error) {
 	if !validTokonHappyWanModel(m) || !upstreamurl.IsTokonBase(p.BaseURL) ||
@@ -28,20 +42,32 @@ func (p Provider) submitTokonHappyWan(ctx context.Context, m Model, r CanvasRequ
 	if r.ReferenceMode != "multimodal" && (len(images) > 2 || len(videos)+len(audios) != 0) {
 		return "", ErrInvalid
 	}
-	for _, urls := range [][]string{images, videos, audios} {
-		for _, url := range urls {
+	var media []happyWanMedia
+	for _, group := range []struct {
+		role string
+		urls []string
+	}{{"reference_image", images}, {"reference_video", videos}, {"reference_audio", audios}} {
+		for index, url := range group.urls {
 			if !ValidURL(url) {
 				return "", ErrInvalid
 			}
+			role := group.role
+			if r.ReferenceMode != "multimodal" {
+				role = "first_frame"
+				if index == 1 {
+					role = "last_frame"
+				}
+			}
+			media = append(media, happyWanMedia{Type: role, URL: url})
 		}
 	}
-	content := videoContent(r.Prompt, images, "")
-	if r.ReferenceMode == "multimodal" {
-		content = referenceContent(r.Prompt, images, videos, audios)
+	taskType := "auto"
+	if r.ReferenceMode == "multimodal" && len(media) > 0 {
+		taskType = "reference"
 	}
-	// Tokon 使用统一 content 协议和 generate_audio 字段，由渠道转换为 HappyWan 原生请求。
-	body := map[string]any{
-		"model": m.UpstreamModel, "content": content, "resolution": r.Resolution,
+	// Tokon 的 HappyWan 渠道会拒绝 Ark 请求，必须使用 DashScope 异步协议。
+	parameters := map[string]any{
+		"reference_task_type": taskType, "resolution": strings.ToUpper(r.Resolution),
 		"ratio": providerVideoRatio(r.AspectRatio), "duration": r.Duration, "watermark": false,
 	}
 	if m.GenerateAudio {
@@ -49,21 +75,32 @@ func (p Provider) submitTokonHappyWan(ctx context.Context, m Model, r CanvasRequ
 		if r.GenerateAudio != nil {
 			audio = *r.GenerateAudio
 		}
-		body["generate_audio"] = audio
+		parameters["audio"] = audio
 	}
 	if r.ReturnLastFrame != nil {
-		body["return_last_frame"] = *r.ReturnLastFrame
+		parameters["return_last_frame"] = *r.ReturnLastFrame
 	}
+	body := struct {
+		Model string `json:"model"`
+		Input struct {
+			Prompt string          `json:"prompt"`
+			Media  []happyWanMedia `json:"media,omitempty"`
+		} `json:"input"`
+		Parameters map[string]any `json:"parameters"`
+	}{Model: m.UpstreamModel, Parameters: parameters}
+	body.Input.Prompt, body.Input.Media = r.Prompt, media
 	var out struct {
-		ID string `json:"id"`
+		Output struct {
+			TaskID string `json:"task_id"`
+		} `json:"output"`
 	}
-	if err := p.request(ctx, http.MethodPost, tokonVideoTaskPath, body, &out); err != nil {
+	if _, err := p.requestDiagnostic(ctx, http.MethodPost, tokonHappyWanSubmitPath, body, &out, http.Header{"X-DashScope-Async": {"enable"}}); err != nil {
 		return "", err
 	}
-	if providerTaskID(out.ID) == "" {
+	if providerTaskID(out.Output.TaskID) == "" {
 		return "", fmt.Errorf("provider_task_missing")
 	}
-	return out.ID, nil
+	return out.Output.TaskID, nil
 }
 
 func (p Provider) queryTokonHappyWan(ctx context.Context, id string) (ProviderResult, error) {
@@ -71,14 +108,57 @@ func (p Provider) queryTokonHappyWan(ctx context.Context, id string) (ProviderRe
 		return ProviderResult{}, ErrInvalid
 	}
 	var task struct {
-		ProviderResult
-		Duration json.RawMessage `json:"duration"`
-		Usage    struct {
-			Input  json.RawMessage `json:"input_video_duration"`
-			Output json.RawMessage `json:"output_video_duration"`
-		} `json:"usage"`
+		Output struct {
+			Status       string `json:"task_status"`
+			VideoURL     string `json:"video_url"`
+			LastFrameURL string `json:"last_frame_url"`
+			Code         string `json:"code"`
+			Message      string `json:"message"`
+		} `json:"output"`
+		Usage happyWanVideoUsage `json:"usage"`
 	}
-	diagnostic, err := p.requestDiagnostic(ctx, http.MethodGet, tokonVideoTaskPath+"/"+id, nil, &task)
+	diagnostic, err := p.requestDiagnostic(ctx, http.MethodGet, tokonHappyWanTaskPath+id, nil, &task)
+	var upstream *providerHTTPError
+	if strings.EqualFold(task.Output.Status, "UNKNOWN") || (errors.As(err, &upstream) && upstream.status == http.StatusNotFound) {
+		// 旧任务可能只在 Ark 查询接口可见，沿用原任务 ID 只读核对。两条查询都找不到任务时保留用量待核对。
+		if old, legacyErr := p.queryLegacyTokonHappyWan(ctx, id); legacyErr == nil {
+			switch old.Status {
+			case "queued", "running", "succeeded", "failed", "cancelled", "expired":
+				return old, nil
+			}
+		}
+		if err == nil {
+			err = &providerHTTPError{status: http.StatusNotFound, diagnostic: diagnostic}
+		}
+	}
+	result := ProviderResult{}
+	result.Error.Diagnostic = diagnostic
+	if err != nil {
+		return result, err
+	}
+	result.Status = task.Output.Status
+	result.Content.VideoURL = task.Output.VideoURL
+	result.Content.LastFrameURL = task.Output.LastFrameURL
+	result.InputVideoDuration = task.Usage.Input
+	// usage.duration 包含输入视频时长，不能作为成片用量。
+	result.OutputVideoDuration = task.Usage.Output
+	if task.Output.Code != "" {
+		result.Error.Code = diagnosticText(task.Output.Code, p.Key)
+		result.Error.Diagnostic.Code = result.Error.Code
+	}
+	if task.Output.Message != "" {
+		result.Error.Diagnostic.Message = diagnosticText(task.Output.Message, p.Key)
+	}
+	return normalizeHappyWanTask(id, result), nil
+}
+
+func (p Provider) queryLegacyTokonHappyWan(ctx context.Context, id string) (ProviderResult, error) {
+	var task struct {
+		ProviderResult
+		Duration json.RawMessage    `json:"duration"`
+		Usage    happyWanVideoUsage `json:"usage"`
+	}
+	diagnostic, err := p.requestDiagnostic(ctx, http.MethodGet, "/contents/generations/tasks/"+id, nil, &task)
 	result := task.ProviderResult
 	result.Error.Diagnostic = diagnostic
 	if err != nil {
@@ -89,6 +169,10 @@ func (p Provider) queryTokonHappyWan(ctx context.Context, id string) (ProviderRe
 	if len(result.OutputVideoDuration) == 0 {
 		result.OutputVideoDuration = task.Duration
 	}
+	return normalizeHappyWanTask(id, result), nil
+}
+
+func normalizeHappyWanTask(id string, result ProviderResult) ProviderResult {
 	switch strings.ToLower(result.Status) {
 	case "pending", "queued":
 		result.Status = "queued"
@@ -104,7 +188,7 @@ func (p Provider) queryTokonHappyWan(ctx context.Context, id string) (ProviderRe
 	case "failed", "expired":
 		result.Status = strings.ToLower(result.Status)
 	}
-	return result, nil
+	return result
 }
 
 func tokonHappyWanMilliseconds(raw json.RawMessage) int64 {

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,7 +26,7 @@ func (p Provider) request(ctx context.Context, method, path string, body any, ou
 	_, err := p.requestDiagnostic(ctx, method, path, body, out)
 	return err
 }
-func (p Provider) requestDiagnostic(ctx context.Context, method, path string, body any, out any) (ProviderDiagnostic, error) {
+func (p Provider) requestDiagnostic(ctx context.Context, method, path string, body any, out any, headers ...http.Header) (ProviderDiagnostic, error) {
 	var diagnostic ProviderDiagnostic
 	var data []byte
 	var err error
@@ -35,10 +36,25 @@ func (p Provider) requestDiagnostic(ctx context.Context, method, path string, bo
 			return diagnostic, err
 		}
 	}
-	endpoint := upstreamurl.Join(p.BaseURL, path)
+	baseURL := p.BaseURL
+	dashScope := p.Adapter == tokonHappyWanAdapter && strings.HasPrefix(path, "/api/v1/")
+	if dashScope {
+		if !upstreamurl.IsTokonBase(baseURL) {
+			return diagnostic, ErrInvalid
+		}
+		// HappyWan 的 DashScope 路径从 Tokon 根开始，保留控制台已配置的版本化地址。
+		baseURL = upstreamurl.TokonOrigin
+	}
+	endpoint := upstreamurl.Join(baseURL, path)
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return diagnostic, err
+	}
+	for _, optional := range headers {
+		for name, values := range optional {
+			name = http.CanonicalHeaderKey(name)
+			req.Header[name] = append(req.Header[name], values...)
+		}
 	}
 	req.Header.Set("Authorization", "Bearer "+p.Key)
 	req.Header.Set("Content-Type", "application/json")
@@ -52,7 +68,10 @@ func (p Provider) requestDiagnostic(ctx context.Context, method, path string, bo
 		return diagnostic, err
 	}
 	var failure struct {
-		Error providerErrorResponse `json:"error"`
+		Error     providerErrorResponse `json:"error"`
+		Code      string                `json:"code"`
+		Message   string                `json:"message"`
+		RequestID string                `json:"request_id"`
 	}
 	_ = json.Unmarshal(raw, &failure)
 	diagnostic.HTTPStatus = resp.StatusCode
@@ -62,13 +81,23 @@ func (p Provider) requestDiagnostic(ctx context.Context, method, path string, bo
 			break
 		}
 	}
-	diagnostic.Code = diagnosticText(failure.Error.Code, p.Key)
-	diagnostic.Message = diagnosticText(failure.Error.Message, p.Key)
+	code, message := failure.Error.Code, failure.Error.Message
+	if dashScope {
+		// 原生 DashScope 错误使用顶层字段，Tokon 网关错误仍可能使用嵌套 error。
+		code = cmp.Or(code, failure.Code)
+		message = cmp.Or(message, failure.Message)
+		diagnostic.RequestID = cmp.Or(diagnostic.RequestID, diagnosticText(failure.RequestID, p.Key))
+	}
+	diagnostic.Code = diagnosticText(code, p.Key)
+	diagnostic.Message = diagnosticText(message, p.Key)
 	diagnostic.Response = diagnosticJSON([]byte(failure.Error.Response), p.Key)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// 旧实现丢弃message，root也无法排查；只保存脱敏错误响应，不保存请求或成功资产正文。
 		diagnostic.Response = diagnosticJSON(raw, p.Key)
-		failureResult := &providerHTTPError{status: resp.StatusCode, detail: sanitizeProviderError(failure.Error.Code), diagnostic: diagnostic}
+		if dashScope {
+			code = diagnostic.Code
+		}
+		failureResult := &providerHTTPError{status: resp.StatusCode, detail: sanitizeProviderError(code), diagnostic: diagnostic}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			failureResult.retryAfterAt = providerRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		}

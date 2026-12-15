@@ -18,14 +18,24 @@ import (
 )
 
 func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *testing.T) {
-	for _, completeUsage := range []bool{true, false} {
-		t.Run(fmt.Sprintf("upstream_usage_complete_%t", completeUsage), func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		usage         string
+		missingInput  bool
+		missingOutput bool
+	}{
+		{name: "complete_usage", usage: `{"input_video_duration":2.375,"output_video_duration":7.25,"duration":9.625}`},
+		{name: "missing_input", usage: `{"output_video_duration":7.25,"duration":9.625}`, missingInput: true},
+		{name: "missing_output", usage: `{"input_video_duration":2.375,"duration":9.625}`, missingOutput: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
 			ctx := t.Context()
 			const base = "https://tokon.tech"
 			const taskID = "task-happywan-worker"
-			const queryPath = base + "/api/v3/contents/generations/tasks/" + taskID
-			const resultURL = base + "/v1/videos/" + taskID + "/content"
+			const submitURL = base + "/api/v1/services/aigc/video-generation/video-synthesis"
+			const queryPath = base + "/api/v1/tasks/" + taskID
+			const resultURL = "https://cdn.tokon.tech/happywan-worker.mp4?signature=fixture"
 			const key = "happywan-eight-fixture"
 			const inputMilliseconds, outputMilliseconds = 2_375, 7_250
 			provider, err := f.s.Repo.Store.CreateUpstreamProvider(ctx, store.CreateUpstreamProviderInput{
@@ -82,32 +92,40 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 			}
 			var submits, polls, downloads int
 			client := &http.Client{Transport: referenceTransport(func(r *http.Request) (*http.Response, error) {
-				if got := r.Header.Get("Authorization"); got != "Bearer "+key {
+				wantAuthorization := "Bearer " + key
+				if r.URL.String() == resultURL {
+					wantAuthorization = ""
+				}
+				if got := r.Header.Get("Authorization"); got != wantAuthorization {
 					t.Fatalf("unexpected HappyWan authorization %q", got)
 				}
 				response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
 				switch r.Method + " " + r.URL.String() {
-				case "POST " + base + "/api/v3/contents/generations/tasks":
+				case "POST " + submitURL:
 					submits++
-					var body struct {
-						Duration int `json:"duration"`
-						Content  []struct {
-							Role     string               `json:"role"`
-							VideoURL struct{ URL string } `json:"video_url"`
-						} `json:"content"`
+					if r.Header.Get("X-DashScope-Async") != "enable" {
+						t.Fatal("submission must explicitly enable asynchronous execution")
 					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Duration != 8 || len(body.Content) != 2 ||
-						body.Content[1].Role != "reference_video" || !strings.Contains(body.Content[1].VideoURL.URL, "/"+asset.ID+"?") {
+					var body struct {
+						Input struct {
+							Prompt string `json:"prompt"`
+							Media  []struct {
+								Type string `json:"type"`
+								URL  string `json:"url"`
+							} `json:"media"`
+						} `json:"input"`
+						Parameters struct {
+							Duration int `json:"duration"`
+						} `json:"parameters"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Parameters.Duration != 8 || body.Input.Prompt != "match the reference movement" || len(body.Input.Media) != 1 ||
+						body.Input.Media[0].Type != "reference_video" || !strings.Contains(body.Input.Media[0].URL, "/"+asset.ID+"?") {
 						t.Fatalf("unexpected HappyWan submission: %+v, %v", body, err)
 					}
-					response.Body = io.NopCloser(strings.NewReader(`{"id":"` + taskID + `"}`))
+					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"` + taskID + `","task_status":"PENDING"}}`))
 				case "GET " + queryPath:
 					polls++
-					usage := `{"output_video_duration":7.25}`
-					if completeUsage {
-						usage = `{"input_video_duration":2.375,"output_video_duration":7.25}`
-					}
-					response.Body = io.NopCloser(strings.NewReader(`{"status":"succeeded","usage":` + usage + `}`))
+					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"` + taskID + `","task_status":"SUCCEEDED","video_url":"` + resultURL + `"},"usage":` + tc.usage + `}`))
 				case "GET " + resultURL:
 					downloads++
 					response.Header.Set("Content-Type", "video/mp4")
@@ -117,6 +135,7 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 				}
 				return response, nil
 			})}
+			f.s.Blobs.Client = client
 			f.s.Provider = func(_ context.Context, frozen Model) (Provider, error) {
 				if frozen.ProviderID != provider.ID {
 					return Provider{}, fmt.Errorf("unexpected frozen channel %s", frozen.ProviderID)
@@ -147,7 +166,7 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 			if shot.OutputAssetID == "" || shot.VideoTaskID != taskID || submits != 1 || polls != 1 || downloads != 1 {
 				t.Fatalf("generation did not archive exactly one original video: %+v, submits=%d polls=%d downloads=%d", shot, submits, polls, downloads)
 			}
-			if !completeUsage {
+			if tc.missingInput || tc.missingOutput {
 				if project.Status != "reconciliation_required" || shot.Error != "provider_usage_missing" || project.ChargedMicro != 0 {
 					t.Fatalf("missing usage must preserve the asset without settlement: status=%s, error=%s, charged=%d", project.Status, shot.Error, project.ChargedMicro)
 				}
@@ -158,9 +177,14 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 				input := int64(inputMilliseconds)
 				review := Reconciliation{Version: project.Version, Outcome: "video_usage", Reason: "verified provider duration", InputMilliseconds: &input, OutputMilliseconds: outputMilliseconds}
 				changedEvidence := review
-				changedEvidence.OutputMilliseconds++
+				if tc.missingInput {
+					changedEvidence.OutputMilliseconds++
+				} else {
+					changedInput := input + 1
+					changedEvidence.InputMilliseconds = &changedInput
+				}
 				if _, err := f.s.Reconcile(ctx, f.team, project.ID, changedEvidence); !errors.Is(err, ErrConflict) {
-					t.Fatalf("changing verified output returned %v", err)
+					t.Fatalf("changing verified duration returned %v", err)
 				}
 				if _, err := f.s.Reconcile(ctx, f.team, project.ID, review); err != nil {
 					t.Fatal(err)
