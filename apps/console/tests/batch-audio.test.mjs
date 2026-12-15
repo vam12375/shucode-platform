@@ -71,21 +71,34 @@ test("root separately enables and disables the Ark audio catalog with exact unit
   const select = nodes(render()).find(node => node.type === "Select").props;
   assert.deepEqual(Array.from(select.options, (option) => option.value), ["", "ark"]);
   select.onChange("ark");
-  for (const [name,value] of Object.entries({id:"audio",name:"Test",upstreamModel:"doubao-seed-audio-1-5-261128",priceVersion:"v1",price:"0.00000001",cost:"0"})) {
+  for (const [name,value] of Object.entries({id:"audio",name:"Test",upstreamModel:"doubao-seed-audio-1-5-261128",priceVersion:"v1",price:"1.5",cost:"1"})) {
     control(name).onChange({target:{value}});
   }
   nodes(render()).find(node => node.type === "form").props.onSubmit({preventDefault(){}});
   await new Promise(setImmediate);
   assert.equal(calls[0].headers["If-Match"], '"v0"');
-  assert.deepEqual(JSON.parse(calls[0].body),{id:"audio",name:"Test",providerId:"ark",upstreamModel:"doubao-seed-audio-1-5-261128",priceVersion:"v1",priceMicroPerSecond:1,costMicroPerSecond:0});
+  assert.deepEqual(JSON.parse(calls[0].body),{id:"audio",name:"Test",providerId:"ark",upstreamModel:"doubao-seed-audio-1-5-261128",priceVersion:"v1",priceMicroPerSecond:2500000,costMicroPerSecond:1666667});
   assert.match(messages[0], /Seed Audio/);
+  assert.match(text(render()), /credit \/ 分钟/);
+  assert.match(text(render()), /9(?:\.0+)? credit/);
+  assert.equal(Number(control("price").value),1.5);
+  assert.equal(Number(control("cost").value),1.0000002);
+  for (const [name,value] of Object.entries({price:"0.00000060",cost:"0"})) control(name).onChange({target:{value}});
+  const save = () => nodes(render()).find(node => node.type === "form").props.onSubmit({preventDefault(){}});
+  save();
+  await new Promise(setImmediate);
+  assert.equal(JSON.parse(calls[1].body).priceMicroPerSecond,1);
+  control("price").onChange({target:{value:"0.00000001"}});
+  save();
+  await new Promise(setImmediate);
+  assert.equal(calls.length,2);
   control("disable").onClick();
   const warning = nodes(render()).find(node => node.type === "Notice" && node.props.tone === "stop");
   assert.match(text(warning), /独立音频与批量成片/);
   assert.match(text(warning), /已受理的任务继续按原价结算/);
   control("confirm-disable").onClick();
   await new Promise(setImmediate);
-  assert.equal(calls[1].headers["If-Match"], '"v1"');
-  assert.equal(calls[1].body,"null");
-  assert.match(messages[1], /独立音频与批量成片/);
+  assert.equal(calls[2].headers["If-Match"], '"v2"');
+  assert.equal(calls[2].body,"null");
+  assert.match(messages[2], /独立音频与批量成片/);
 });

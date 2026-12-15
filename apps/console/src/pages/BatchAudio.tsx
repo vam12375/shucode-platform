@@ -28,8 +28,8 @@ const fields = [
   ["name", "公开名称"],
   ["upstreamModel", "上游模型版本"],
   ["priceVersion", "价格版本"],
-  ["price", "售价（credit / 秒）"],
-  ["cost", "成本（credit / 秒）"],
+  ["price", "售价（credit / 分钟）"],
+  ["cost", "成本（credit / 分钟）"],
 ] as const;
 
 function draft(value?: AudioConfig) {
@@ -39,13 +39,21 @@ function draft(value?: AudioConfig) {
     providerId: value?.providerId ?? "",
     upstreamModel: value?.upstreamModel ?? "doubao-seed-audio-1-5-261128",
     priceVersion: value?.priceVersion ?? "",
-    price: value ? formatMicroCredits(value.priceMicroPerSecond) : "",
-    cost: value ? formatMicroCredits(value.costMicroPerSecond) : "",
+    price: value ? formatMicroCredits(value.priceMicroPerSecond * 60) : "",
+    cost: value ? formatMicroCredits(value.costMicroPerSecond * 60) : "",
   };
 }
 
-function micro(value: string) {
-  return /^\d+(?:\.\d{1,8})?$/.test(value) ? parseCreditsToMicro(value) : NaN;
+// 供应商公布分钟价，网关和存量配置使用秒价。只在表单边界换算，避免将分钟价直接乘以秒数。
+function perSecond(value: string) {
+  if (!/^\d+(?:\.\d{1,8})?$/.test(value) || Number(value) > 6000) return NaN;
+  const minute = parseCreditsToMicro(value);
+  const second = Math.round(minute / 60);
+  return minute > 0 && !second ? NaN : second;
+}
+
+function effectiveRate(second: number) {
+  return Number.isFinite(second) ? Number(formatMicroCredits(second * 60)) : "—";
 }
 
 function readVersion(response: Response) {
@@ -86,8 +94,8 @@ export function BatchAudio({ providers }: { providers: Provider[] }) {
   }, [load]);
 
   const candidates = providers.filter((item) => item.enabled && /\/api\/v3\/*$/.test(item.baseUrl));
-  const price = micro(form.price);
-  const cost = micro(form.cost);
+  const price = perSecond(form.price);
+  const cost = perSecond(form.cost);
   const validPrice = price > 0 && price * 360 <= 1000 * MICRO_CREDITS_PER_CREDIT;
   const save = async (disable = false) => {
     if (!version || busy) return;
@@ -98,7 +106,7 @@ export function BatchAudio({ providers }: { providers: Provider[] }) {
         return;
       }
       if (!validPrice || !(cost >= 0 && cost <= 100 * MICRO_CREDITS_PER_CREDIT)) {
-        setError("单价最多保留 8 位小数，售价须大于 0，360 秒报价不能超过 1000 credit。每秒成本需在 0 到 100 credit 之间。");
+        setError("单价最多保留 8 位小数，售价须大于 0，360 秒报价不能超过 1000 credit。每分钟成本需在 0 到 6000 credit 之间，非零单价换算为每秒后不能为零。");
         return;
       }
       config = {
@@ -137,7 +145,7 @@ export function BatchAudio({ providers }: { providers: Provider[] }) {
       </div>
       <div className="pane-b">
         <p className="readout">独立音频与批量成片共用 Seed Audio 的供应商、模型和定价。独立音频通过 <code>GET /api/v1/media/audio/catalog</code> 查询可用模型。</p>
-        <p className="readout">每次生成一条 WAV，按供应商返回的原始时长计费。限定模型的团队还需在消费策略的模型白名单中勾选 Seed Audio。</p>
+        <p className="readout">此处按分钟填写售价和成本。已有定价按原秒价折算显示，保存前请核对。每次生成一条 WAV，按供应商返回的原始时长计费。限定模型的团队还需在消费策略的模型白名单中勾选 Seed Audio。</p>
         {!candidates.length ? <Notice k="缺少可用渠道" action={{ href: "#/providers", label: "配置供应商" }}>
           请先启用支持文生音频的 Ark 供应商，API 前缀需以 /api/v3 结尾。
         </Notice> : null}
@@ -159,7 +167,8 @@ export function BatchAudio({ providers }: { providers: Provider[] }) {
               </label>
             ))}
           </div>
-          <p className="readout">单条 360 秒授权上限为 {validPrice ? formatMicroCredits(price * 360) : "—"} credit，实际时长由模型决定。</p>
+          <p className="readout">实际售价 {effectiveRate(price)} credit / 分钟，成本 {effectiveRate(cost)} credit / 分钟。每秒单价保留 8 位小数。</p>
+          <p className="readout">单条 6 分钟（360 秒）授权上限为 {validPrice ? Number(formatMicroCredits(price * 360)) : "—"} credit，实际时长由模型决定。</p>
           {confirmDisable ? <Notice tone="stop">停用会清除 Seed Audio 配置。独立音频与批量成片均无法用此模型新建音频任务。已受理的任务继续按原价结算。</Notice> : null}
           <div className="form-row">
             {confirmDisable ? <>
@@ -167,7 +176,7 @@ export function BatchAudio({ providers }: { providers: Provider[] }) {
               <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setConfirmDisable(false)}>取消</button>
             </> : <>
               <button className="btn" type="submit" disabled={locked || !candidates.length}>保存 Seed Audio 配置</button>
-              {saved ? <button className="btn btn-ghost" type="button" name="disable" disabled={locked} onClick={() => setConfirmDisable(true)}>停用 Seed Audio</button> : null}
+              {saved ? <button className="btn btn-ghost" type="button" name="disable" disabled={locked} onClick={() => { setError(""); setConfirmDisable(true); }}>停用 Seed Audio</button> : null}
             </>}
             <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => void load()}>重新读取</button>
           </div>
