@@ -15,7 +15,14 @@ import { toastErr, toastOk } from "../components/Feedback.js";
 import { Glyph, PageTitle } from "../components/Icon.js";
 import { Select } from "../components/Select.js";
 import { Chip, Notice } from "../components/StatusChip.js";
-import { TOKON_HAPPYWAN_GROUPS } from "../tokon-happywan.js";
+import {
+  isTokonHappyWan,
+  TOKON_HAPPYWAN_GROUPS,
+  TOKON_HAPPYWAN_MAX_DURATION,
+  TOKON_HAPPYWAN_PRESETS,
+  TOKON_HAPPYWAN_RESOLUTIONS,
+  tokonHappyWanPreset,
+} from "../tokon-happywan.js";
 import { BatchAudio } from "./BatchAudio.js";
 import { MediaReconciliation } from "./MediaReconciliation.js";
 import { ReferencePricing } from "./ReferencePricing.js";
@@ -45,10 +52,7 @@ const TOKENEASY_SEEDANCE_25_FLASH_MODEL = "doubao-seedance-2-5-flash";
 const TOKON_SEEDANCE_25_FLASH_MODEL = "seedance-2.5-flash";
 const TOKON_SEEDANCE_25_FLASH_PROVIDER = "Tokon Seedance9折Neptune Flash";
 const TOKON_BASE_URLS = ["https://tokon.tech", "https://tokon.tech/v1", "https://tokon.tech/api/v3"];
-const TOKON_HAPPYWAN_MODEL = "happywan";
 const TOKON_HAPPYWAN_PROVIDERS = TOKON_HAPPYWAN_GROUPS.map((group) => group.providerName);
-const TOKON_HAPPYWAN_RESOLUTIONS = ["480p", "720p", "1080p"];
-const TOKON_HAPPYWAN_MAX_DURATION = 45;
 const TOKON_SEEDREAM_50_PROVIDER = "Tokon 7折Seedream";
 const TOKON_SEEDREAM_55_PROVIDER = "Tokon 8.5折Seedream 5.5";
 const TOKON_SEEDREAM_RESOLUTIONS = ["1K", "1.5K", "2K"];
@@ -60,10 +64,6 @@ const TOKON_SEEDREAM_IMAGE_MODELS = new Map([
 
 function isTokonSeedreamProvider(provider: ProviderOption, name: string): boolean {
   return provider.name === name && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, ""));
-}
-
-function isTokonHappyWan(upstreamModel: string): boolean {
-  return upstreamModel.trim() === TOKON_HAPPYWAN_MODEL;
 }
 
 function isTokonHappyWanProvider(provider: ProviderOption, name: string): boolean {
@@ -205,26 +205,6 @@ const TOKON_SEEDANCE_PRESETS = {
     ],
   },
 } as const;
-
-const TOKON_HAPPYWAN_PRICES = ["0.30", "0.60", "1.20"];
-const TOKON_HAPPYWAN_PRESETS = TOKON_HAPPYWAN_GROUPS.map((group) => ({
-  ...group,
-  name: `Tokon HappyWan ${group.label}`,
-  upstreamModel: TOKON_HAPPYWAN_MODEL,
-  billingUnit: "second",
-  minDuration: 2,
-  maxDuration: TOKON_HAPPYWAN_MAX_DURATION,
-  tiers: TOKON_HAPPYWAN_RESOLUTIONS.map((resolution, index) => ({
-    id: `tokon-happywan-${group.key}-${resolution}`,
-    resolution,
-    costCredits: group.costs[index],
-    priceCredits: TOKON_HAPPYWAN_PRICES[index],
-  })),
-}));
-
-function tokonHappyWanGroup(id: string) {
-  return TOKON_HAPPYWAN_PRESETS.find((preset) => preset.tiers.some((tier) => tier.id === id.trim()));
-}
 
 function tokonHappyWanReference(): NonNullable<MediaModelDraft["videoReference"]> {
   return {
@@ -1063,14 +1043,14 @@ function tierProblem(
   if (!upstreamModel) return `「${label}」缺少上游模型 ID。`;
   const adapter = draft.adapter ?? "ark";
   const tokonSeedream = TOKON_SEEDREAM_IMAGE_MODELS.get(upstreamModel);
+  const happyWan = adapter === "tokon-happywan" ? tokonHappyWanPreset(modelID) : undefined;
   if (adapter === "tokon-happywan") {
-    const group = tokonHappyWanGroup(modelID);
-    if (!group || !isTokonHappyWan(upstreamModel) || draft.kind !== "video" || !isTokonHappyWanProvider(provider, group.providerName)) {
-      return `「${label}」需要使用 happywan 和对应折扣分组的 Tokon 渠道。`;
+    if (!happyWan || upstreamModel !== happyWan.upstreamModel || draft.kind !== "video" || !isTokonHappyWanProvider(provider, happyWan.providerName)) {
+      return `「${label}」需要使用与档位 ID 对应的 HappyWan 型号及对应折扣分组的 Tokon 渠道。`;
     }
     if (draft.routes?.length) return `「${label}」使用专用上游渠道，请从目录 JSON 移除 routes 配置。`;
     if (draft.billingUnit !== "second") return `「${label}」Tokon HappyWan 按输出秒计费。`;
-    if (draft.resolutions.length !== 1 || !group.tiers.some((tier) => tier.id === modelID && tier.resolution === draft.resolutions[0])) {
+    if (draft.resolutions.length !== 1 || !happyWan.tiers.some((tier) => tier.id === modelID && tier.resolution === draft.resolutions[0])) {
       return `「${label}」Tokon HappyWan 的分辨率须与档位 ID 对应（480p、720p 或 1080p）。`;
     }
     if (draft.videoReference?.enabled) {
@@ -1239,15 +1219,16 @@ function tierProblem(
     return `「${label}」只有按次计费模型可以配置时长分档。`;
   }
   if (draft.kind === "video") {
-    const maxAllowedDuration = isTokonHappyWanAdapter(draft) ? TOKON_HAPPYWAN_MAX_DURATION : 30;
+    const minAllowedDuration = happyWan?.minDuration ?? 2;
+    const maxAllowedDuration = happyWan ? TOKON_HAPPYWAN_MAX_DURATION : 30;
     if (draft.resolutions.length === 0) return `「${label}」至少选择一个分辨率。`;
     if (
       draft.legacyDurations !== undefined &&
       (draft.legacyDurations.length === 0 ||
         draft.legacyDurations.some(
-          (duration) => !Number.isInteger(duration) || duration < 2 || duration > maxAllowedDuration,
+          (duration) => !Number.isInteger(duration) || duration < minAllowedDuration || duration > maxAllowedDuration,
         ))
-    ) return `「${label}」旧枚举时长必须为 2–${maxAllowedDuration} 秒的整数。`;
+    ) return `「${label}」旧枚举时长必须为 ${minAllowedDuration}–${maxAllowedDuration} 秒的整数。`;
     const min = draft.minDuration.trim();
     const max = draft.maxDuration.trim();
     if (!/^\d+$/.test(min) || !/^\d+$/.test(max)) {
@@ -1255,8 +1236,8 @@ function tierProblem(
     }
     const minDuration = Number(min);
     const maxDuration = Number(max);
-    if (minDuration < 2 || maxDuration > maxAllowedDuration || minDuration > maxDuration) {
-      return `「${label}」镜头时长区间需在 2–${maxAllowedDuration} 秒内，且起始不大于结束。`;
+    if (minDuration < minAllowedDuration || maxDuration > maxAllowedDuration || minDuration > maxDuration) {
+      return `「${label}」镜头时长区间需在 ${minAllowedDuration}–${maxAllowedDuration} 秒内，且起始不大于结束。`;
     }
     if (draft.billingUnit === "request" && draft.requestPriceTiers?.length) {
       let previousMax = 0;
@@ -2142,7 +2123,8 @@ export function MediaModelsPage() {
       toastErr(`请先在「上游供应商」中使用「${preset.providerName}」预设。`, "缺少供应商");
       return;
     }
-    const existingFamily = drafts.find((draft) => draft.providerId === provider.id && isTokonHappyWanAdapter(draft));
+    const existingFamily = drafts.find((draft) => draft.providerId === provider.id &&
+      draft.adapter === "tokon-happywan" && draft.upstreamModel.trim() === preset.upstreamModel);
     const familyId = existingFamily?.familyId ?? nextFamilyId();
     const additions = preset.tiers.filter((tier) => !drafts.some((draft) => draft.id.trim() === tier.id));
     if (!additions.length) {
@@ -2159,7 +2141,7 @@ export function MediaModelsPage() {
       adapter: "tokon-happywan",
       resolutions: [tier.resolution],
       minDuration: String(preset.minDuration),
-      maxDuration: String(preset.maxDuration),
+      maxDuration: String(TOKON_HAPPYWAN_MAX_DURATION),
       billingUnit: "second",
       costCredits: tier.costCredits,
       priceCredits: tier.priceCredits,
@@ -2168,8 +2150,8 @@ export function MediaModelsPage() {
       ...(existingFamily ? sharedConfiguration(existingFamily) : {}),
       videoReference: existingFamily && !existingFamily.videoReference?.enabled ? undefined : {
         ...(existingFamily?.videoReference ?? tokonHappyWanReference()),
-        costCredits: tier.costCredits,
-        priceCredits: tier.priceCredits,
+        costCredits: tier.inputCostCredits,
+        priceCredits: tier.inputPriceCredits,
       },
     }))]);
     setDirty(true);
@@ -2517,7 +2499,7 @@ export function MediaModelsPage() {
     },
     ...TOKON_HAPPYWAN_PRESETS.map((preset) => ({
       label: preset.name,
-      title: `添加 ${preset.providerName} 的 480p / 720p / 1080p 档位，参考视频和成片分别按秒计费`,
+      title: `添加 ${preset.name} 的 480p / 720p / 1080p 档位，参考视频和成片分别按秒计费`,
       run: () => addHappyWanModels(preset),
     })),
     {
@@ -2816,11 +2798,11 @@ export function MediaModelsPage() {
                   const summary = summaries.get(family.id);
                   const lead = summary?.tiers[0];
                   const seedreamGroup = lead?.tokonSeedream ? TOKON_SEEDREAM_IMAGE_MODELS.get(lead.upstreamModel)?.provider : undefined;
-                  const happyWanGroup = lead && isTokonHappyWanAdapter(lead) ? tokonHappyWanGroup(lead.id) : undefined;
+                  const happyWan = lead && isTokonHappyWanAdapter(lead) ? tokonHappyWanPreset(lead.id) : undefined;
                   const matchingProviders = seedreamGroup
                     ? providers.filter((provider) => isTokonSeedreamProvider(provider, seedreamGroup)).map((provider) => provider.id)
-                    : happyWanGroup
-                      ? providers.filter((provider) => isTokonHappyWanProvider(provider, happyWanGroup.providerName)).map((provider) => provider.id)
+                    : happyWan
+                      ? providers.filter((provider) => isTokonHappyWanProvider(provider, happyWan.providerName)).map((provider) => provider.id)
                       : lead && isTokonSeedance25Flash(lead.upstreamModel) ? [tokonFlashProvider?.id] : undefined;
                   return (
                     <MediaFamilyCard
@@ -3036,6 +3018,7 @@ function MediaFamilyCard({
   const isTokeneasy = lead.adapter === "tokeneasy";
   const tokonFlash = isTokonSeedance25Flash(lead.upstreamModel);
   const tokonHappyWan = isTokonHappyWanAdapter(lead);
+  const happyWan = tokonHappyWan ? tokonHappyWanPreset(lead.id) : undefined;
   const tokonSeedream = lead.tokonSeedream ? TOKON_SEEDREAM_IMAGE_MODELS.get(lead.upstreamModel) : undefined;
   const imagePricing = lead.imagePricing;
   const tokonBudget = tokonSeedream && imagePricing?.outputTiers.length ? previewTokonSeedreamBudget(lead, imagePricing) : undefined;
@@ -3068,7 +3051,7 @@ function MediaFamilyCard({
     lead;
   const maxAllowedDuration = tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : 30;
   const minDuration = Math.max(
-    2,
+    happyWan?.minDuration ?? 2,
     Math.min(maxAllowedDuration, Number.parseInt(lead.minDuration, 10) || DEFAULT_MIN_DURATION),
   );
   const maxDuration = Math.max(
@@ -3318,10 +3301,14 @@ function MediaFamilyCard({
         {isVideo ? (
           <div className="field">
             <span className="field-label">原生音频</span>
-            {minimax || kling || tokonHappyWan ? <span className="readout">由模型决定</span> : <div className="choice-row">
+            {minimax || kling ? <span className="readout">由模型决定</span> : happyWan && !happyWan.audioToggle ? (
+              <span className="readout" aria-label={`模型 ${name} 原生音频`}>始终生成</span>
+            ) : <div className="choice-row">
               <button
                 className={"choice-chip" + (lead.generateAudio ? " selected" : "")}
                 type="button"
+                disabled={busy}
+                aria-label={`模型 ${name} 原生音频`}
                 aria-pressed={lead.generateAudio}
                 title="请求生成原生音频"
                 onClick={() =>
@@ -3331,6 +3318,14 @@ function MediaFamilyCard({
                 生成音频
               </button>
             </div>}
+          </div>
+        ) : null}
+        {happyWan ? (
+          <div className="field">
+            <span className="field-label">尾帧回传</span>
+            <span className="readout" aria-label={`模型 ${name} 尾帧回传`}>
+              {happyWan.returnLastFrame ? "可在画布开启" : "此渠道不回传"}
+            </span>
           </div>
         ) : null}
         <div className="field">

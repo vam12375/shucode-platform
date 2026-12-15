@@ -1493,14 +1493,26 @@ test("Tokon Flash does not use another Tokon group or a similar origin", async (
   assert.equal(nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.disabled, true);
 });
 
-test("HappyWan stages two isolated groups with independently editable input and output rates", async () => {
+test("HappyWan and Prime stage isolated seven- and eight-discount presets with independent rates", async () => {
   const channels = [tokonProvider, happyWanSeven, happyWanEight];
   const f = await mountModels([], channels);
   let tree = clickPreset(f, "Tokon HappyWan 七折");
   tree = clickPreset(f, "Tokon HappyWan 八折", tree);
-  const field = (label) => nodes(tree, (node) => [node.props?.ariaLabel, node.props?.["aria-label"]].includes(`模型 Tokon HappyWan 七折 ${label}`))[0];
-  assert.deepEqual(Array.from(field("上游供应商").props.options, ({ value }) => value), ["", happyWanSeven.id]);
-  assert.equal(field("试算时长").props.max, 45);
+  tree = clickPreset(f, "Tokon HappyWan Prime 七折", tree);
+  tree = clickPreset(f, "Tokon HappyWan Prime 八折", tree);
+  const field = (label, suffix = "七折") => nodes(tree, (node) => [node.props?.ariaLabel, node.props?.["aria-label"]].includes(`模型 Tokon HappyWan ${suffix} ${label}`))[0];
+  for (const suffix of ["七折", "Prime 七折"]) {
+    assert.deepEqual(Array.from(field("上游供应商", suffix).props.options, ({ value }) => value), ["", happyWanSeven.id]);
+    assert.deepEqual([field("试算时长", suffix).props.min, field("试算时长", suffix).props.max], [4, 45]);
+    assert.equal(nodeText(field("原生音频", suffix)), "始终生成");
+    assert.equal(nodeText(field("尾帧回传", suffix)), "此渠道不回传");
+  }
+  for (const suffix of ["八折", "Prime 八折"]) {
+    assert.deepEqual(Array.from(field("上游供应商", suffix).props.options, ({ value }) => value), ["", happyWanEight.id]);
+    assert.deepEqual([field("试算时长", suffix).props.min, field("试算时长", suffix).props.max], [2, 45]);
+    assert.equal(field("原生音频", suffix).props["aria-pressed"], true);
+    assert.equal(nodeText(field("尾帧回传", suffix)), "可在画布开启");
+  }
   assert.equal(field("视频参考图上限").props.max, 50);
   assert.equal(field("视频参考时长上限").props.max, 45);
   assert.equal(field("视频参考 token 售价"), undefined);
@@ -1509,25 +1521,35 @@ test("HappyWan stages two isolated groups with independently editable input and 
   tree = f.render();
   field("视频参考 720p 成本价").props.onChange({ target: { value: "0" } });
   tree = f.render();
+  field("原生音频", "Prime 八折").props.onClick();
+  tree = f.render();
   nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
   await f.settle();
   const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
-  assert.equal(saved.length, 6);
-  for (const [idx, provider] of [happyWanSeven, happyWanEight].entries()) {
-    const rows = saved.filter((tier) => tier.providerId === provider.id);
-    const discount = idx === 0 ? 7 : 8;
-    const costs = idx === 0 ? [21_000_000, 42_000_000, 84_000_000] : [24_000_000, 48_000_000, 96_000_000];
-    assert.deepEqual(rows.map((tier) => [tier.id, tier.costMicro, tier.priceMicro]), ["480p", "720p", "1080p"].map(
-      (res, i) => [`tokon-happywan-${discount}-${res}`, costs[i], [30_000_000, 60_000_000, 120_000_000][i]],
-    ));
-    for (const tier of rows) {
-      assert.deepEqual([tier.adapter, tier.upstreamModel, tier.minDuration, tier.maxDuration, tier.generateAudio], [
-        "tokon-happywan", "happywan", 2, 45, true,
-      ]);
-      const edited = tier.id === "tokon-happywan-7-720p";
+  const standardPrices = [30_000_000, 60_000_000, 120_000_000];
+  const standardSevenCosts = [21_000_000, 42_000_000, 84_000_000];
+  const standardEightCosts = [24_000_000, 48_000_000, 96_000_000];
+  const primeOutputPrices = [45_000_000, 90_000_000, 180_000_000];
+  const primeInputPrices = [27_000_000, 54_000_000, 108_000_000];
+  assert.equal(saved.length, 12);
+  for (const { upstreamModel, discount, outputCosts, outputPrices, inputCosts, inputPrices } of [
+    { upstreamModel: "happywan", discount: 7, outputCosts: standardSevenCosts, outputPrices: standardPrices, inputCosts: [21_000_000, 0, 84_000_000], inputPrices: [30_000_000, 70_000_000, 120_000_000] },
+    { upstreamModel: "happywan", discount: 8, outputCosts: standardEightCosts, outputPrices: standardPrices, inputCosts: standardEightCosts, inputPrices: standardPrices },
+    { upstreamModel: "happywan-prime", discount: 7, outputCosts: [31_500_000, 63_000_000, 126_000_000], outputPrices: primeOutputPrices, inputCosts: [18_900_000, 37_800_000, 75_600_000], inputPrices: primeInputPrices },
+    { upstreamModel: "happywan-prime", discount: 8, outputCosts: [36_000_000, 72_000_000, 144_000_000], outputPrices: primeOutputPrices, inputCosts: [21_600_000, 43_200_000, 86_400_000], inputPrices: primeInputPrices },
+  ]) {
+    const providerId = discount === 7 ? happyWanSeven.id : happyWanEight.id;
+    const rows = saved.filter((tier) => tier.providerId === providerId && tier.upstreamModel === upstreamModel);
+    assert.deepEqual(rows.map((tier) => tier.id), ["480p", "720p", "1080p"].map((res) => `tokon-${upstreamModel}-${discount}-${res}`));
+    assert.deepEqual(rows.map((tier) => tier.costMicro), outputCosts);
+    assert.deepEqual(rows.map((tier) => tier.priceMicro), outputPrices);
+    for (const [index, tier] of rows.entries()) {
+      assert.equal(tier.adapter, "tokon-happywan");
+      assert.deepEqual([tier.minDuration, tier.maxDuration], [discount === 7 ? 4 : 2, 45]);
+      assert.equal(tier.generateAudio, !(upstreamModel === "happywan-prime" && discount === 8));
       assert.deepEqual(tier.videoReference, {
         maxDurationSeconds: 45, maxImages: 50, maxAudioSeconds: 45, inputSecondPricing: true,
-        costMicro: edited ? 0 : tier.costMicro, priceMicro: edited ? 70_000_000 : tier.priceMicro,
+        costMicro: inputCosts[index], priceMicro: inputPrices[index],
         tokenCostMicroPerMillion: 0, tokenPriceMicroPerMillion: 0,
       });
       const [draft] = output.draftsFromJson(JSON.stringify([tier]));
@@ -1537,7 +1559,9 @@ test("HappyWan stages two isolated groups with independently editable input and 
   const draft = output.toDraft(saved[0]);
   assert.match(output.validateDrafts([{ ...draft, providerId: happyWanEight.id }], channels), /对应折扣分组/);
   assert.match(output.validateDrafts([{ ...draft, resolutions: ["1080p"] }], channels), /分辨率须与档位 ID 对应/);
-  assert.match(output.validateDrafts([{ ...draft, maxDuration: "46" }], channels), /2–45 秒/);
+  assert.match(output.validateDrafts([{ ...draft, maxDuration: "46" }], channels), /4–45 秒/);
+  assert.match(output.validateDrafts([{ ...draft, minDuration: "3" }], channels), /4–45 秒/);
+  assert.match(output.validateDrafts([{ ...draft, upstreamModel: "happywan-prime" }], channels), /与档位 ID 对应的 HappyWan 型号/);
   const foreign = await mountModels([], [tokonProvider, { ...happyWanSeven, baseUrl: "https://tokon.tech.example/v1" }]);
   const rejected = clickPreset(foreign, "Tokon HappyWan 七折");
   assert.equal(nodes(rejected, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.disabled, true);

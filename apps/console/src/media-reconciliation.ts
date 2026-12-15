@@ -91,8 +91,7 @@ export function outputSecondsReconciliationProvider(
 }
 
 export function usesTokonHappyWanVideoUsage(project: MediaReconciliationProject): boolean {
-  const model = frozenVideoModel(project);
-  return model?.adapter === "tokon-happywan" && model.upstreamModel === "happywan";
+  return frozenVideoModel(project)?.adapter === "tokon-happywan";
 }
 
 export function hasAsyncImageReconciliation(

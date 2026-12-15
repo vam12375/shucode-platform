@@ -363,34 +363,37 @@ for (const [provider, model] of outputSecondsModels) {
   });
 }
 
-test("HappyWan requires both actual durations including explicit zero without input video", async () => {
-  const project = projectFixture();
-  project.status = "reconciliation_required";
-  project.brief.videoModel = "happywan-sku";
-  project.models = [{ id: "happywan-sku", kind: "video", adapter: "tokon-happywan", upstreamModel: "happywan" }];
-  project.shots = [{ status: "reconciliation_required", stage: "video", error: "provider_usage_missing" }];
-  const ui = await mountProject(project);
-  nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
-  const tree = ui.render();
-  const select = nodes(tree, (node) => node.type === "Select")[0];
-  assert.deepEqual(Array.from(select.props.options, (option) => option.value), ["video_usage"]);
-  const [input, output] = nodes(tree, (node) => node.type === "input");
-  assert.deepEqual([input.props.min, input.props.max, input.props.value], [0, 45000, ""]);
-  assert.deepEqual([output.props.min, output.props.max], [2000, 45000]);
-  const reason = "已核实未使用输入视频";
-  output.props.onChange({ target: { value: "43210" } });
-  nodes(tree, (node) => node.type === "textarea")[0].props.onChange({ target: { value: reason } });
-  const submit = () => nodes(ui.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
-  submit();
-  assert.equal(ui.calls.some(({ options }) => options), false);
-  input.props.onChange({ target: { value: "0" } });
-  submit();
-  await ui.settle();
-  const call = ui.calls.find(({ options }) => options);
-  assert.deepEqual(JSON.parse(call.options.body), {
-    version: 7, shot: 0, outcome: "video_usage", value: "", tokens: 0, inputMilliseconds: 0, outputMilliseconds: 43210, reason,
+for (const upstreamModel of ["happywan", "happywan-prime"]) {
+  test(`${upstreamModel} requires both actual durations including explicit zero without input video`, async () => {
+    const project = projectFixture();
+    project.status = "reconciliation_required";
+    const id = `tokon-${upstreamModel}-8-720p`;
+    project.brief.videoModel = id;
+    project.models = [{ id, kind: "video", adapter: "tokon-happywan", upstreamModel }];
+    project.shots = [{ status: "reconciliation_required", stage: "video", error: "provider_usage_missing" }];
+    const ui = await mountProject(project);
+    nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+    const tree = ui.render();
+    const select = nodes(tree, (node) => node.type === "Select")[0];
+    assert.deepEqual(Array.from(select.props.options, (option) => option.value), ["video_usage"]);
+    const [input, output] = nodes(tree, (node) => node.type === "input");
+    assert.deepEqual([input.props.min, input.props.max, input.props.value], [0, 45000, ""]);
+    assert.deepEqual([output.props.min, output.props.max], [2000, 45000]);
+    const reason = "已核实未使用输入视频";
+    output.props.onChange({ target: { value: "43210" } });
+    nodes(tree, (node) => node.type === "textarea")[0].props.onChange({ target: { value: reason } });
+    const submit = () => nodes(ui.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+    submit();
+    assert.equal(ui.calls.some(({ options }) => options), false);
+    input.props.onChange({ target: { value: "0" } });
+    submit();
+    await ui.settle();
+    const call = ui.calls.find(({ options }) => options);
+    assert.deepEqual(JSON.parse(call.options.body), {
+      version: 7, shot: 0, outcome: "video_usage", value: "", tokens: 0, inputMilliseconds: 0, outputMilliseconds: 43210, reason,
+    });
   });
-});
+}
 
 test("accepted batch audio uses original milliseconds and cannot be closed as unaccepted", async () => {
   const project = projectFixture();
