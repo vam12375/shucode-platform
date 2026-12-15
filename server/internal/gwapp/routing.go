@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/routepool"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 	"github.com/vam12375/shucode-platform/server/internal/upstreamurl"
@@ -43,6 +44,9 @@ func providerFamily(protocol store.UpstreamProtocol) string {
 }
 
 func providerCompatible(provider *store.UpstreamProviderRecord, spec protocolSpec) (bool, string) {
+	if media.IsTokonHappyWanProviderName(provider.Name) {
+		return false, "供应商仅用于 Tokon HappyWan 视频生成"
+	}
 	if providerFamily(provider.Protocol) != spec.family {
 		return false, "上游协议（" + string(provider.Protocol) + "）与请求协议（" + spec.family + "）不一致"
 	}
@@ -262,7 +266,7 @@ func probeAutoDisabledProviders(ctx context.Context, deps Deps) {
 	}
 	for i := range providers {
 		provider := providers[i]
-		if provider.Enabled || provider.DisabledMode != "auto" {
+		if provider.Enabled || provider.DisabledMode != "auto" || media.IsTokonHappyWanProviderName(provider.Name) {
 			continue
 		}
 		apiKey, err := decryptProviderKey(deps, &provider)

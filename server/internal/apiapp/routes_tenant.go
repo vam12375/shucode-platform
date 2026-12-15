@@ -380,8 +380,14 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 		for _, model := range models {
 			available = append(available, gin.H{"modelId": model.ModelID, "displayName": store.ModelDisplayName(model.ModelID, model.DisplayName)})
 		}
+		mediaOptions, err := tenantMediaPolicy(c.Request.Context(), deps, policy.AllowedModelIDs)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		available = append(available, mediaOptions.options...)
 		c.JSON(200, okData(gin.H{"teamId": policy.TeamID, "dailyBudgetCredits": policy.DailyBudgetCredits,
-			"monthlyBudgetCredits": policy.MonthlyBudgetCredits, "allowedModelIds": policy.AllowedModelIDs, "budgetAlertPercent": policy.BudgetAlertPercent,
+			"monthlyBudgetCredits": policy.MonthlyBudgetCredits, "allowedModelIds": mediaOptions.publicIDs(policy.AllowedModelIDs), "budgetAlertPercent": policy.BudgetAlertPercent,
 			"rpmLimit": policy.RPMLimit, "tpmLimit": policy.TPMLimit, "concurrencyLimit": policy.ConcurrencyLimit,
 			"revision": policy.Revision, "updatedAt": isoString(policy.UpdatedAt), "availableModels": available}))
 	})
@@ -421,6 +427,11 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 		}
 		if policy.Revision != expected {
 			c.JSON(409, fail(409, "团队消费策略已更新，请核对最新配置"))
+			return
+		}
+		mediaOptions, err := tenantMediaPolicy(ctx, deps, policy.AllowedModelIDs)
+		if err != nil {
+			internalError(c, deps, err)
 			return
 		}
 		fields := []string{}
@@ -470,7 +481,9 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 				seen := map[string]bool{}
 				for _, item := range items {
 					id, valid := item.(string)
-					if !valid || !known[id] {
+					if mediaID, ok := mediaOptions.internal[id]; ok {
+						id = mediaID
+					} else if !valid || !known[id] {
 						c.JSON(400, fail(400, "模型白名单包含未知模型"))
 						return
 					}
@@ -508,6 +521,7 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 		}
 		writeTeamAudit(ctx, deps, actor, policy.TeamID, "policy.update", "team", policy.TeamID, map[string]any{"fields": fields})
 		deps.ConfigEvents.Emit(events.DomainTeams)
+		updated.AllowedModelIDs = mediaOptions.publicIDs(updated.AllowedModelIDs)
 		c.JSON(200, okData(updated))
 	})
 	group.GET("/teams/:id/canvas-tool-policy", func(c *gin.Context) {

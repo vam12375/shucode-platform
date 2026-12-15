@@ -11,6 +11,7 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/contracts"
 	"github.com/vam12375/shucode-platform/server/internal/crypto"
 	"github.com/vam12375/shucode-platform/server/internal/events"
+	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/pricing"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
@@ -1177,6 +1178,15 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 				return
 			}
 			providerID = parsed
+			provider, err := deps.Store.GetUpstreamProvider(ctx, providerID)
+			if err != nil {
+				internalError(c, deps, err)
+				return
+			}
+			if provider != nil && media.IsTokonHappyWanProviderName(provider.Name) {
+				c.JSON(400, fail(400, "Tokon HappyWan 专用渠道不能绑定到网关模型"))
+				return
+			}
 		}
 		model, err := deps.Store.UpsertModel(ctx, store.UpsertModelInput{
 			ModelID: c.Param("modelId"), DisplayName: displayName,
@@ -1224,6 +1234,10 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 		}
 		if provider == nil {
 			c.JSON(404, fail(404, "供应商不存在"))
+			return
+		}
+		if media.IsTokonHappyWanProviderName(provider.Name) {
+			c.JSON(400, fail(400, "Tokon HappyWan 专用渠道不能导入网关模型"))
 			return
 		}
 		requested := make([]string, 0, len(rawIDs))

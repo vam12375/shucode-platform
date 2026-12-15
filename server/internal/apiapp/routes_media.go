@@ -82,7 +82,7 @@ func NewMediaService(deps *Deps) *media.Service {
 		if m.IsTokonSeedance25Flash() && !media.TokonSeedance25FlashProviderAvailable(p) {
 			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
 		}
-		if !media.TokonSeedreamProviderAvailable(m, p) {
+		if !media.TokonSeedreamProviderAvailable(m, p) || !media.TokonHappyWanProviderAvailable(m, p) {
 			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
 		}
 		key, e := deps.SecretBox.Decrypt(p.APIKeyCiphertext)
@@ -93,7 +93,22 @@ func NewMediaService(deps *Deps) *media.Service {
 		if m.TokonSeedream {
 			baseURL = upstreamurl.TokonOrigin + "/v1"
 		}
-		return media.Provider{BaseURL: baseURL, Key: key, Adapter: m.Adapter, Client: client}, nil
+		if m.IsTokonHappyWan() {
+			baseURL = upstreamurl.TokonOrigin
+		}
+		requestClient := client
+		if m.Kind == "audio" {
+			if !strings.HasSuffix(strings.TrimRight(baseURL, "/"), "/api/v3") || strings.TrimSpace(key) == "" {
+				return media.Provider{}, fmt.Errorf("media_provider_unavailable")
+			}
+			// 文生音频同步返回整段结果，单独设置请求期限，保留原有网络与重定向约束并给租约留出落盘时间。
+			timeout := 8 * time.Minute
+			if p.TimeoutMs > 0 {
+				timeout = min(timeout, time.Duration(p.TimeoutMs)*time.Millisecond)
+			}
+			requestClient = &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Jar: client.Jar, Timeout: timeout}
+		}
+		return media.Provider{BaseURL: baseURL, Key: key, Adapter: m.Adapter, Client: requestClient}, nil
 	}
 	return s
 }
@@ -189,6 +204,8 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 	registerMediaSourceRoutes(router, deps)
 	registerCanvasGenerationRoutes(router, deps)
 	registerMediaAgentGenerationRoutes(router, deps)
+	registerBatchGenerationRoutes(router, deps)
+	registerAudioGenerationRoutes(router, deps)
 	// 供应商会用 HEAD 探测参考媒体；复用 GET 验签与资产检查，避免合法媒体被误判为不可达。
 	serveMediaBlob := func(c *gin.Context) {
 		prepareSignedMediaResponse(c)
@@ -239,9 +256,12 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, e)
 			return
 		}
+		canvasVersion := c.GetHeader("X-Mendao-Canvas-Version")
+		happyWanCompatible := canvasVersion == "3"
+		audioOnlyCompatible := happyWanCompatible || canvasVersion == "2"
 		allowed := []media.Model{}
 		for _, model := range models {
-			if store.TeamModelAllowed(policy, model.ID) {
+			if store.TeamModelAllowed(policy, model.ID) && (happyWanCompatible || !model.IsTokonHappyWan()) {
 				allowed = append(allowed, model)
 			}
 		}
@@ -277,10 +297,20 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			if p.Agent != nil || p.TeamID != m.Team.ID {
 				continue
 			}
+			// 旧客户端会整体验证目录及历史。新模型和超出旧画布上限的参数一起按版本下发。
+			if !happyWanCompatible {
+				modelID := p.Brief.VideoModel
+				if p.Canvas != nil {
+					modelID = p.Canvas.ModelID
+				}
+				if model, err := media.FindModel(p.Models, modelID, "video"); err == nil && model.IsTokonHappyWan() {
+					continue
+				}
+			}
 			if p.Canvas != nil {
 				// 旧客户端会因一条纯音频任务拒绝整个概览，已声明新版画布契约的客户端可读取完整历史。
 				canvas := p.Canvas
-				if c.GetHeader("X-Mendao-Canvas-Version") != "2" && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
+				if !audioOnlyCompatible && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
 					continue
 				}
 				view := s.ProjectView(ctx, &p)
@@ -311,9 +341,15 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, media.MaxCanvasVideoBytes+4096)
+		videoLimit := int64(50 << 20)
+		upload := s.UploadCanvasMediaForUser
+		if c.GetHeader("X-Mendao-Canvas-Version") == "3" {
+			videoLimit = media.MaxTokonHappyWanVideoBytes
+			upload = s.UploadExtendedCanvasMediaForUser
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, videoLimit+4096)
 		if e := c.Request.ParseMultipartForm(1 << 20); e != nil {
-			c.JSON(413, fail(413, "素材最大50MB；图片20MB，音频15MB"))
+			c.JSON(413, fail(413, fmt.Sprintf("视频最大 %d MB，图片最大 30 MB，音频最大 15 MB", videoLimit>>20)))
 			return
 		}
 		if c.Request.MultipartForm != nil {
@@ -325,7 +361,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		defer f.Close()
-		asset, e := s.UploadCanvasMediaForUser(c.Request.Context(), m.Team.ID, h.Filename, c.Request.FormValue("product"), f, mediaAssetActor(a, m))
+		asset, e := upload(c.Request.Context(), m.Team.ID, h.Filename, c.Request.FormValue("product"), f, mediaAssetActor(a, m))
 		if e != nil {
 			mediaError(c, deps, e)
 			return
@@ -541,6 +577,10 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 					c.JSON(400, fail(400, "Tokon Seedream 需要显式配置中转并绑定对应分组的渠道"))
 					return
 				}
+				if !media.TokonHappyWanProviderMatches(m, p) {
+					c.JSON(400, fail(400, "Tokon HappyWan 需要绑定对应折扣分组的渠道"))
+					return
+				}
 			}
 		}
 		data, e := json.Marshal(models)
@@ -612,6 +652,10 @@ func mediaCatalogETag(raw []byte) string {
 }
 
 func mediaBody(c *gin.Context, out any) bool {
+	return decodeMediaBody(c, out, "视频参数不合法") && resolveMediaBodyAliases(c, out)
+}
+
+func decodeMediaBody(c *gin.Context, out any, message string) bool {
 	limit := int64(256 << 10)
 	if c.Param("action") == "planning-result" {
 		limit = 1 << 20
@@ -620,14 +664,14 @@ func mediaBody(c *gin.Context, out any) bool {
 	d := json.NewDecoder(c.Request.Body)
 	d.DisallowUnknownFields()
 	if e := d.Decode(out); e != nil {
-		c.JSON(400, fail(400, "视频参数不合法"))
+		c.JSON(400, fail(400, message))
 		return false
 	}
 	if d.Decode(new(any)) != io.EOF {
-		c.JSON(400, fail(400, "视频参数不合法"))
+		c.JSON(400, fail(400, message))
 		return false
 	}
-	return resolveMediaBodyAliases(c, out)
+	return true
 }
 
 func publicMediaModels(models []media.Model) []gin.H {
@@ -698,6 +742,9 @@ func publicMediaModels(models []media.Model) []gin.H {
 				"maxDurationSeconds": m.VideoReference.MaxDurationSeconds,
 				"maxImages":          m.VideoReference.MaxImages,
 				"priceMicro":         m.VideoReference.PriceMicro,
+			}
+			if m.VideoReference.InputSecondPricing {
+				reference["inputSecondPricing"] = true
 			}
 			// 可选能力仅在配置后下发，保持旧目录缺字段的wire语义。
 			if m.VideoReference.MaxAudioSeconds > 0 {
