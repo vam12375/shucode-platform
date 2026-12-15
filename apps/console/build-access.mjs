@@ -30,6 +30,37 @@ export function consoleObfuscation() {
   };
 }
 
+// 每个动态入口显式声明权限。先走完公开入口的静态依赖，再走会话和管理入口。
+// 以前按动态导入出现顺序递归，工作台会抢先把公开邀请页共用的组件标成需登录。
+const page = (name) => `src/pages/${name}.tsx`;
+const entries = {
+  public: ["index.html", page("Invite")],
+  session: [
+    "src/App.tsx", "src/components/MfaSettings.tsx",
+    ...["Tenant", "ApiKeys", "Audit", "Devices", "ModelStatus", "Payments", "QuotaRequests", "Usage"].map(page),
+  ],
+  platform: [
+    "src/RootConsole.tsx",
+    ...[
+      "ApiDocs", "ConfigPage", "CreditPackages", "MediaModels", "ModelDisplay", "Models", "Ops", "Org",
+      "Overview", "PaymentConfig", "Pricing", "Providers", "Releases", "TeamDetail", "TemplateLibrary", "UiLibrary",
+    ].map(page),
+  ],
+  setup: [page("RootSetup")],
+};
+const entryAccess = new Map(Object.entries(entries).flatMap(([level, keys]) => keys.map((key) => [key, level])));
+const canLoad = (level, dependency) =>
+  dependency === "public" || dependency === level || (dependency === "session" && level === "platform");
+
+function sourceAccess(id) {
+  // 非入口的页面子组件默认仅平台可读，只有公共登录页和团队图表由更低权限共用。
+  const path = id.replaceAll("\\", "/");
+  const key = path.slice(path.lastIndexOf("/src/") + 1);
+  if (key === page("Login")) return "public";
+  if (key === page("organization-charts")) return "session";
+  return entryAccess.get(key) ?? (/^src\/pages\/.*\.tsx?$/.test(key) ? "platform" : undefined);
+}
+
 // 白名单来自实际构建依赖图，不能把“随机文件名”或前端菜单判断当作授权。
 export function consoleAssetAccess() {
   return {
@@ -39,32 +70,38 @@ export function consoleAssetAccess() {
       const dir = resolve(options.dir);
       const manifest = JSON.parse(await readFile(resolve(dir, ".vite/manifest.json"), "utf8"));
       const files = {};
+      const assign = (file, access) => {
+        if (files[file]) {
+          if (!canLoad(access, files[file])) throw new Error(`Incompatible console asset: ${file}`);
+          return false;
+        }
+        files[file] = access;
+        return true;
+      };
       const visit = (key, access) => {
         const item = manifest[key];
         if (!item) throw new Error(`Missing console entry: ${key}`);
-        if (files[item.file]) return;
-        files[item.file] = access;
-        for (const file of [...(item.css ?? []), ...(item.assets ?? [])]) files[file] ??= access;
+        if (!assign(item.file, access)) return;
+        for (const file of [...(item.css ?? []), ...(item.assets ?? [])]) assign(file, access);
         for (const imported of item.imports ?? []) visit(imported, access);
       };
-      visit("index.html", "public");
-      visit("src/App.tsx", "session");
-      visit("src/RootConsole.tsx", "platform");
-      visit("src/pages/PaymentConfig.tsx", "platform");
-      // 初始化模块仅在部署凭据验证后交付，与已登录的管理会话分开授权。
-      visit("src/pages/RootSetup.tsx", "setup");
+      for (const [key, access] of entryAccess) {
+        visit(key, access);
+        if (files[manifest[key].file] !== access) throw new Error(`Incorrect console entry access: ${key}`);
+      }
       for (const [key, item] of Object.entries(manifest)) {
-        if (!files[item.file]) throw new Error(`Unclassified console asset: ${key}`);
+        if (!files[item.file] || (item.isDynamicEntry && !entryAccess.has(key))) {
+          throw new Error(`Unclassified console asset: ${key}`);
+        }
       }
       for (const chunk of Object.values(bundle)) {
         if (chunk.type !== "chunk") continue;
         const access = files[chunk.fileName];
-        const modules = Object.keys(chunk.modules);
-        if (access === "public" && modules.some((id) => /\/src\/(App|RootConsole)\.tsx$/.test(id) || /\/src\/pages\/(?!Login\.|Invite\.)/.test(id))) {
-          throw new Error("Private console module included in public assets");
-        }
-        if (access === "session" && modules.some((id) => id.endsWith("/src/RootConsole.tsx") || /\/src\/pages\/(?:(ApiDocs|Providers|Pricing|Models|ModelDisplay|MediaModels|Overview|Ops|Org|ConfigPage|PaymentConfig|RootSetup|Releases|CreditPackages|TeamDetail|TemplateLibrary|UiLibrary)\.tsx|apiDocumentation\.ts)$/.test(id))) {
-          throw new Error("Management module included in session assets");
+        for (const id of Object.keys(chunk.modules)) {
+          const required = sourceAccess(id);
+          if (required && !canLoad(access, required)) {
+            throw new Error(`Console module ${id} cannot be included in ${access} assets`);
+          }
         }
       }
       files["favicon.png"] = "public";

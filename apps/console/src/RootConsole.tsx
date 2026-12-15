@@ -1,23 +1,23 @@
-import type { ReactNode } from "react";
+import { lazy, useEffect, type ReactNode } from "react";
 import { Activity, BookOpen, Boxes, ChartColumn, Clapperboard, HandCoins, HeartPulse, KeyRound, LayoutDashboard, LayoutGrid, LayoutTemplate, PackageCheck, Palette, Plug, ScrollText, SlidersHorizontal, Smartphone, Tags, Users } from "lucide-react";
 import { Glyph } from "./components/Icon.js";
 import type { NavGroup } from "./navigation.js";
-import { ApiDocumentationPage } from "./pages/ApiDocs.js";
-import { ConfigPage } from "./pages/ConfigPage.js";
-import { ModelsPage } from "./pages/Models.js";
-import { ModelDisplayPage } from "./pages/ModelDisplay.js";
-import { MediaModelsPage } from "./pages/MediaModels.js";
-import { ModelStatusPage } from "./pages/ModelStatus.js";
-import { OpsPage } from "./pages/Ops.js";
-import { OverviewPage } from "./pages/Overview.js";
-import { OrgPage } from "./pages/Org.js";
-import { CreditPackagesPage } from "./pages/CreditPackages.js";
-import { PricingPage } from "./pages/Pricing.js";
-import { ProvidersPage } from "./pages/Providers.js";
-import { ReleasesPage } from "./pages/Releases.js";
-import { TeamDetailPage } from "./pages/TeamDetail.js";
-import { TemplateLibraryPage } from "./pages/TemplateLibrary.js";
-import { UiLibraryPage } from "./pages/UiLibrary.js";
+
+const ApiDocumentationPage = lazy(() => import("./pages/ApiDocs.js").then(({ ApiDocumentationPage }) => ({ default: ApiDocumentationPage })));
+const ConfigPage = lazy(() => import("./pages/ConfigPage.js").then(({ ConfigPage }) => ({ default: ConfigPage })));
+const ModelsPage = lazy(() => import("./pages/Models.js").then(({ ModelsPage }) => ({ default: ModelsPage })));
+const ModelDisplayPage = lazy(() => import("./pages/ModelDisplay.js").then(({ ModelDisplayPage }) => ({ default: ModelDisplayPage })));
+const MediaModelsPage = lazy(() => import("./pages/MediaModels.js").then(({ MediaModelsPage }) => ({ default: MediaModelsPage })));
+const OpsPage = lazy(() => import("./pages/Ops.js").then(({ OpsPage }) => ({ default: OpsPage })));
+const OverviewPage = lazy(() => import("./pages/Overview.js").then(({ OverviewPage }) => ({ default: OverviewPage })));
+const OrgPage = lazy(() => import("./pages/Org.js").then(({ OrgPage }) => ({ default: OrgPage })));
+const CreditPackagesPage = lazy(() => import("./pages/CreditPackages.js").then(({ CreditPackagesPage }) => ({ default: CreditPackagesPage })));
+const PricingPage = lazy(() => import("./pages/Pricing.js").then(({ PricingPage }) => ({ default: PricingPage })));
+const ProvidersPage = lazy(() => import("./pages/Providers.js").then(({ ProvidersPage }) => ({ default: ProvidersPage })));
+const ReleasesPage = lazy(() => import("./pages/Releases.js").then(({ ReleasesPage }) => ({ default: ReleasesPage })));
+const TeamDetailPage = lazy(() => import("./pages/TeamDetail.js").then(({ TeamDetailPage }) => ({ default: TeamDetailPage })));
+const TemplateLibraryPage = lazy(() => import("./pages/TemplateLibrary.js").then(({ TemplateLibraryPage }) => ({ default: TemplateLibraryPage })));
+const UiLibraryPage = lazy(() => import("./pages/UiLibrary.js").then(({ UiLibraryPage }) => ({ default: UiLibraryPage })));
 
 const NAV_GROUPS = [
   { label: "总览", items: [{ path: "/overview", label: "总览", icon: LayoutDashboard }] },
@@ -62,13 +62,15 @@ const NAV_GROUPS = [
 ] satisfies NavGroup[];
 
 
-export default function RootConsole({ section, param, userId, page, children }: {
+export default function RootConsole({ section, param, userId, page, onMount, children }: {
   section: string;
   param: string;
   userId: string;
   page: ReactNode;
+  onMount: () => () => void;
   children: (groups: NavGroup[], page: ReactNode, referenceNav: ReactNode) => ReactNode;
 }) {
+  useEffect(onMount, [onMount]);
   switch (section) {
     case "overview": page = <OverviewPage />; break;
     case "credit-packages": page = <CreditPackagesPage />; break;
@@ -80,7 +82,6 @@ export default function RootConsole({ section, param, userId, page, children }: 
     case "providers": page = <ProvidersPage />; break;
     case "config": page = <ConfigPage />; break;
     case "ops": page = <OpsPage />; break;
-    case "model-status": page = <ModelStatusPage />; break;
     case "template-library": page = <TemplateLibraryPage />; break;
     case "ui": page = <UiLibraryPage />; break;
     case "api-docs": page = <ApiDocumentationPage endpointId={param} />; break;

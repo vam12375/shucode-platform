@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, lazy, Suspense, type ReactNode } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Boxes, Building2, ChartColumn, HandCoins, HeartPulse, KeyRound, ScrollText, Settings2, ShieldCheck, Smartphone, UserCog, Users } from "lucide-react";
-import { api, navigate, setApiTeamScope } from "./api.js";
+import { api, navigate, setApiTeamScope, sharedGet } from "./api.js";
 import { AuthProvider } from "./auth.js";
 import {
   isTeamManager,
@@ -11,22 +11,24 @@ import {
   type Membership,
   type SessionData,
 } from "./permissions.js";
-import { CatalogPage, ProfilePage, TenantPage } from "./pages/Tenant.js";
 import { Notice } from "./components/StatusChip.js";
 import { DialogHost, ToastHost } from "./components/Feedback.js";
-import { MfaSettings } from "./components/MfaSettings.js";
 import { ConsoleDock } from "./components/ConsoleDock.js";
 import { PolarAuthBrand, PolarAuthFrame } from "./components/PolarAuth.js";
-import { ApiKeysPage } from "./pages/ApiKeys.js";
-import { AuditPage } from "./pages/Audit.js";
-import { DevicesPage } from "./pages/Devices.js";
-import { InvitePage } from "./pages/Invite.js";
-import { ModelStatusPage } from "./pages/ModelStatus.js";
 import type { NavGroup } from "./navigation.js";
 
-import { PaymentsPage } from "./pages/Payments.js";
-import { QuotaRequestsPage } from "./pages/QuotaRequests.js";
-import { UsagePage } from "./pages/Usage.js";
+const InvitePage = lazy(() => import("./pages/Invite.js").then(({ InvitePage }) => ({ default: InvitePage })));
+const CatalogPage = lazy(() => import("./pages/Tenant.js").then(({ CatalogPage }) => ({ default: CatalogPage })));
+const ProfilePage = lazy(() => import("./pages/Tenant.js").then(({ ProfilePage }) => ({ default: ProfilePage })));
+const TenantPage = lazy(() => import("./pages/Tenant.js").then(({ TenantPage }) => ({ default: TenantPage })));
+const MfaSettings = lazy(() => import("./components/MfaSettings.js").then(({ MfaSettings }) => ({ default: MfaSettings })));
+const ApiKeysPage = lazy(() => import("./pages/ApiKeys.js").then(({ ApiKeysPage }) => ({ default: ApiKeysPage })));
+const AuditPage = lazy(() => import("./pages/Audit.js").then(({ AuditPage }) => ({ default: AuditPage })));
+const DevicesPage = lazy(() => import("./pages/Devices.js").then(({ DevicesPage }) => ({ default: DevicesPage })));
+const ModelStatusPage = lazy(() => import("./pages/ModelStatus.js").then(({ ModelStatusPage }) => ({ default: ModelStatusPage })));
+const PaymentsPage = lazy(() => import("./pages/Payments.js").then(({ PaymentsPage }) => ({ default: PaymentsPage })));
+const QuotaRequestsPage = lazy(() => import("./pages/QuotaRequests.js").then(({ QuotaRequestsPage }) => ({ default: QuotaRequestsPage })));
+const UsagePage = lazy(() => import("./pages/Usage.js").then(({ UsagePage }) => ({ default: UsagePage })));
 
 // 页面隐藏无法阻止下载；独立模块由服务端按 root 会话授权交付。
 const RootConsole = lazy(() => import("./RootConsole.js"));
@@ -71,7 +73,8 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
   const [user, setUser] = useState<AdminUser>(session.user);
   const [memberships, setMemberships] = useState<Membership[]>([]);
   const [platformTeams, setPlatformTeams] = useState<ConsoleTeam[]>([]);
-  const [teamId, setTeamId] = useState("");
+  const [teamId, setTeamId] = useState<string | null>(null);
+  const sessionVersion = useRef(0);
   const [mfaSetupRequired, setMfaSetupRequired] = useState(session.mfaSetupRequired === true);
   const [route, setRoute] = useState(() => normalizeHash(window.location.hash, session.user.platformAccess === true));
   const [ready, setReady] = useState(false);
@@ -81,7 +84,33 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
     window.scrollTo(0, 0);
   }, [route, teamId]);
 
-  const receiveSession = useCallback((data: SessionData) => {
+  const platformController = useRef<AbortController | null>(null);
+  const loadPlatformTeams = useCallback(async (version: number) => {
+    const signal = platformController.current?.signal;
+    if (!signal) return;
+    const result = await sharedGet<{ teams: ConsoleTeam[] }>("/teams", { signal });
+    if (!signal.aborted && version === sessionVersion.current) setPlatformTeams(result.teams);
+  }, []);
+  const mountPlatform = useCallback(() => {
+    // 管理模块是懒加载的。提前取团队可能在页面挂载前就已完成，导致首屏再取一次。
+    const controller = new AbortController();
+    platformController.current = controller;
+    const version = sessionVersion.current;
+    void loadPlatformTeams(version).catch(() => {
+      if (!controller.signal.aborted && version === sessionVersion.current) onSignedOut();
+    });
+    return () => {
+      platformController.current = null;
+      controller.abort();
+    };
+  }, [loadPlatformTeams, onSignedOut]);
+  const receiveSession = useCallback(async (data: SessionData, version: number) => {
+    if (version !== sessionVersion.current) return;
+    // 其他标签页切换账号后，重新挂载整个工作台，避免沿用上一用户的面板和在途请求。
+    if (data.user.id !== session.user.id) {
+      onSignedOut();
+      return;
+    }
     const active = (data.memberships ?? []).filter(
       (item) => !item.memberDisabledAt && !item.team.disabledAt,
     );
@@ -97,22 +126,30 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
     setApiTeamScope(next);
     setMfaSetupRequired(data.mfaSetupRequired === true);
     setUser(data.user);
-  }, []);
-  const refreshSession = useCallback(async () => {
-    const session = await api<SessionData>("/auth/me");
-    receiveSession(session);
-    if (session.user.platformAccess === true && !session.mfaSetupRequired) {
-      const data = await api<{ teams: ConsoleTeam[] }>("/teams");
-      setPlatformTeams(data.teams);
+    if (data.user.platformAccess === true && !data.mfaSetupRequired) {
+      await loadPlatformTeams(version);
+    } else {
+      setPlatformTeams([]);
     }
+  }, [session.user.id, onSignedOut, loadPlatformTeams]);
+  const refreshSession = useCallback(async () => {
+    const version = ++sessionVersion.current;
+    await receiveSession(await sharedGet<SessionData>("/auth/me"), version);
   }, [receiveSession]);
   useEffect(() => {
-    receiveSession(session);
-    void refreshSession().catch(onSignedOut);
-  }, [refreshSession, receiveSession, session, onSignedOut]);
+    // Entry 已核验会话。首次挂载只应用该结果，保留变更后和定时的主动核验。
+    const version = ++sessionVersion.current;
+    void receiveSession(session, version).catch(() => {
+      if (version === sessionVersion.current) onSignedOut();
+    });
+    return () => { sessionVersion.current += 1; };
+  }, [receiveSession, session, onSignedOut]);
 
   useEffect(() => {
-    const onHashChange = () => setRoute(normalizeHash(window.location.hash, user.platformAccess === true));
+    // 切页等待异步分块时保留已显示的导航。切换团队与权限变更仍同步生效。
+    const onHashChange = () => startTransition(() => {
+      setRoute(normalizeHash(window.location.hash, user.platformAccess === true));
+    });
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [user.platformAccess]);
@@ -123,15 +160,19 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
   }, []);
 
   const logout = useCallback(async () => {
+    sessionVersion.current += 1;
+    setTeamId(null);
     await api("/auth/logout", { method: "POST" }).catch(() => {});
     setApiTeamScope("");
-    setTeamId("");
     setMemberships([]);
+    setPlatformTeams([]);
     setMfaSetupRequired(false);
     onSignedOut();
     navigate("/login");
   }, [onSignedOut]);
 
+  // null 表示尚未应用会话，空字符串则可能是合法的全平台范围。
+  if (teamId === null) return <div className="center">加载中…</div>;
   if (mfaSetupRequired) {
     return (
       <AuthProvider
@@ -158,7 +199,9 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
             <p className="readout">
               请先绑定身份验证器，再进入控制台。
             </p>
-            <MfaSettings />
+            <Suspense fallback={<div className="readout">加载中…</div>}>
+              <MfaSettings />
+            </Suspense>
             <button
               className="btn btn-ghost"
               type="button"
@@ -292,17 +335,18 @@ export function App({ session, onSignedOut }: { session: SessionData; onSignedOu
         <a className="skip-link" href="#console-main" onClick={(event) => { event.preventDefault(); document.getElementById("console-main")?.focus(); }}>跳到页面内容</a>
         <ConsoleDock groups={groups} section={section} referenceNav={referenceNav} onSignOut={() => void logout()} />
         <main className="main" id="console-main" tabIndex={-1}>
-          <div className="wrap" key={`${user.id}:${teamId}:${section}`}>
+          <div className="wrap" key={`${user.id}:${teamId}:${canManageTeam}:${section}`}>
             {content}
           </div>
         </main>
       </div>
     </AuthProvider>
   );
+  // 首屏让读数条、团队选择器和当前页一起挂载，否则分块下载期间共享的请求可能已结束。
   return (
     <Suspense fallback={<div className="center">加载中…</div>}>
       {canManagePlatform ? (
-        <RootConsole section={section} param={param} userId={user.id} page={page}>
+        <RootConsole section={section} param={param} userId={user.id} page={page} onMount={mountPlatform}>
           {renderShell}
         </RootConsole>
       ) : renderShell(navGroups, page)}

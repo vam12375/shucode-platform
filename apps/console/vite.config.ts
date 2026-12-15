@@ -23,6 +23,10 @@ export default defineConfig({
     modulePreload: { resolveDependencies: () => [] },
     rolldownOptions: {
       output: {
+        // 合并多页共用的图标，避免每个小图标产生一次单独的鉴权请求。
+        codeSplitting: {
+          groups: [{ name: "icons", test: /node_modules[\\/]lucide-react[\\/]/, minShareCount: 2 }],
+        },
         entryFileNames: "assets/[hash].js",
         chunkFileNames: "assets/[hash].js",
         assetFileNames: "assets/[hash][extname]",

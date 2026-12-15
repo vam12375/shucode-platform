@@ -1,13 +1,13 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, navigate } from "./api.js";
 import { LoginPage } from "./pages/Login.js";
-import { InvitePage } from "./pages/Invite.js";
 import { DialogHost, ToastHost } from "./components/Feedback.js";
 import { PolarAuthBrand, PolarAuthFrame } from "./components/PolarAuth.js";
 import type { SessionData } from "./permissions.js";
 
 // 登录前只交付认证入口；动态模块的文件权限由构建清单与服务端共同执行。
 const Workspace = lazy(() => import("./App.js").then((module) => ({ default: module.App })));
+const InvitePage = lazy(() => import("./pages/Invite.js").then(({ InvitePage }) => ({ default: InvitePage })));
 const Setup = lazy(() => import("./pages/RootSetup.js"));
 const reload = () => window.location.reload();
 
@@ -46,8 +46,10 @@ export function Entry() {
     window.addEventListener("console-session-expired", reload);
     return () => window.removeEventListener("console-session-expired", reload);
   }, [session]);
-  const onLogin = (next: SessionData) => {
-    setSession(next);
+  const onLogin = () => {
+    // 登录和首次初始化会更换会话，后者还缺少成员关系。先核验新 Cookie，再挂载工作台。
+    setSession(undefined);
+    void refreshSession().catch(reload);
     const invitation = sessionStorage.getItem("console-invitation");
     if (invitation) {
       sessionStorage.removeItem("console-invitation");
