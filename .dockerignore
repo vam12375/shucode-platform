@@ -1,16 +1,31 @@
-# 构建上下文排除项：镜像内依赖由 Dockerfile 里的 pnpm install 生成，
-# 所有 .env* 均不进入构建上下文（运行时由 docker-compose 的 env_file 注入），
-# 避免误放的 .env.production/.env.backup 被烘焙进层或构建缓存。
-node_modules
+# 仅发送生产构建所需的输入。本地文档、部署归档、数据目录和编译产物默认排除。
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps/console/package.json
+!apps/console/tsconfig.json
+!apps/console/index.html
+!apps/console/vite.config.ts
+!apps/console/build-access.mjs
+!apps/console/src/**
+!apps/console/public/**
+!packages/contracts/package.json
+!packages/contracts/tsconfig.json
+!packages/contracts/src/**
+!server/go.mod
+!server/go.sum
+!server/cmd/**
+!server/internal/**
+!server/migrations/**
+!server/seeds/**
+
+# 保留 go:embed 的模板、技能包与静态资源，排除测试夹具和本机配置。
+**/*_test.go
+**/testdata
 **/node_modules
 **/dist
-.env
-.env.*
-**/.env
-**/.env.*
-.git
-.gitignore
-*.log
-.DS_Store
-.github
-.trellis
+**/.env*
+**/.DS_Store
+**/*.log

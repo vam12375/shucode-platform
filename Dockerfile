@@ -17,7 +17,9 @@ RUN pnpm install --frozen-lockfile
 
 # 单独构建控制台，产物（apps/console/dist）并入 api 镜像。
 FROM base AS console-build
-COPY --chown=node:node . .
+COPY --chown=node:node tsconfig.base.json ./
+COPY --chown=node:node apps/console/ ./apps/console/
+COPY --chown=node:node packages/contracts/ ./packages/contracts/
 RUN pnpm --filter @shucode-platform/console build
 
 # Go 后端：静态编译四个二进制（linux/amd64，生产镜像无 CGO 依赖）。
