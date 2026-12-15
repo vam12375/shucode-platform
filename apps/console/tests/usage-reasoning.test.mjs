@@ -22,7 +22,7 @@ function compile(source, imports = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, {
     exports,
-    URLSearchParams,
+    URLSearchParams, AbortController,
     require(name) { return imports[name] ?? require(name); },
   });
   return exports;
@@ -132,19 +132,26 @@ async function mountUsage(records, canManagePlatform = true, usageOptions = {}, 
     react: hooks,
     "@shucode-platform/contracts/credits": { MICRO_CREDITS_PER_CREDIT: 100_000_000, formatCreditsDisplay: String },
     "../api.js": {
+      sharedGet: async (path) => { calls.push(path); assert.match(path, /^\/devices\?id=.+&limit=1$/); return { devices: [] }; },
       api: async (path) => {
         calls.push(path);
         if (path === "/teams") return { teams: [] };
         if (path === "/users") return { users: [] };
         if (path === "/providers") return { providers: providerOptions };
         if (path.startsWith("/models")) return { models: [] };
-        if (path === "/devices") return { devices: [] };
+        if (path.startsWith("/devices")) return { devices: [] };
+        if (path.startsWith("/usage/summary")) return {
+          aggregates: usageOptions.aggregates ?? [],
+          modelOptions: usageOptions.modelOptions ?? [],
+          costSummary: usageOptions.costSummary ?? null,
+        };
+        if (path.startsWith("/usage/series/batch")) return { series: [] };
         if (path.startsWith("/usage/series")) return { series: [] };
-        if (path.split("?")[0] === "/usage") return { records, aggregates: [], nextCursor: null, costSummary: null, ...usageOptions };
+        if (path.split("?")[0] === "/usage/records") return { records, nextCursor: null };
         throw new Error(`Unexpected API ${path}`);
       },
     },
-    "../auth.js": { useAuth: () => ({ canManagePlatform, canManageTeam: canManagePlatform, user: { id: "user" } }) },
+    "../auth.js": { useAuth: () => ({ canManagePlatform, canManageTeam: canManagePlatform, teamId: "team", teams: [], user: { id: "user" } }) },
     "../usage-costs.js": costs,
     "../usage-aggregate.js": aggregate,
     "../usage-reasoning.js": reasoning,
@@ -381,6 +388,30 @@ test("root media details display frozen prices and quantities in images or outpu
     assert.doesNotMatch(nodeText(memberDialog), /采购价|CNY|frozen-media-v1/);
     assert.equal(elements(memberDialog, "a").length, 0);
   }
+});
+
+test("HappyWan cost details show frozen input and output durations and rates", async () => {
+  const sale = { unit: "second", perUnit: "0.60", inputPerSecond: "0.70", inputMilliseconds: 2500, outputMilliseconds: 43210, currency: "CNY" };
+  const record = costRecord({
+    model: "media:happywan", modelDisplayName: "视频夹具", modelKind: "video",
+    inputTokens: 0, outputTokens: 0, creditsMicro: 2_767_600_000,
+    priceSnapshot: {
+      schemaVersion: 1, capturedAt: "2026-10-28T00:00:00Z", sale,
+      cost: { status: "estimated", estimatedMicro: 1_919_820_000, rates: { ...sale, perUnit: "0.42", inputPerSecond: "0.42" } },
+    },
+  });
+  const ui = await mountUsage([record]);
+  elements(ui.render(), "button").find((button) => button.props["aria-label"] === "查看请求详情 request-cost").props.onClick();
+  const dialog = elements(ui.render(), "div").find((node) => node.props.role === "dialog");
+  const rows = new Map(elements(dialog).filter((node) => node.props?.k).map((node) => [node.props.k, nodeText(node)]));
+  assert.equal(rows.get("计费单位"), "按输入视频和成片时长");
+  assert.equal(rows.get("输入视频时长"), "2.5 秒");
+  assert.equal(rows.get("成片时长"), "43.21 秒");
+  assert.equal(rows.get("售价 · 每秒输入视频"), "CNY 0.70 / 秒输入视频");
+  assert.equal(rows.get("采购价 · 每秒输入视频"), "CNY 0.42 / 秒输入视频");
+  assert.equal(rows.get("售价 · 每秒输出"), "CNY 0.60 / 秒输出");
+  assert.equal(rows.get("采购价 · 每秒输出"), "CNY 0.42 / 秒输出");
+  assert.match(rows.get("成本说明"), /输入视频和成片的实际毫秒数/);
 });
 
 test("historical media requests without a frozen price remain explicitly missing", async () => {

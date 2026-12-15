@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import * as credits from "@shucode-platform/contracts/credits";
+import * as happyWanPresets from "../src/tokon-happywan.ts";
 import ts from "typescript";
 
 const source = await readFile(new URL("../src/pages/MediaModels.tsx", import.meta.url), "utf8");
@@ -18,12 +19,14 @@ runInNewContext(compiled, {
   exports: output,
   require(name) {
     if (name === "@shucode-platform/contracts/credits") return credits;
+    if (name === "../tokon-happywan.js") return happyWanPresets;
     if (name === "react") return { useCallback() {}, useEffect() {}, useState() {} };
     if (name === "react/jsx-runtime") return { jsx() {}, jsxs() {} };
     if (name === "../api.js") return { api() {} };
     if (name === "../components/Feedback.js") return { toastErr() {}, toastOk() {} };
     if (name === "../components/Select.js") return { Select: "Select" };
     if (name === "../components/StatusChip.js") return { Chip: "Chip", Notice: "Notice" };
+    if (name === "./BatchAudio.js") return { BatchAudio: "BatchAudio" };
     if (name === "./MediaReconciliation.js") return { MediaReconciliation: "MediaReconciliation" };
     if (name === "./ReferencePricing.js") return { ReferencePricing: "ReferencePricing" };
     if (name === "./SourceParserStatus.js") return { SourceParserStatus: "SourceParserStatus" };
@@ -328,6 +331,7 @@ async function mountModels(
     URL,
     require(name) {
       if (name === "@shucode-platform/contracts/credits") return credits;
+      if (name === "../tokon-happywan.js") return happyWanPresets;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react") return {
         useState(initial) {
@@ -361,6 +365,7 @@ async function mountModels(
       if (name === "../components/Feedback.js") return { toastErr() {}, toastOk() {} };
       if (name === "../components/Select.js") return { Select: "Select" };
       if (name === "../components/StatusChip.js") return { Chip: "Chip", Notice: "Notice" };
+      if (name === "./BatchAudio.js") return { BatchAudio: "BatchAudio" };
       if (name === "./MediaReconciliation.js") return { MediaReconciliation: "MediaReconciliation" };
       if (name === "./ReferencePricing.js") return { ReferencePricing: "ReferencePricing" };
       if (name === "./SourceParserStatus.js") return { SourceParserStatus: "SourceParserStatus" };
@@ -1064,15 +1069,21 @@ test("page sections switch without dropping the model draft in progress", async 
   nodes(tree, (node) => (node.props?.["aria-label"] ?? "").endsWith("售价"))[0].props.onChange({ target: { value: "0.7" } });
   tree = f.render();
   const panels = () => nodes(tree, (node) => typeof node.props?.id === "string" && node.props.id.startsWith("media-panel-"));
-  assert.deepEqual(panels().map((panel) => panel.props.hidden), [false, true, true]);
+  assert.deepEqual(panels().map((panel) => panel.props.hidden), [false, true, true, true]);
   nodes(tree, (node) => node.type === "button" && nodeText(node) === "原片解析与定价")[0].props.onClick();
   tree = f.render();
-  assert.deepEqual(panels().map((panel) => panel.props.hidden), [true, false, true]);
+  assert.deepEqual(panels().map((panel) => panel.props.hidden), [true, false, true, true]);
   assert.ok(nodes(tree, (node) => node.type === "SourceParserStatus").length === 1);
   nodes(tree, (node) => node.props?.id === "media-tab-reconcile")[0].props.onClick();
   tree = f.render();
-  assert.deepEqual(panels().map((panel) => panel.props.hidden), [true, true, false]);
+  assert.deepEqual(panels().map((panel) => panel.props.hidden), [true, true, false, true]);
   assert.equal(nodes(tree, (node) => node.type === "MediaReconciliation").length, 1);
+  const audioTab = nodes(tree, (node) => node.props?.id === "media-tab-audio")[0];
+  assert.equal(nodeText(audioTab), "Seed Audio");
+  audioTab.props.onClick();
+  tree = f.render();
+  assert.deepEqual(panels().map((panel) => panel.props.hidden), [true, true, true, false]);
+  assert.equal(nodes(tree, (node) => node.type === "BatchAudio").length, 1);
   nodes(tree, (node) => node.type === "button" && nodeText(node) === "模型清单")[0].props.onClick();
   tree = f.render();
   assert.match(nodeText(tree), /有未保存修改/);
@@ -1426,6 +1437,8 @@ const tokonProvider = { id: "neptune", name: "Neptune", baseUrl: "https://tokon.
 const tokonFlashProvider = {
   id: "flash-provider", name: "Tokon Seedance9折Neptune Flash", baseUrl: "https://tokon.tech/v1", enabled: false,
 };
+const happyWanSeven = { ...tokonFlashProvider, id: "happywan-seven", name: "Tokon HappyWan七折" };
+const happyWanEight = { ...tokonFlashProvider, id: "happywan-eight", name: "Tokon HappyWan八折" };
 const otherVideoProviders = [
   provider,
   { ...tokonProvider, id: "disabled", enabled: false },
@@ -1478,6 +1491,56 @@ test("Tokon Flash does not use another Tokon group or a similar origin", async (
   const f = await mountModels([], [tokonProvider, { ...tokonFlashProvider, baseUrl: "https://tokon.tech.example/v1" }]);
   const tree = clickPreset(f, "Tokon Seedance 2.5 Flash");
   assert.equal(nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.disabled, true);
+});
+
+test("HappyWan stages two isolated groups with independently editable input and output rates", async () => {
+  const channels = [tokonProvider, happyWanSeven, happyWanEight];
+  const f = await mountModels([], channels);
+  let tree = clickPreset(f, "Tokon HappyWan 七折");
+  tree = clickPreset(f, "Tokon HappyWan 八折", tree);
+  const field = (label) => nodes(tree, (node) => [node.props?.ariaLabel, node.props?.["aria-label"]].includes(`模型 Tokon HappyWan 七折 ${label}`))[0];
+  assert.deepEqual(Array.from(field("上游供应商").props.options, ({ value }) => value), ["", happyWanSeven.id]);
+  assert.equal(field("试算时长").props.max, 45);
+  assert.equal(field("视频参考图上限").props.max, 50);
+  assert.equal(field("视频参考时长上限").props.max, 45);
+  assert.equal(field("视频参考 token 售价"), undefined);
+  assert.equal(field("720p 添加路由"), undefined);
+  field("视频参考 720p 售价").props.onChange({ target: { value: "0.7" } });
+  tree = f.render();
+  field("视频参考 720p 成本价").props.onChange({ target: { value: "0" } });
+  tree = f.render();
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
+  assert.equal(saved.length, 6);
+  for (const [idx, provider] of [happyWanSeven, happyWanEight].entries()) {
+    const rows = saved.filter((tier) => tier.providerId === provider.id);
+    const discount = idx === 0 ? 7 : 8;
+    const costs = idx === 0 ? [21_000_000, 42_000_000, 84_000_000] : [24_000_000, 48_000_000, 96_000_000];
+    assert.deepEqual(rows.map((tier) => [tier.id, tier.costMicro, tier.priceMicro]), ["480p", "720p", "1080p"].map(
+      (res, i) => [`tokon-happywan-${discount}-${res}`, costs[i], [30_000_000, 60_000_000, 120_000_000][i]],
+    ));
+    for (const tier of rows) {
+      assert.deepEqual([tier.adapter, tier.upstreamModel, tier.minDuration, tier.maxDuration, tier.generateAudio], [
+        "tokon-happywan", "happywan", 2, 45, true,
+      ]);
+      const edited = tier.id === "tokon-happywan-7-720p";
+      assert.deepEqual(tier.videoReference, {
+        maxDurationSeconds: 45, maxImages: 50, maxAudioSeconds: 45, inputSecondPricing: true,
+        costMicro: edited ? 0 : tier.costMicro, priceMicro: edited ? 70_000_000 : tier.priceMicro,
+        tokenCostMicroPerMillion: 0, tokenPriceMicroPerMillion: 0,
+      });
+      const [draft] = output.draftsFromJson(JSON.stringify([tier]));
+      assert.deepEqual(JSON.parse(JSON.stringify(output.toApiModel(draft))), tier);
+    }
+  }
+  const draft = output.toDraft(saved[0]);
+  assert.match(output.validateDrafts([{ ...draft, providerId: happyWanEight.id }], channels), /对应折扣分组/);
+  assert.match(output.validateDrafts([{ ...draft, resolutions: ["1080p"] }], channels), /分辨率须与档位 ID 对应/);
+  assert.match(output.validateDrafts([{ ...draft, maxDuration: "46" }], channels), /2–45 秒/);
+  const foreign = await mountModels([], [tokonProvider, { ...happyWanSeven, baseUrl: "https://tokon.tech.example/v1" }]);
+  const rejected = clickPreset(foreign, "Tokon HappyWan 七折");
+  assert.equal(nodes(rejected, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.disabled, true);
 });
 
 test("Tokon presets keep 2.0 on token and price 2.5 by output second", async () => {

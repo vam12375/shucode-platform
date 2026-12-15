@@ -6,6 +6,7 @@ import { Glyph, PageTitle } from "../components/Icon.js";
 import { Select } from "../components/Select.js";
 import { Chip, Notice } from "../components/StatusChip.js";
 import { formatShanghaiTime } from "../time.js";
+import { TOKON_HAPPYWAN_BASE_URL, TOKON_HAPPYWAN_GROUPS } from "../tokon-happywan.js";
 import { DeepSeekWebToolsPanel } from "./DeepSeekWebTools.js";
 
 interface ProviderRow {
@@ -143,6 +144,23 @@ export function ProvidersPage() {
     });
   };
 
+  const configureHappyWan = (name: string): void => {
+    const existing = providers.find((provider) => provider.name === name);
+    if (existing) {
+      startEdit(existing);
+      return;
+    }
+    setEditingId(null);
+    setForm({
+      name,
+      baseUrl: TOKON_HAPPYWAN_BASE_URL,
+      protocol: "openai-chat-completions",
+      apiKey: "",
+      anthropicVersion: "",
+      timeoutMs: "",
+    });
+  };
+
   const toggleEnabled = async (provider: ProviderRow): Promise<void> => {
     setBusy(true);
     try {
@@ -269,6 +287,19 @@ export function ProvidersPage() {
           <span className="readout">默认 OpenAI 兼容（/v1/chat/completions）</span>
         </div>
         <div className="pane-b">
+          <div className="form-row" style={{ marginBottom: 12 }}>
+            {TOKON_HAPPYWAN_GROUPS.map((group) => (
+              <button
+                key={group.key}
+                className="btn btn-ghost btn-sm"
+                type="button"
+                disabled={busy}
+                onClick={() => configureHappyWan(group.providerName)}
+              >
+                配置 Tokon HappyWan {group.label}
+              </button>
+            ))}
+          </div>
           <form className="form-row" onSubmit={(event) => void submit(event)}>
             <input
               className="input"

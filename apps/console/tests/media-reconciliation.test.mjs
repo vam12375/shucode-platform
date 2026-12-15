@@ -362,3 +362,136 @@ for (const [provider, model] of outputSecondsModels) {
     });
   });
 }
+
+test("HappyWan requires both actual durations including explicit zero without input video", async () => {
+  const project = projectFixture();
+  project.status = "reconciliation_required";
+  project.brief.videoModel = "happywan-sku";
+  project.models = [{ id: "happywan-sku", kind: "video", adapter: "tokon-happywan", upstreamModel: "happywan" }];
+  project.shots = [{ status: "reconciliation_required", stage: "video", error: "provider_usage_missing" }];
+  const ui = await mountProject(project);
+  nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+  const tree = ui.render();
+  const select = nodes(tree, (node) => node.type === "Select")[0];
+  assert.deepEqual(Array.from(select.props.options, (option) => option.value), ["video_usage"]);
+  const [input, output] = nodes(tree, (node) => node.type === "input");
+  assert.deepEqual([input.props.min, input.props.max, input.props.value], [0, 45000, ""]);
+  assert.deepEqual([output.props.min, output.props.max], [2000, 45000]);
+  const reason = "已核实未使用输入视频";
+  output.props.onChange({ target: { value: "43210" } });
+  nodes(tree, (node) => node.type === "textarea")[0].props.onChange({ target: { value: reason } });
+  const submit = () => nodes(ui.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  submit();
+  assert.equal(ui.calls.some(({ options }) => options), false);
+  input.props.onChange({ target: { value: "0" } });
+  submit();
+  await ui.settle();
+  const call = ui.calls.find(({ options }) => options);
+  assert.deepEqual(JSON.parse(call.options.body), {
+    version: 7, shot: 0, outcome: "video_usage", value: "", tokens: 0, inputMilliseconds: 0, outputMilliseconds: 43210, reason,
+  });
+});
+
+test("accepted batch audio uses original milliseconds and cannot be closed as unaccepted", async () => {
+  const project = projectFixture();
+  project.agentGeneration = { entry: "batch", kind: "audio", modelId: "sound", duration: 30 };
+  project.shots = [{ status: "reconciliation_required", stage: "audio", audioRequestId: "audio-fixture", resultUrl: "https://media.example.test/result.wav", error: "provider_usage_missing" }];
+  const ui = await mountProject(project);
+  nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+  let tree = ui.render();
+  assert.deepEqual(nodes(tree, (node) => node.type === "Select")[0].props.options.map(({ value }) => value), ["audio_result"]);
+  assert.match(nodeText(tree), /audio-fixture/);
+  assert.match(nodeText(tree), /批量成片 · project-fixture/);
+  assert.match(nodeText(tree), /核对 Seed Audio/);
+  assert.doesNotMatch(nodeText(tree), /批量音轨|media\.example\.test/);
+  assert.equal(nodes(tree, (node) => node.type === "input" && node.props.type === "url")[0].props.required, false);
+  nodes(tree, (node) => node.type === "input" && node.props.type === "number")[0].props.onChange({target:{value:"1234"}});
+  nodes(tree, (node) => node.type === "textarea")[0].props.onChange({target:{value:"已核实供应商时长"}});
+  tree = ui.render();
+  nodes(tree, (node) => node.type === "form")[0].props.onSubmit({preventDefault(){}});
+  await ui.settle();
+  const call = ui.calls.find(({options}) => options);
+  assert.deepEqual(JSON.parse(call.options.body), {version:7, shot:0, outcome:"audio_result", value:"", tokens:0, audioDurationMs:1234, reason:"已核实供应商时长"});
+  assert.equal(hasAsyncImageReconciliation({agentGeneration:{entry:"batch",kind:"image",modelId:"image-sku"},models: projectFixture().models}),true);
+});
+
+test("standalone Seed Audio with a request ID and no remaining URL requires a replacement WAV", async () => {
+  const project = projectFixture();
+  project.agentGeneration = { entry: "audio", kind: "audio", modelId: "sound" };
+  project.shots = [{ status: "reconciliation_required", stage: "audio", audioRequestId: "standalone-request" }];
+  const ui = await mountProject(project);
+  const row = nodes(ui.render(), (node) => node.type === "tbody")[0];
+  assert.match(nodeText(row), /独立音频/);
+  assert.match(nodeText(row), /Seed Audio/);
+  assert.doesNotMatch(nodeText(row), /镜头|批量/);
+  nodes(row, (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+  const drawer = () => nodes(ui.render(), (node) => node.type === "aside")[0];
+  assert.match(nodeText(drawer()), /独立音频 · project-fixture/);
+  assert.match(nodeText(drawer()), /请填写新的 WAV 原件地址/);
+  assert.doesNotMatch(nodeText(drawer()), /批量音轨|镜头|720p|5s/);
+  assert.deepEqual(nodes(drawer(), (node) => node.type === "Select")[0].props.options.map(({ value }) => value), ["audio_result"]);
+  const input = (type) => nodes(drawer(), (node) => node.type === "input" && node.props.type === type)[0].props;
+  assert.equal(input("url").required, true);
+  input("number").onChange({ target: { value: "2195" } });
+  nodes(drawer(), (node) => node.type === "textarea")[0].props.onChange({ target: { value: "已核实原始计费时长" } });
+  const submit = () => nodes(drawer(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+  submit();
+  await ui.settle();
+  assert.equal(ui.calls.some(({ options }) => options), false);
+  const url = "https://media.example.test/new.wav";
+  input("url").onChange({ target: { value: url } });
+  submit();
+  await ui.settle();
+  const call = ui.calls.find(({ options }) => options);
+  assert.equal(call.path, "/media/projects/team-fixture/project-fixture/reconcile");
+  assert.deepEqual(JSON.parse(call.options.body), {
+    version: 7, shot: 0, outcome: "audio_result", value: url, tokens: 0, audioDurationMs: 2195, reason: "已核实原始计费时长",
+  });
+});
+
+for (const [entry, evidence] of [
+  ["audio", { audioDurationMs: 1 }],
+  ["batch", { audioDurationMs: 360000 }],
+  ["audio", { resultUrl: "https://media.example.test/stored.wav" }],
+]) {
+  test(`Seed Audio ${entry} preserves ${evidence.audioDurationMs ?? "the result URL"} even without a request ID`, async () => {
+    const project = projectFixture();
+    project.agentGeneration = { entry, kind: "audio", modelId: "sound" };
+    project.shots = [{ status: "reconciliation_required", stage: "audio", ...evidence }];
+    const ui = await mountProject(project);
+    nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+    const field = (type, input) => nodes(ui.render(), (node) => node.type === type && (!input || node.props.type === input))[0].props;
+    const submit = () => field("form").onSubmit({ preventDefault() {} });
+    assert.doesNotMatch(nodeText(ui.render()), /undefined|stored\.wav/);
+    assert.deepEqual(field("Select").options.map(({ value }) => value), ["audio_result"]);
+    const ms = field("input", "number");
+    const url = evidence.resultUrl ? "" : "https://media.example.test/replacement.wav";
+    assert.equal(field("input", "url").required, !evidence.resultUrl);
+    assert.equal(ms.readOnly, Boolean(evidence.audioDurationMs));
+    assert.equal(String(ms.value), String(evidence.audioDurationMs ?? ""));
+    ms.onChange?.({ target: { value: "9900" } });
+    field("input", "url").onChange({ target: { value: url } });
+    field("textarea").onChange({ target: { value: "已核对供应商账单" } });
+    field("Select").onChange("not_accepted");
+    submit();
+    await ui.settle();
+    assert.equal(ui.calls.some(({ options }) => options), false);
+    field("Select").onChange("audio_result");
+    submit();
+    await ui.settle();
+    const body = JSON.parse(ui.calls.find(({ options }) => options).options.body);
+    assert.equal(body.audioDurationMs, evidence.audioDurationMs ?? 9900);
+    assert.equal(body.value, url);
+  });
+}
+
+test("audio with no admission evidence still permits verified non-admission", async () => {
+  const project = projectFixture();
+  project.agentGeneration = { entry: "audio", kind: "audio", modelId: "sound" };
+  project.shots = [{ status: "reconciliation_required", stage: "audio", audioDurationMs: 0 }];
+  const ui = await mountProject(project);
+  nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+  const options = nodes(ui.render(), (node) => node.type === "Select")[0].props.options;
+  assert.deepEqual(options.map(({ value }) => value), ["audio_result", "not_accepted"]);
+  assert.equal(nodes(ui.render(), (node) => node.type === "input" && node.props.type === "number")[0].props.value, "");
+});

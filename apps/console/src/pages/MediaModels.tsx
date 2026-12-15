@@ -15,6 +15,8 @@ import { toastErr, toastOk } from "../components/Feedback.js";
 import { Glyph, PageTitle } from "../components/Icon.js";
 import { Select } from "../components/Select.js";
 import { Chip, Notice } from "../components/StatusChip.js";
+import { TOKON_HAPPYWAN_GROUPS } from "../tokon-happywan.js";
+import { BatchAudio } from "./BatchAudio.js";
 import { MediaReconciliation } from "./MediaReconciliation.js";
 import { ReferencePricing } from "./ReferencePricing.js";
 import { SourceParserStatus } from "./SourceParserStatus.js";
@@ -27,6 +29,7 @@ const ADAPTER_OPTIONS = [
   { value: "ark", label: "Ark" },
   { value: "toapis", label: "ToAPIs" },
   { value: "tokeneasy", label: "TokenEasy" },
+  { value: "tokon-happywan", label: "Tokon HappyWan" },
 ];
 const BILLING_UNIT_OPTIONS = [
   { value: "second", label: "按秒" },
@@ -42,6 +45,10 @@ const TOKENEASY_SEEDANCE_25_FLASH_MODEL = "doubao-seedance-2-5-flash";
 const TOKON_SEEDANCE_25_FLASH_MODEL = "seedance-2.5-flash";
 const TOKON_SEEDANCE_25_FLASH_PROVIDER = "Tokon Seedance9折Neptune Flash";
 const TOKON_BASE_URLS = ["https://tokon.tech", "https://tokon.tech/v1", "https://tokon.tech/api/v3"];
+const TOKON_HAPPYWAN_MODEL = "happywan";
+const TOKON_HAPPYWAN_PROVIDERS = TOKON_HAPPYWAN_GROUPS.map((group) => group.providerName);
+const TOKON_HAPPYWAN_RESOLUTIONS = ["480p", "720p", "1080p"];
+const TOKON_HAPPYWAN_MAX_DURATION = 45;
 const TOKON_SEEDREAM_50_PROVIDER = "Tokon 7折Seedream";
 const TOKON_SEEDREAM_55_PROVIDER = "Tokon 8.5折Seedream 5.5";
 const TOKON_SEEDREAM_RESOLUTIONS = ["1K", "1.5K", "2K"];
@@ -53,6 +60,22 @@ const TOKON_SEEDREAM_IMAGE_MODELS = new Map([
 
 function isTokonSeedreamProvider(provider: ProviderOption, name: string): boolean {
   return provider.name === name && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, ""));
+}
+
+function isTokonHappyWan(upstreamModel: string): boolean {
+  return upstreamModel.trim() === TOKON_HAPPYWAN_MODEL;
+}
+
+function isTokonHappyWanProvider(provider: ProviderOption, name: string): boolean {
+  return provider.name === name && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, ""));
+}
+
+function isTokonHappyWanAdapter(draft: Pick<MediaModelDraft, "adapter" | "upstreamModel">): boolean {
+  return draft.adapter === "tokon-happywan" && isTokonHappyWan(draft.upstreamModel);
+}
+
+function hasIndependentReferencePrice(draft: Pick<MediaModelDraft, "adapter" | "upstreamModel">): boolean {
+  return isTokonHappyWanAdapter(draft) || draft.adapter === "toapis" && draft.upstreamModel.trim() === "kling-4.0";
 }
 
 /** Seedance 2.5（Ark / ToAPIs 标准版与 Ext）已开放 4–30 秒；其余 2.0 仍为 4–15 秒。 */
@@ -182,6 +205,38 @@ const TOKON_SEEDANCE_PRESETS = {
     ],
   },
 } as const;
+
+const TOKON_HAPPYWAN_PRICES = ["0.30", "0.60", "1.20"];
+const TOKON_HAPPYWAN_PRESETS = TOKON_HAPPYWAN_GROUPS.map((group) => ({
+  ...group,
+  name: `Tokon HappyWan ${group.label}`,
+  upstreamModel: TOKON_HAPPYWAN_MODEL,
+  billingUnit: "second",
+  minDuration: 2,
+  maxDuration: TOKON_HAPPYWAN_MAX_DURATION,
+  tiers: TOKON_HAPPYWAN_RESOLUTIONS.map((resolution, index) => ({
+    id: `tokon-happywan-${group.key}-${resolution}`,
+    resolution,
+    costCredits: group.costs[index],
+    priceCredits: TOKON_HAPPYWAN_PRICES[index],
+  })),
+}));
+
+function tokonHappyWanGroup(id: string) {
+  return TOKON_HAPPYWAN_PRESETS.find((preset) => preset.tiers.some((tier) => tier.id === id.trim()));
+}
+
+function tokonHappyWanReference(): NonNullable<MediaModelDraft["videoReference"]> {
+  return {
+    enabled: true,
+    inputSecondPricing: true,
+    maxDurationSeconds: String(TOKON_HAPPYWAN_MAX_DURATION),
+    maxImages: "50",
+    maxAudioSeconds: String(TOKON_HAPPYWAN_MAX_DURATION),
+    tokenCostCredits: "0",
+    tokenPriceCredits: "0",
+  };
+}
 
 const ARK_SEEDANCE_25_FLASH_PRESETS = [{
   name: "Seedance 2.5 Flash",
@@ -398,6 +453,7 @@ interface MediaModel {
   priceVersion: string;
   videoReference?: {
     maxDurationSeconds: number;
+    inputSecondPricing?: boolean;
     maxImages: number;
     maxSegments?: number;
     maxAudioSeconds?: number;
@@ -451,6 +507,7 @@ export interface MediaModelDraft {
   videoReference?: {
     enabled: boolean;
     maxDurationSeconds: string;
+    inputSecondPricing?: boolean;
     maxImages: string;
     maxSegments?: string;
     // 0 = 不发送参考音频；非零为单段音频上限秒数。缺省与 0 等价。
@@ -580,6 +637,7 @@ function hasResolutionTiers(draft: MediaModelDraft): boolean {
 
 function modelResolutions(draft: MediaModelDraft): readonly string[] {
   if (isToapisGptImage(draft)) return TOAPIS_IMAGE_RESOLUTIONS;
+  if (isTokonHappyWanAdapter(draft)) return TOKON_HAPPYWAN_RESOLUTIONS;
   if (draft.adapter === "tokeneasy") return ["480p", "720p"];
   if (isTokonSeedance25Flash(draft.upstreamModel)) return TOKON_SEEDANCE_PRESETS.seedance25flash.tiers.map((tier) => tier.resolution);
   if ((draft.adapter ?? "ark") === "ark" && draft.kind === "video" && isArkSeedance25(draft.upstreamModel)) {
@@ -711,6 +769,7 @@ export function toDraft(model: MediaModel): MediaModelDraft {
           videoReference: {
             enabled: true,
             maxDurationSeconds: String(model.videoReference.maxDurationSeconds),
+            ...(model.videoReference.inputSecondPricing ? { inputSecondPricing: true } : {}),
             maxImages: String(model.videoReference.maxImages),
             ...(model.videoReference.maxSegments ? { maxSegments: String(model.videoReference.maxSegments) } : {}),
             // 只在后台已声明时回填，避免给没有音频能力的型号凭空补字段。
@@ -719,8 +778,7 @@ export function toDraft(model: MediaModel): MediaModelDraft {
               : {}),
             tokenCostCredits: priceInputValue(model.videoReference.tokenCostMicroPerMillion ?? 0),
             tokenPriceCredits: priceInputValue(model.videoReference.tokenPriceMicroPerMillion ?? 0),
-            // Kling 4.0 使用独立参考费率。
-            ...(model.adapter === "toapis" && model.upstreamModel.trim() === "kling-4.0"
+            ...(hasIndependentReferencePrice(model)
               ? {
                   costCredits: priceInputValue(model.videoReference.costMicro ?? model.costMicro ?? 0),
                   priceCredits: priceInputValue(model.videoReference.priceMicro ?? model.priceMicro ?? 0),
@@ -795,16 +853,17 @@ export function toApiModel(draft: MediaModelDraft): MediaModel {
       ? {
           videoReference: {
             maxDurationSeconds: Number(draft.videoReference.maxDurationSeconds),
+            ...(draft.videoReference.inputSecondPricing ? { inputSecondPricing: true } : {}),
             maxImages: Number(draft.videoReference.maxImages),
             ...(Number(draft.videoReference.maxSegments || "1") > 1 ? { maxSegments: Number(draft.videoReference.maxSegments) } : {}),
             ...(Number(draft.videoReference.maxAudioSeconds || "0") > 0
               ? { maxAudioSeconds: Number(draft.videoReference.maxAudioSeconds) }
               : {}),
-            // 输入视频旧目录沿用档位主价格；Kling 使用独立参考费率。
-            costMicro: draft.adapter === "toapis" && upstreamModel === "kling-4.0"
+            // 旧目录沿用档位主价格，独立输入秒价从各档参考配置读取。
+            costMicro: hasIndependentReferencePrice(draft)
               ? parseCreditsToMicro(draft.videoReference.costCredits ?? draft.costCredits ?? "0")
               : costMicro,
-            priceMicro: draft.adapter === "toapis" && upstreamModel === "kling-4.0"
+            priceMicro: hasIndependentReferencePrice(draft)
               ? parseCreditsToMicro(draft.videoReference.priceCredits ?? draft.priceCredits ?? "0")
               : priceMicro,
             tokenCostMicroPerMillion: parseCreditsToMicro(
@@ -867,8 +926,8 @@ function isTokonSeedance25Tier(draft: MediaModelDraft): boolean {
 
 function usesTokonReferenceSecondPrice(draft: MediaModelDraft): boolean {
   const reference = draft.videoReference;
-  return isTokonSeedance25Tier(draft) && draft.billingUnit === "second"
-    && Number(reference?.tokenPriceCredits ?? 0) === 0 && Number(reference?.tokenCostCredits ?? 0) === 0;
+  return isTokonHappyWanAdapter(draft) || isTokonSeedance25Tier(draft) && draft.billingUnit === "second" &&
+    Number(reference?.tokenPriceCredits ?? 0) === 0 && Number(reference?.tokenCostCredits ?? 0) === 0;
 }
 
 function sharedConflicts(drafts: MediaModelDraft[]): string[] {
@@ -1004,6 +1063,32 @@ function tierProblem(
   if (!upstreamModel) return `「${label}」缺少上游模型 ID。`;
   const adapter = draft.adapter ?? "ark";
   const tokonSeedream = TOKON_SEEDREAM_IMAGE_MODELS.get(upstreamModel);
+  if (adapter === "tokon-happywan") {
+    const group = tokonHappyWanGroup(modelID);
+    if (!group || !isTokonHappyWan(upstreamModel) || draft.kind !== "video" || !isTokonHappyWanProvider(provider, group.providerName)) {
+      return `「${label}」需要使用 happywan 和对应折扣分组的 Tokon 渠道。`;
+    }
+    if (draft.routes?.length) return `「${label}」使用专用上游渠道，请从目录 JSON 移除 routes 配置。`;
+    if (draft.billingUnit !== "second") return `「${label}」Tokon HappyWan 按输出秒计费。`;
+    if (draft.resolutions.length !== 1 || !group.tiers.some((tier) => tier.id === modelID && tier.resolution === draft.resolutions[0])) {
+      return `「${label}」Tokon HappyWan 的分辨率须与档位 ID 对应（480p、720p 或 1080p）。`;
+    }
+    if (draft.videoReference?.enabled) {
+      const ref = draft.videoReference;
+      if (!ref.inputSecondPricing) return `「${label}」Tokon HappyWan 需要开启输入秒计费。`;
+      if (Number(ref.tokenPriceCredits || 0) !== 0 || Number(ref.tokenCostCredits || 0) !== 0) {
+        return `「${label}」Tokon HappyWan 的参考视频按秒计费。`;
+      }
+      const inputCost = ref.costCredits ?? draft.costCredits;
+      const inputPrice = ref.priceCredits ?? draft.priceCredits;
+      if (![inputCost, inputPrice].every((rate) => /^\d+(\.\d{1,8})?$/.test(rate.trim()) && Number(rate) <= 100) || Number(inputPrice) <= 0) {
+        return `「${label}」Tokon HappyWan 输入视频每秒成本和售价需在 0–100 credit 之间，且售价大于 0。`;
+      }
+    }
+  } else if (TOKON_HAPPYWAN_PROVIDERS.some((name) => name === provider.name) ||
+    isTokonHappyWan(upstreamModel) && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, ""))) {
+    return `「${label}」使用 Tokon HappyWan 渠道时，需要配置对应折扣分组适配器。`;
+  }
   if (draft.tokonSeedream) {
     if (!tokonSeedream || adapter !== "ark" || draft.kind !== "image" || !isTokonSeedreamProvider(provider, tokonSeedream.provider)) {
       return `「${label}」需要使用 Ark 适配器和对应的 Tokon Seedream 分组渠道。`;
@@ -1040,7 +1125,7 @@ function tierProblem(
       return `「${label}」图片预算价需在 100 credit 以内。`;
     }
   } else if (draft.imagePricing) return `「${label}」当前模型不支持图片像素计费。`;
-  if (adapter !== "ark" && adapter !== "toapis" && adapter !== "tokeneasy") return `「${label}」适配器不受支持。`;
+  if (adapter !== "ark" && adapter !== "toapis" && adapter !== "tokeneasy" && adapter !== "tokon-happywan") return `「${label}」适配器不受支持。`;
   if (draft.billingUnit !== "second" && draft.billingUnit !== "request" && draft.billingUnit !== "token") {
     return `「${label}」计费单位不受支持。`;
   }
@@ -1154,14 +1239,15 @@ function tierProblem(
     return `「${label}」只有按次计费模型可以配置时长分档。`;
   }
   if (draft.kind === "video") {
+    const maxAllowedDuration = isTokonHappyWanAdapter(draft) ? TOKON_HAPPYWAN_MAX_DURATION : 30;
     if (draft.resolutions.length === 0) return `「${label}」至少选择一个分辨率。`;
     if (
       draft.legacyDurations !== undefined &&
       (draft.legacyDurations.length === 0 ||
         draft.legacyDurations.some(
-          (duration) => !Number.isInteger(duration) || duration < 2 || duration > 30,
+          (duration) => !Number.isInteger(duration) || duration < 2 || duration > maxAllowedDuration,
         ))
-    ) return `「${label}」旧枚举时长必须为 2–30 秒的整数。`;
+    ) return `「${label}」旧枚举时长必须为 2–${maxAllowedDuration} 秒的整数。`;
     const min = draft.minDuration.trim();
     const max = draft.maxDuration.trim();
     if (!/^\d+$/.test(min) || !/^\d+$/.test(max)) {
@@ -1169,8 +1255,8 @@ function tierProblem(
     }
     const minDuration = Number(min);
     const maxDuration = Number(max);
-    if (minDuration < 2 || maxDuration > 30 || minDuration > maxDuration) {
-      return `「${label}」镜头时长区间需在 2–30 秒内，且起始不大于结束。`;
+    if (minDuration < 2 || maxDuration > maxAllowedDuration || minDuration > maxDuration) {
+      return `「${label}」镜头时长区间需在 2–${maxAllowedDuration} 秒内，且起始不大于结束。`;
     }
     if (draft.billingUnit === "request" && draft.requestPriceTiers?.length) {
       let previousMax = 0;
@@ -1205,9 +1291,11 @@ function tierProblem(
     const magiReference = adapter === "toapis" && isMagiModel(upstreamModel);
     const arkSeedance25Reference = adapter === "ark" && (isArkSeedance25(upstreamModel) || isTokonSeedance25Flash(upstreamModel));
     const tokeneasyReference = adapter === "tokeneasy";
-    const referenceMinDuration = arkSeedance25Reference || tokeneasyReference ? 2 : 1;
-    const referenceMaxDuration = wanReference ? 15 : klingReference || magiReference || arkSeedance25Reference || tokeneasyReference ? 30 : 90;
-    const referenceMaxImages = klingReference || wanReference || magiReference ? 10 : 8;
+    const tokonHappyWan = isTokonHappyWanAdapter(draft);
+    const referenceMinDuration = arkSeedance25Reference || tokeneasyReference || tokonHappyWan ? 2 : 1;
+    const referenceMaxDuration = tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : wanReference ? 15 : klingReference || magiReference || arkSeedance25Reference || tokeneasyReference ? 30 : 90;
+    const referenceMaxImages = tokonHappyWan ? 50 : klingReference || wanReference || magiReference ? 10 : 8;
+    if (draft.videoReference.inputSecondPricing && !tokonHappyWan) return `「${label}」当前模型不支持单独计入输入秒数。`;
     if (!/^\d+$/.test(draft.videoReference.maxDurationSeconds.trim())) {
       return `「${label}」视频参考片段上限必须为 ${referenceMinDuration}–${referenceMaxDuration} 秒的整数。`;
     }
@@ -1365,14 +1453,16 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
         throw new Error(`第 ${index + 1} 项的视频参考配置必须是对象。`);
       }
       const capability = record.videoReference as Record<string, unknown>;
-      const klingReferencePricing = record.adapter === "toapis" && upstreamModel.trim() === "kling-4.0";
-      const referencePrice = klingReferencePricing ? Number(capability.priceMicro ?? 0) : 0;
-      const referenceCost = klingReferencePricing ? Number(capability.costMicro ?? 0) : 0;
+      const importedModel = { adapter: typeof record.adapter === "string" ? record.adapter : undefined, upstreamModel };
+      const independentReferencePricing = hasIndependentReferencePrice(importedModel);
+      const referencePrice = independentReferencePricing ? Number(capability.priceMicro ?? 0) : 0;
+      const referenceCost = independentReferencePricing ? Number(capability.costMicro ?? 0) : 0;
       const tokenPrice = Number(capability.tokenPriceMicroPerMillion ?? 0);
       const tokenCost = Number(capability.tokenCostMicroPerMillion ?? 0);
       if (
         typeof capability.maxDurationSeconds !== "number" ||
         typeof capability.maxImages !== "number" ||
+        (capability.inputSecondPricing !== undefined && typeof capability.inputSecondPricing !== "boolean") ||
         !Number.isSafeInteger(capability.maxDurationSeconds) ||
         !Number.isSafeInteger(capability.maxImages) ||
         (capability.maxSegments !== undefined &&
@@ -1388,12 +1478,13 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
         enabled: true,
         maxDurationSeconds: String(capability.maxDurationSeconds),
         maxImages: String(capability.maxImages),
+        ...(capability.inputSecondPricing === true ? { inputSecondPricing: true } : {}),
         ...(typeof capability.maxSegments === "number" && capability.maxSegments > 0 ? { maxSegments: String(capability.maxSegments) } : {}),
         // 导入曾漏掉参考音轨上限，导致 JSON 往返后已启用的原片音轨被关闭。
         ...(capability.maxAudioSeconds !== undefined ? { maxAudioSeconds: String(capability.maxAudioSeconds) } : {}),
         tokenCostCredits: priceInputValue(tokenCost),
         tokenPriceCredits: priceInputValue(tokenPrice),
-        ...(referenceCost > 0 ? { costCredits: priceInputValue(referenceCost) } : {}),
+        ...(referenceCost > 0 || isTokonHappyWanAdapter(importedModel) && capability.costMicro !== undefined ? { costCredits: priceInputValue(referenceCost) } : {}),
         ...(referencePrice > 0 ? { priceCredits: priceInputValue(referencePrice) } : {}),
       };
     }
@@ -1445,12 +1536,13 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
 
 const PREVIEW_PLACEHOLDER = 10;
 
-type MediaSection = "models" | "source" | "reconcile";
+type MediaSection = "models" | "source" | "reconcile" | "audio";
 
 const MEDIA_SECTIONS: { id: MediaSection; label: string }[] = [
   { id: "models", label: "模型清单" },
   { id: "source", label: "原片解析与定价" },
   { id: "reconcile", label: "提交核对" },
+  { id: "audio", label: "Seed Audio" },
 ];
 
 type FamilyChange = "new" | "modified" | "unchanged";
@@ -1805,10 +1897,11 @@ export function MediaModelsPage() {
   };
 
   const preferredProvider = (): string => {
-    const ark = providers.find((provider) =>
+    const candidates = providers.filter((provider) => !TOKON_HAPPYWAN_PROVIDERS.some((name) => name === provider.name));
+    const ark = candidates.find((provider) =>
       provider.baseUrl?.includes("ark.cn-beijing.volces.com"),
     );
-    return ark?.id ?? providers.find((provider) => provider.enabled)?.id ?? providers[0]?.id ?? "";
+    return ark?.id ?? candidates.find((provider) => provider.enabled)?.id ?? candidates[0]?.id ?? "";
   };
 
   const addVideoPresets = (source: "ark" | "toapis" | "tokon" | "tokeneasy", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" | "magi" = "seedance", relayProviderId?: string): void => {
@@ -2041,6 +2134,49 @@ export function MediaModelsPage() {
       ].filter(Boolean).join("，") + (additions.length ? family === "wan" ? "，已填入成本与售价，请确认后保存" : "，请确认供应商并填写成本和售价" : ""),
       `已处理 ${adapter === "toapis" ? "ToAPIs " : ""}${familyName} 系列`,
     );
+  };
+
+  const addHappyWanModels = (preset: (typeof TOKON_HAPPYWAN_PRESETS)[number]): void => {
+    const provider = providers.find((option) => isTokonHappyWanProvider(option, preset.providerName));
+    if (!provider) {
+      toastErr(`请先在「上游供应商」中使用「${preset.providerName}」预设。`, "缺少供应商");
+      return;
+    }
+    const existingFamily = drafts.find((draft) => draft.providerId === provider.id && isTokonHappyWanAdapter(draft));
+    const familyId = existingFamily?.familyId ?? nextFamilyId();
+    const additions = preset.tiers.filter((tier) => !drafts.some((draft) => draft.id.trim() === tier.id));
+    if (!additions.length) {
+      toastErr(`${preset.name} 的档位已在目录中。`, "无需重复添加");
+      return;
+    }
+    setDrafts((previous) => [...previous, ...additions.map((tier): MediaModelDraft => ({
+      familyId,
+      id: tier.id,
+      name: `${existingFamily ? familyNameOf(existingFamily) : preset.name} ${tier.resolution}`,
+      kind: "video",
+      providerId: provider.id,
+      upstreamModel: preset.upstreamModel,
+      adapter: "tokon-happywan",
+      resolutions: [tier.resolution],
+      minDuration: String(preset.minDuration),
+      maxDuration: String(preset.maxDuration),
+      billingUnit: "second",
+      costCredits: tier.costCredits,
+      priceCredits: tier.priceCredits,
+      generateAudio: true,
+      priceVersion: "v1",
+      ...(existingFamily ? sharedConfiguration(existingFamily) : {}),
+      videoReference: existingFamily && !existingFamily.videoReference?.enabled ? undefined : {
+        ...(existingFamily?.videoReference ?? tokonHappyWanReference()),
+        costCredits: tier.costCredits,
+        priceCredits: tier.priceCredits,
+      },
+    }))]);
+    setDirty(true);
+    setError("");
+    revealFamilies([familyId], true);
+    setPresetsOpen(false);
+    toastOk(`已加入 ${additions.length} 个档位，请确认价格后保存。`, preset.name);
   };
 
   const addSeedreamModels = (): void => {
@@ -2346,7 +2482,7 @@ export function MediaModelsPage() {
 
   const tokonFlashProvider = providers.find(isTokonSeedanceFlashProvider);
   const tokonProviders = providers.filter((provider) => provider.enabled &&
-    ![TOKON_SEEDANCE_25_FLASH_PROVIDER, TOKON_SEEDREAM_50_PROVIDER, TOKON_SEEDREAM_55_PROVIDER].includes(provider.name) &&
+    ![TOKON_SEEDANCE_25_FLASH_PROVIDER, TOKON_SEEDREAM_50_PROVIDER, TOKON_SEEDREAM_55_PROVIDER, ...TOKON_HAPPYWAN_PROVIDERS].includes(provider.name) &&
     TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, "")));
   const tokeneasyProviders = providers.filter((provider) => {
     try {
@@ -2379,6 +2515,11 @@ export function MediaModelsPage() {
       title: "加入 Seedance9折Neptune 专用渠道的 480p / 720p 档位并预填每秒成本和售价",
       run: () => addVideoPresets("tokon", "seedance25flash", tokonFlashProvider?.id),
     },
+    ...TOKON_HAPPYWAN_PRESETS.map((preset) => ({
+      label: preset.name,
+      title: `添加 ${preset.providerName} 的 480p / 720p / 1080p 档位，参考视频和成片分别按秒计费`,
+      run: () => addHappyWanModels(preset),
+    })),
     {
       label: "Seedance 2.0",
       title: "补齐 mini / fast / 基础版的 Seedance 2.0 档位",
@@ -2675,9 +2816,12 @@ export function MediaModelsPage() {
                   const summary = summaries.get(family.id);
                   const lead = summary?.tiers[0];
                   const seedreamGroup = lead?.tokonSeedream ? TOKON_SEEDREAM_IMAGE_MODELS.get(lead.upstreamModel)?.provider : undefined;
+                  const happyWanGroup = lead && isTokonHappyWanAdapter(lead) ? tokonHappyWanGroup(lead.id) : undefined;
                   const matchingProviders = seedreamGroup
                     ? providers.filter((provider) => isTokonSeedreamProvider(provider, seedreamGroup)).map((provider) => provider.id)
-                    : lead && isTokonSeedance25Flash(lead.upstreamModel) ? [tokonFlashProvider?.id] : undefined;
+                    : happyWanGroup
+                      ? providers.filter((provider) => isTokonHappyWanProvider(provider, happyWanGroup.providerName)).map((provider) => provider.id)
+                      : lead && isTokonSeedance25Flash(lead.upstreamModel) ? [tokonFlashProvider?.id] : undefined;
                   return (
                     <MediaFamilyCard
                       key={family.id}
@@ -2686,7 +2830,7 @@ export function MediaModelsPage() {
                       drafts={drafts}
                       providerOptions={matchingProviders
                         ? providerOptions.filter((option) => !option.value || matchingProviders.includes(option.value))
-                        : providerOptions}
+                        : providerOptions.filter((option) => !providers.some((provider) => provider.id === option.value && TOKON_HAPPYWAN_PROVIDERS.some((name) => name === provider.name)))}
                       providerModels={providerModels}
                       fetchingProvider={fetchingProvider}
                       busy={busy}
@@ -2820,6 +2964,15 @@ export function MediaModelsPage() {
       >
         <MediaReconciliation onPendingCount={setPendingReconcile} />
       </div>
+
+      <div
+        id="media-panel-audio"
+        role="tabpanel"
+        aria-labelledby="media-tab-audio"
+        hidden={section !== "audio"}
+      >
+        <BatchAudio providers={providers} />
+      </div>
     </div>
   );
 }
@@ -2882,6 +3035,7 @@ function MediaFamilyCard({
   const isToapis = lead.adapter === "toapis";
   const isTokeneasy = lead.adapter === "tokeneasy";
   const tokonFlash = isTokonSeedance25Flash(lead.upstreamModel);
+  const tokonHappyWan = isTokonHappyWanAdapter(lead);
   const tokonSeedream = lead.tokonSeedream ? TOKON_SEEDREAM_IMAGE_MODELS.get(lead.upstreamModel) : undefined;
   const imagePricing = lead.imagePricing;
   const tokonBudget = tokonSeedream && imagePricing?.outputTiers.length ? previewTokonSeedreamBudget(lead, imagePricing) : undefined;
@@ -2912,13 +3066,14 @@ function MediaFamilyCard({
   const preview =
     tiers.find((draft) => tierLabel(draft) === previewTier) ??
     lead;
+  const maxAllowedDuration = tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : 30;
   const minDuration = Math.max(
     2,
-    Math.min(30, Number.parseInt(lead.minDuration, 10) || DEFAULT_MIN_DURATION),
+    Math.min(maxAllowedDuration, Number.parseInt(lead.minDuration, 10) || DEFAULT_MIN_DURATION),
   );
   const maxDuration = Math.max(
     minDuration,
-    Math.min(30, Number.parseInt(lead.maxDuration, 10) || DEFAULT_MAX_DURATION),
+    Math.min(maxAllowedDuration, Number.parseInt(lead.maxDuration, 10) || DEFAULT_MAX_DURATION),
   );
   const legacyTiers = tiers.filter((draft) => draft.legacyDurations !== undefined);
   const conflicts = sharedConflicts(tiers);
@@ -3082,7 +3237,7 @@ function MediaFamilyCard({
           <Select
             ariaLabel={`模型 ${name} 类型`}
             value={lead.kind}
-            disabled={busy || Boolean(tokonSeedream)}
+            disabled={busy || Boolean(tokonSeedream) || tokonHappyWan}
             onChange={(value) =>
               onUpdateKind(indexes, value === "image" ? "image" : "video")
             }
@@ -3094,8 +3249,8 @@ function MediaFamilyCard({
           <Select
             ariaLabel={`模型 ${name} 适配器`}
             value={lead.adapter ?? "ark"}
-            disabled={busy || Boolean(tokonSeedream)}
-            options={ADAPTER_OPTIONS}
+            disabled={busy || Boolean(tokonSeedream) || tokonHappyWan}
+            options={tokonHappyWan ? ADAPTER_OPTIONS : ADAPTER_OPTIONS.filter((option) => option.value !== "tokon-happywan")}
             onChange={(adapter) => onUpdateFamily(indexes, {
               adapter,
               supportedAspectRatios: undefined,
@@ -3129,10 +3284,10 @@ function MediaFamilyCard({
             aria-label={`模型 ${name} 上游模型`}
             placeholder="供应商已开通的模型"
             value={lead.upstreamModel}
-            readOnly={Boolean(tokonSeedream)}
+            readOnly={Boolean(tokonSeedream) || tokonHappyWan}
             onChange={(event) => onUpdateUpstream(indexes, event.target.value)}
           />
-          {fetchedModels !== undefined && !tokonSeedream ? (
+          {fetchedModels !== undefined && !tokonSeedream && !tokonHappyWan ? (
             fetchedModels.length > 0 ? (
               <Select
                 ariaLabel={`模型 ${name} 从供应商列表选择`}
@@ -3305,6 +3460,7 @@ function MediaFamilyCard({
                       <Select
                         ariaLabel={`模型 ${name} 第 ${row + 1} 档分辨率`}
                         value={tier.resolutions[0] ?? ""}
+                        disabled={tokonHappyWan}
                         onChange={(value) =>
                           onUpdateTier(index, { resolutions: [value], name: tierName(name, { ...tier, resolutions: [value] }) })
                         }
@@ -3323,6 +3479,7 @@ function MediaFamilyCard({
                       aria-label={`模型 ${name} ${label} 平台模型 ID`}
                       placeholder="默认同上游"
                       value={tier.id}
+                      readOnly={tokonHappyWan}
                       onChange={(event) => onUpdateTier(index, { id: event.target.value })}
                     />
                   </td>
@@ -3342,7 +3499,7 @@ function MediaFamilyCard({
                           } } : {}),
                         } : {}),
                       })}
-                      options={tokonFlash ? BILLING_UNIT_OPTIONS.filter((option) => option.value === "second") : BILLING_UNIT_OPTIONS}
+                      options={tokonFlash || tokonHappyWan ? BILLING_UNIT_OPTIONS.filter((option) => option.value === "second") : BILLING_UNIT_OPTIONS}
                     />}
                   </td>
                   <td className="num">
@@ -3537,7 +3694,7 @@ function MediaFamilyCard({
         </div>
       ) : null}
 
-      {!tokonFlash ? <div style={{ margin: "18px 0" }}>
+      {!tokonFlash && !tokonHappyWan ? <div style={{ margin: "18px 0" }}>
         <h3>路由池 · 每个档位独立配置</h3>
         <p className="readout">同一真实模型可绑定多个供应商，共用当前适配器、上游模型和能力。优先级小者先用，同优先级按权重轮转。</p>
         <p className="readout">媒体在生成阶段开始时选择供应商；任务受理后固定该供应商查询与结算，结果不明时进入核对，不跨供应商重复提交。</p>
@@ -3711,7 +3868,7 @@ function MediaFamilyCard({
               onChange={(event) =>
                 onUpdateFamily(indexes, {
                   videoReference: event.target.checked
-                    ? lead.videoReference ?? {
+                    ? lead.videoReference ?? (tokonHappyWan ? tokonHappyWanReference() : {
                         enabled: true,
                         // 2.5 的输入上限独立于旧 2.0 默认值，避免把 30 秒参考片误限为 15 秒。
                         maxDurationSeconds: arkSeedance25 || tokonFlash || isTokeneasy || magi ? "30" : "15",
@@ -3720,7 +3877,7 @@ function MediaFamilyCard({
                         ...(magi || tokonFlash ? { maxAudioSeconds: "30" } : {}),
                         tokenCostCredits: isToapis || tokonFlash ? "0" : "",
                         tokenPriceCredits: isToapis || tokonFlash ? "0" : "",
-                      }
+                      })
                     : undefined,
                 })
               }
@@ -3728,7 +3885,7 @@ function MediaFamilyCard({
             <span>
               <strong>启用视频参考</strong>
               <span className="video-reference-note">
-                {" "}整卡共享 · 原片段 + 替换图 · {referenceSecondPrice
+                {" "}整卡共享 · {tokonHappyWan ? "参考视频和成片分别按实际秒数结算" : <>原片段 + 替换图 · {referenceSecondPrice
                   ? "参考视频与普通视频使用同档每输出秒价格"
                   : isToapis
                   ? preview.billingUnit === "request"
@@ -3736,7 +3893,7 @@ function MediaFamilyCard({
                     : preview.billingUnit === "token"
                       ? "按实际 total_tokens 幂等结算"
                       : "按输出秒数和档位售价结算"
-                  : "按实际 usage token 幂等实扣，不按秒预估"}
+                  : "按实际 usage token 幂等实扣，不按秒预估"}</>}
               </span>
             </span>
           </label>
@@ -3750,7 +3907,7 @@ function MediaFamilyCard({
                     type="number"
                     inputMode="numeric"
                     min={2}
-                    max={isToapis ? (kling || magi ? 30 : 15) : arkSeedance25 || isTokeneasy || tokonFlash ? 30 : 90}
+                    max={tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : isToapis ? (kling || magi ? 30 : 15) : arkSeedance25 || isTokeneasy || tokonFlash ? 30 : 90}
                     step={1}
                     aria-label={`模型 ${name} 视频参考时长上限`}
                     value={reference.maxDurationSeconds}
@@ -3772,7 +3929,7 @@ function MediaFamilyCard({
                     type="number"
                     inputMode="numeric"
                     min={1}
-                    max={kling || wan || magi ? 10 : 8}
+                    max={tokonHappyWan ? 50 : kling || wan || magi ? 10 : 8}
                     step={1}
                     aria-label={`模型 ${name} 视频参考图上限`}
                     value={reference.maxImages}
@@ -3811,7 +3968,7 @@ function MediaFamilyCard({
                     type="number"
                     inputMode="numeric"
                     min={0}
-                    max={Number(reference.maxDurationSeconds) || 90}
+                    max={Number(reference.maxDurationSeconds) || (tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : 90)}
                     step={1}
                     aria-label={`模型 ${name} 参考音频时长上限`}
                     value={reference.maxAudioSeconds ?? "0"}
@@ -3822,7 +3979,7 @@ function MediaFamilyCard({
                       })
                     }
                   />
-                  <span className="video-reference-note">0 = 不发送原片音轨。{wan ? "Wan 3.0 参考音频合计上限 15 秒" : magi ? "MAGI-2 参考音频合计上限 30 秒" : tokonFlash || arkSeedance25 ? "参考音频单段上限 30 秒" : "Ark 2.0 单段上限 15 秒"}</span>
+                  <span className="video-reference-note">0 = 不发送原片音轨。{tokonHappyWan ? "参考音频合计上限 45 秒" : wan ? "Wan 3.0 参考音频合计上限 15 秒" : magi ? "MAGI-2 参考音频合计上限 30 秒" : tokonFlash || arkSeedance25 ? "参考音频单段上限 30 秒" : "Ark 2.0 单段上限 15 秒"}</span>
                 </label> : null}
                 {!isToapis && !referenceSecondPrice ? <label className="field">
                   <span className="field-label">Token 成本（Credit/1M token）</span>
@@ -3833,10 +3990,12 @@ function MediaFamilyCard({
                   <input className="input num" inputMode="decimal" aria-label={`模型 ${name} 视频参考 token 售价`} value={reference.tokenPriceCredits} disabled={busy} onChange={(event) => onUpdateTier(previewIndex, { videoReference: { ...reference, tokenPriceCredits: event.target.value } })} />
                 </label> : null}
               </div>
-              {isToapis ? (
+              {isToapis || tokonHappyWan ? (
                 <div role="group" aria-label={`模型 ${name} 视频参考价格`}>
                   <p className="video-reference-note">
-                    {magi
+                    {tokonHappyWan
+                      ? "下表设置输入视频每秒成本和售价，输出每秒费率在上方设置。"
+                      : magi
                       ? "MAGI-2 参考图片、视频和音频不单独计费，沿用输出秒数计价。"
                       : preview.billingUnit === "request"
                       ? "无论镜头时长或是否输入视频，均按每次请求的固定价格结算。"
@@ -3859,7 +4018,7 @@ function MediaFamilyCard({
                           const tier = drafts[index];
                           const label = tierLabel(tier);
                           const tokenReference = tier.billingUnit === "token";
-                          const independentReferencePricing = tier.adapter === "toapis" && tier.upstreamModel.trim() === "kling-4.0";
+                          const independentReferencePricing = hasIndependentReferencePrice(tier);
                           const referenceCostValue = tokenReference
                             ? tier.videoReference?.tokenCostCredits ?? "0"
                             : independentReferencePricing

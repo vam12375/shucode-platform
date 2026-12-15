@@ -18,7 +18,10 @@ interface SnapshotRates {
   unit?: "request" | "image" | "second";
   perRequest?: string;
   perUnit?: string;
+  inputPerSecond?: string;
   quantity?: number;
+  inputMilliseconds?: number;
+  outputMilliseconds?: number;
   inputPerMtok: string;
   outputPerMtok: string;
   cacheReadPerMtok: string;
@@ -90,7 +93,9 @@ export function historicalCostDisplay(
       : cost.rates?.unit === "image"
       ? "按实际生成张数与任务冻结采购价计算，供参考，非供应商最终账单。"
       : cost.rates?.unit === "second"
-      ? "按实际输出秒数与任务冻结采购价计算，供参考，非供应商最终账单。"
+      ? cost.rates.outputMilliseconds !== undefined
+        ? "按输入视频和成片的实际毫秒数与任务冻结采购价计算，供参考，非供应商最终账单。"
+        : "按实际输出秒数与任务冻结采购价计算，供参考，非供应商最终账单。"
       : cost.usageEstimated
       ? "按估算 Token 与请求时的冻结采购价计算，供参考，非供应商最终账单。"
       : "按实际上游 Token 与请求时的冻结采购价计算，供参考，非供应商最终账单。",
@@ -99,8 +104,12 @@ export function historicalCostDisplay(
 
 export function frozenCostRateText(
   rates: SnapshotRates | undefined,
-  key: "inputPerMtok" | "outputPerMtok" | "cacheReadPerMtok" | "cacheWritePerMtok" | "perRequest" | "perUnit",
+  key: "inputPerMtok" | "outputPerMtok" | "cacheReadPerMtok" | "cacheWritePerMtok" | "perRequest" | "perUnit" | "inputPerSecond",
 ): string {
+  if (key === "inputPerSecond") {
+    if (rates?.unit !== "second" || !rates.inputPerSecond?.trim()) return "未记录";
+    return `${rates.currency?.trim().toUpperCase() || "币种未记录"} ${rates.inputPerSecond} / 秒输入视频`;
+  }
   if (rates?.unit === "request") {
     if (!rates.perRequest?.trim()) return "未记录";
     return `${rates.currency?.trim().toUpperCase() || "币种未记录"} ${rates.perRequest} / 次成功请求`;
@@ -112,6 +121,11 @@ export function frozenCostRateText(
   }
   if (!rates || !rates[key]?.trim()) return "未记录";
   return `${rates.currency?.trim().toUpperCase() || "币种未记录"} ${rates[key]} / 百万 Token`;
+}
+
+export function frozenVideoSeconds(milliseconds: number | undefined): string {
+  if (typeof milliseconds !== "number" || !Number.isSafeInteger(milliseconds) || milliseconds < 0) return "未记录";
+  return `${(milliseconds / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} 秒`;
 }
 
 export function usageModelName(model: string, displayName?: string): string {

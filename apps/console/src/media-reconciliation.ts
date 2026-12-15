@@ -5,6 +5,7 @@ export type ReconciliationOutcome =
   | "video_usage"
   | "image_task"
   | "image_result"
+  | "audio_result"
   | "narration_result"
   | "narration_not_accepted"
   | "not_accepted";
@@ -19,7 +20,11 @@ const VIDEO_OUTCOMES: ReconciliationOutcome[] = [
   "not_accepted",
 ];
 
-const OUTCOME_OPTIONS: Record<"image" | "video" | "narration", SelectOption[]> = {
+const OUTCOME_OPTIONS: Record<"image" | "video" | "narration" | "audio", SelectOption[]> = {
+  audio: [
+    { value: "audio_result", label: "音频已生成，补录原始时长与结果" },
+    { value: "not_accepted", label: "确认未受理，零扣关闭" },
+  ],
   narration: [
     { value: "narration_result", label: "独白已生成，补录音频结果 URL" },
     { value: "narration_not_accepted", label: "确认配音未受理，允许显式重试" },
@@ -47,6 +52,7 @@ const ASYNC_IMAGE_MODELS = new Set([
 ]);
 
 interface ReconciliationGeneration {
+  entry?: string;
   kind: string;
   modelId: string;
   resolution?: string;
@@ -66,27 +72,36 @@ export interface MediaReconciliationProject {
   }[];
 }
 
-export function outputSecondsReconciliationProvider(
-  project: MediaReconciliationProject,
-): "ToAPIs" | "Tokon" | undefined {
+function frozenVideoModel(project: MediaReconciliationProject) {
   // 只能依据制作单冻结的 SKU 判断，避免当前目录变更后把旧账单按错模型核对。
   const request = project.canvas ?? project.agentGeneration;
   const modelID = request
     ? request.kind === "video" ? request.modelId : undefined
     : project.brief?.videoModel;
-  if (!modelID) return;
-  const model = project.models?.find((item) => item.id === modelID);
-  if (model?.kind !== "video") return;
+  return modelID ? project.models?.find((item) => item.id === modelID && item.kind === "video") : undefined;
+}
+
+export function outputSecondsReconciliationProvider(
+  project: MediaReconciliationProject,
+): "ToAPIs" | "Tokon" | undefined {
+  const model = frozenVideoModel(project);
+  if (!model) return;
   if (model.adapter === "toapis" && model.upstreamModel === "magi-2") return "ToAPIs";
   if (model.adapter === "ark" && model.upstreamModel === "seedance-2.5-flash") return "Tokon";
+}
+
+export function usesTokonHappyWanVideoUsage(project: MediaReconciliationProject): boolean {
+  const model = frozenVideoModel(project);
+  return model?.adapter === "tokon-happywan" && model.upstreamModel === "happywan";
 }
 
 export function hasAsyncImageReconciliation(
   project: MediaReconciliationProject,
 ): boolean {
   // 恢复能力必须来自本次已冻结的 SKU，不能随当前模型目录变化或误用另一个图片型号。
-  const modelID = project.canvas
-    ? project.canvas.kind === "image" ? project.canvas.modelId : undefined
+  const request = project.canvas ?? project.agentGeneration;
+  const modelID = request
+    ? request.kind === "image" ? request.modelId : undefined
     : project.brief?.imageModel;
   if (!modelID) return false;
   const model = project.models?.find((item) => item.id === modelID);
@@ -106,6 +121,7 @@ export function reconciliationOutcomesForStage(
   if (stage === "image") return asyncImage ? ASYNC_IMAGE_OUTCOMES : IMAGE_OUTCOMES;
   if (stage === "video_usage") return ["video_usage"];
   if (stage === "video") return VIDEO_OUTCOMES;
+  if (stage === "audio") return ["audio_result", "not_accepted"];
   if (stage === "narration") return NARRATION_OUTCOMES;
   return [];
 }
@@ -113,7 +129,7 @@ export function reconciliationOutcomesForStage(
 export function reconciliationOptionsForStage(stage?: string, asyncImage = false): SelectOption[] {
   if (stage === "video_usage") return VIDEO_USAGE_OPTIONS;
   if (stage === "image" && asyncImage) return ASYNC_IMAGE_OPTIONS;
-  if (stage === "image" || stage === "video" || stage === "narration") return OUTCOME_OPTIONS[stage];
+  if (stage === "image" || stage === "video" || stage === "narration" || stage === "audio") return OUTCOME_OPTIONS[stage];
   return [];
 }
 
@@ -124,6 +140,7 @@ export function defaultReconciliationOutcome(
   if (stage === "image") return asyncImage ? "image_task" : "image_result";
   if (stage === "video_usage") return "video_usage";
   if (stage === "video") return "video_task";
+  if (stage === "audio") return "audio_result";
   if (stage === "narration") return "narration_result";
   return "";
 }
@@ -136,6 +153,7 @@ export function reconciliationValueLabel(
   if (outcome === "video_usage") return usesOutputSeconds ? "供应商确认的实际输出秒数" : "供应商确认的实际 token 数";
   if (outcome === "image_task") return "图片 Task ID";
   if (outcome === "image_result") return "图片结果 URL";
+  if (outcome === "audio_result") return "WAV 原件地址";
   if (outcome === "narration_result") return "全片独白音频 URL";
   return "";
 }
@@ -148,7 +166,7 @@ export function reconciliationValuePlaceholder(
   if (outcome === "video_usage") return usesOutputSeconds ? "例如 5（4–30 秒）" : "例如 108900";
   if (outcome === "image_task") return "供应商返回的图片任务 ID";
   if (outcome === "image_result") return "可直接下载的图片结果地址";
-  if (outcome === "narration_result") return "经供应商核实可直接下载的音频结果地址";
+  if (outcome === "audio_result" || outcome === "narration_result") return "经供应商核实可直接下载的音频结果地址";
   return "";
 }
 
