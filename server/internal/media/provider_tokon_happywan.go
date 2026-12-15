@@ -61,34 +61,23 @@ func (p Provider) submitTokonHappyWan(ctx context.Context, m Model, r CanvasRequ
 			media = append(media, happyWanMedia{Type: role, URL: url})
 		}
 	}
-	taskType := "auto"
-	if r.ReferenceMode == "multimodal" && len(media) > 0 {
-		taskType = "reference"
-	}
-	// Tokon 的 HappyWan 渠道会拒绝 Ark 请求，必须使用 DashScope 异步协议。
-	parameters := map[string]any{
-		"reference_task_type": taskType, "resolution": strings.ToUpper(r.Resolution),
-		"ratio": providerVideoRatio(r.AspectRatio), "duration": r.Duration, "watermark": false,
-	}
-	if m.GenerateAudio {
-		audio := true
-		if r.GenerateAudio != nil {
-			audio = *r.GenerateAudio
-		}
-		parameters["audio"] = audio
-	}
-	if r.ReturnLastFrame != nil {
-		parameters["return_last_frame"] = *r.ReturnLastFrame
-	}
 	body := struct {
 		Model string `json:"model"`
 		Input struct {
 			Prompt string          `json:"prompt"`
 			Media  []happyWanMedia `json:"media,omitempty"`
 		} `json:"input"`
-		Parameters map[string]any `json:"parameters"`
-	}{Model: m.UpstreamModel, Parameters: parameters}
+		Parameters struct {
+			Resolution string `json:"resolution"`
+			Ratio      string `json:"ratio"`
+			Duration   int    `json:"duration"`
+		} `json:"parameters"`
+	}{Model: m.UpstreamModel}
 	body.Input.Prompt, body.Input.Media = r.Prompt, media
+	// Tokon 使用 DashScope 异步路径，但会拒绝原生接口的任务类型、音频、尾帧和水印参数。
+	body.Parameters.Resolution = strings.ToUpper(r.Resolution)
+	body.Parameters.Ratio = providerVideoRatio(r.AspectRatio)
+	body.Parameters.Duration = r.Duration
 	var out struct {
 		Output struct {
 			TaskID string `json:"task_id"`

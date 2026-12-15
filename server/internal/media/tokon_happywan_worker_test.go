@@ -23,8 +23,9 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 		usage         string
 		missingInput  bool
 		missingOutput bool
+		retryRejected bool
 	}{
-		{name: "complete_usage", usage: `{"input_video_duration":2.375,"output_video_duration":7.25,"duration":9.625}`},
+		{name: "complete_usage_after_retry", usage: `{"input_video_duration":2.375,"output_video_duration":7.25,"duration":9.625}`, retryRejected: true},
 		{name: "missing_input", usage: `{"output_video_duration":7.25,"duration":9.625}`, missingInput: true},
 		{name: "missing_output", usage: `{"input_video_duration":2.375,"duration":9.625}`, missingOutput: true},
 	} {
@@ -48,7 +49,7 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 			model := Model{
 				ID: "tokon-happywan-8-720p", Name: "HappyWan 八折", Kind: "video", Adapter: tokonHappyWanAdapter,
 				ProviderID: provider.ID, UpstreamModel: tokonHappyWanModel, Resolutions: []string{"720p"},
-				MinDuration: 2, MaxDuration: 45, PriceMicro: 300_000, CostMicro: 240_000,
+				MinDuration: 2, MaxDuration: 45, PriceMicro: 300_000, CostMicro: 240_000, GenerateAudio: tc.retryRejected,
 				PriceVersion: "fixture", BillingUnit: BillingUnitSecond,
 				VideoReference: &VideoReferenceCapability{
 					MaxDurationSeconds: 45, MaxImages: 50, MaxAudioSeconds: 45, InputSecondPricing: true,
@@ -91,6 +92,7 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 				return ReferenceMetadata{DurationSeconds: 7.25, Width: 1280, Height: 720}, nil
 			}
 			var submits, polls, downloads int
+			var rejectedReservationID string
 			client := &http.Client{Transport: referenceTransport(func(r *http.Request) (*http.Response, error) {
 				wantAuthorization := "Bearer " + key
 				if r.URL.String() == resultURL {
@@ -107,6 +109,7 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 						t.Fatal("submission must explicitly enable asynchronous execution")
 					}
 					var body struct {
+						Model string `json:"model"`
 						Input struct {
 							Prompt string `json:"prompt"`
 							Media  []struct {
@@ -115,12 +118,27 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 							} `json:"media"`
 						} `json:"input"`
 						Parameters struct {
-							Duration int `json:"duration"`
+							Duration   int    `json:"duration"`
+							Resolution string `json:"resolution"`
+							Ratio      string `json:"ratio"`
 						} `json:"parameters"`
 					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Parameters.Duration != 8 || body.Input.Prompt != "match the reference movement" || len(body.Input.Media) != 1 ||
+					decoder := json.NewDecoder(r.Body)
+					decoder.DisallowUnknownFields()
+					if err := decoder.Decode(&body); err != nil || body.Model != "happywan" || body.Parameters.Duration != 8 ||
+						body.Parameters.Resolution != "720P" || body.Parameters.Ratio != "16:9" || body.Input.Prompt != "match the reference movement" || len(body.Input.Media) != 1 ||
 						body.Input.Media[0].Type != "reference_video" || !strings.Contains(body.Input.Media[0].URL, "/"+asset.ID+"?") {
 						t.Fatalf("unexpected HappyWan submission: %+v, %v", body, err)
+					}
+					if tc.retryRejected && submits == 1 {
+						pending, err := f.s.Repo.Store.ListOpenReservations(ctx, 10)
+						if err != nil || len(pending) != 1 {
+							t.Fatalf("expected a single request identity before rejection: %v, %v", pending, err)
+						}
+						rejectedReservationID = pending[0].ID
+						response.StatusCode = http.StatusBadRequest
+						response.Body = io.NopCloser(strings.NewReader(`{"code":"BAD_REQUEST","message":"当前渠道不支持这些参数：audio, reference_task_type, return_last_frame, watermark","request_id":"rejected-request"}`))
+						return response, nil
 					}
 					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"` + taskID + `","task_status":"PENDING"}}`))
 				case "GET " + queryPath:
@@ -148,23 +166,52 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 				Duration: 8, Count: 1, ExpectedQuoteMicro: 8*300_000 + 45*150_000,
 				BoardID: "board", NodeID: "node", WorkspacePath: "/fixture",
 			}
+			if tc.retryRejected {
+				// 旧版画布仍会发送这两个选项，失败后会沿用同一请求快照重试。
+				audio, tail := true, true
+				request.GenerateAudio, request.ReturnLastFrame = &audio, &tail
+			}
 			project, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), request)
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantSubmits := 1
+			if tc.retryRejected {
+				for range 3 {
+					f.s.Tick(ctx)
+				}
+				project = current(t, f, project)
+				shot := project.Shots[0]
+				if project.Status != "failed" || shot.Error != "provider_rejected" || shot.VideoTaskID != "" || shot.ReservationID != "" || project.ChargedMicro != 0 || submits != 1 || polls != 0 || downloads != 0 {
+					t.Fatalf("rejected request did not close cleanly: status=%s, shot=%+v, submits=%d polls=%d downloads=%d", project.Status, shot, submits, polls, downloads)
+				}
+				rejected, err := f.s.Repo.Store.GetQuotaReservation(ctx, rejectedReservationID)
+				if err != nil || rejected == nil || rejected.Status != store.ReservationReleased {
+					t.Fatalf("request identity was not released: %v, %v", rejected, err)
+				}
+				diagnostics := project.ProviderDiagnostics
+				if len(diagnostics) != 1 || diagnostics[0].Code != "BAD_REQUEST" || diagnostics[0].RequestID != "rejected-request" {
+					t.Fatalf("rejection diagnostics were lost: %+v", diagnostics)
+				}
+				project, err = f.s.Action(ctx, f.team, project.ID, project.Version, "retry")
+				if err != nil || project.Status != "queued" || project.Shots[0].Attempt != shot.Attempt+1 {
+					t.Fatalf("retry did not queue the failed shot for its next attempt: %v, %v", project, err)
+				}
+				wantSubmits++
+			}
 			f.s.Tick(ctx)
 			project = current(t, f, project)
 			reservationID := project.Shots[0].ReservationID
-			if reservationID == "" || project.Shots[0].VideoTaskID != taskID || submits != 1 || polls != 0 {
-				t.Fatalf("generation did not persist original task and reservation: submits=%d polls=%d", submits, polls)
+			if reservationID == "" || reservationID == rejectedReservationID || project.Shots[0].VideoTaskID != taskID || submits != wantSubmits || polls != 0 {
+				t.Fatalf("generation did not persist the accepted task and request identity: submits=%d polls=%d", submits, polls)
 			}
 			for range 5 {
 				f.s.Tick(ctx)
 			}
 			project = current(t, f, project)
 			shot := project.Shots[0]
-			if shot.OutputAssetID == "" || shot.VideoTaskID != taskID || submits != 1 || polls != 1 || downloads != 1 {
-				t.Fatalf("generation did not archive exactly one original video: %+v, submits=%d polls=%d downloads=%d", shot, submits, polls, downloads)
+			if shot.OutputAssetID == "" || shot.VideoTaskID != taskID || submits != wantSubmits || polls != 1 || downloads != 1 {
+				t.Fatalf("generation did not archive exactly one video: %+v, submits=%d polls=%d downloads=%d", shot, submits, polls, downloads)
 			}
 			if tc.missingInput || tc.missingOutput {
 				if project.Status != "reconciliation_required" || shot.Error != "provider_usage_missing" || project.ChargedMicro != 0 {
@@ -196,8 +243,11 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 			project = current(t, f, project)
 			const wantSale = 2_531_250
 			const wantCost = 2_025_000
-			if project.Status != "completed" || project.OutputAssetID != shot.OutputAssetID || project.ChargedMicro != wantSale || submits != 1 || polls != 1 || downloads != 1 {
+			if project.Status != "completed" || project.OutputAssetID != shot.OutputAssetID || project.ChargedMicro != wantSale || submits != wantSubmits || polls != 1 || downloads != 1 {
 				t.Fatalf("unexpected completion: status=%s charged=%d, submits=%d polls=%d downloads=%d", project.Status, project.ChargedMicro, submits, polls, downloads)
+			}
+			if tc.retryRejected && (project.Canvas.GenerateAudio == nil || !*project.Canvas.GenerateAudio || project.Canvas.ReturnLastFrame == nil || !*project.Canvas.ReturnLastFrame || !project.Models[0].GenerateAudio || project.Shots[0].LastFrameAssetID != "") {
+				t.Fatalf("retry changed the frozen settings or fabricated a tail frame: canvas=%+v, models=%+v, shot=%+v", project.Canvas, project.Models, project.Shots[0])
 			}
 			rows, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team})
 			if err != nil || len(rows) != 1 {

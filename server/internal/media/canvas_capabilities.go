@@ -24,7 +24,7 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 		c := &CanvasCapabilities{
 			Modes: []string{"frames", "multimodal"}, MaxImages: tokonHappyWanMaxReferenceImages,
 			MaxAudios: 10, MaxTotalReferences: 70, MaxAudioSeconds: tokonHappyWanMaxDuration,
-			GenerateAudio: m.GenerateAudio, ReturnLastFrame: true, AudioOnlyReference: true,
+			AudioOnlyReference: true,
 		}
 		if ref := m.VideoReference; ref != nil && ref.InputSecondPricing {
 			c.MaxVideos, c.MaxVideoSeconds = 10, ref.MaxDurationSeconds
@@ -160,7 +160,8 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 	if c == nil || r.ReferenceMode != "" && !slices.Contains(c.Modes, r.ReferenceMode) {
 		return ErrInvalid
 	}
-	if r.GenerateAudio != nil && !c.GenerateAudio || r.ReturnLastFrame != nil && !c.ReturnLastFrame {
+	// 旧版画布会随 HappyWan 请求发送这两个开关。保留请求快照，适配器始终使用渠道默认行为。
+	if !m.IsTokonHappyWan() && (r.GenerateAudio != nil && !c.GenerateAudio || r.ReturnLastFrame != nil && !c.ReturnLastFrame) {
 		return ErrInvalid
 	}
 	if r.ReferenceMode != "multimodal" && len(r.AudioAssetIDs) > 0 {

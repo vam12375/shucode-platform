@@ -48,15 +48,15 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 		multimodal = append(multimodal, reference{"reference_audio", audios[i]})
 	}
 	for _, tc := range []struct {
-		name, mode, aspectRatio, taskType, wireRatio string
-		images, videos, audios                       []string
-		media                                        []reference
-		audio, returnLastFrame                       bool
+		name, mode, aspectRatio, wireRatio string
+		images, videos, audios             []string
+		media                              []reference
+		audio, returnLastFrame             bool
 	}{
-		{name: "text", mode: "frames", aspectRatio: "auto", taskType: "auto", wireRatio: "adaptive"},
-		{name: "frames", mode: "frames", aspectRatio: "auto", taskType: "auto", wireRatio: "adaptive", images: images[:2],
+		{name: "text", mode: "frames", aspectRatio: "auto", wireRatio: "adaptive"},
+		{name: "frames", mode: "frames", aspectRatio: "auto", wireRatio: "adaptive", images: images[:2],
 			media: []reference{{"first_frame", images[0]}, {"last_frame", images[1]}}, audio: true, returnLastFrame: true},
-		{name: "70 references", mode: "multimodal", aspectRatio: "16:9", taskType: "reference", wireRatio: "16:9",
+		{name: "70 references", mode: "multimodal", aspectRatio: "16:9", wireRatio: "16:9",
 			images: images, videos: videos, audios: audios, media: multimodal, audio: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,13 +77,9 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 							Media  []reference `json:"media"`
 						} `json:"input"`
 						Parameters struct {
-							ReferenceTaskType string `json:"reference_task_type"`
-							Resolution        string `json:"resolution"`
-							Ratio             string `json:"ratio"`
-							Duration          int    `json:"duration"`
-							Audio             *bool  `json:"audio"`
-							Watermark         *bool  `json:"watermark"`
-							ReturnLastFrame   *bool  `json:"return_last_frame"`
+							Resolution string `json:"resolution"`
+							Ratio      string `json:"ratio"`
+							Duration   int    `json:"duration"`
 						} `json:"parameters"`
 					}
 					decoder := json.NewDecoder(req.Body)
@@ -95,9 +91,7 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 						t.Fatalf("unexpected HappyWan input: model=%q prompt=%q media=%+v", body.Model, body.Input.Prompt, body.Input.Media)
 					}
 					p := body.Parameters
-					if p.ReferenceTaskType != tc.taskType || p.Resolution != "480P" || p.Ratio != tc.wireRatio || p.Duration != 45 ||
-						p.Audio == nil || *p.Audio != tc.audio || p.Watermark == nil || *p.Watermark ||
-						p.ReturnLastFrame == nil || *p.ReturnLastFrame != tc.returnLastFrame {
+					if p.Resolution != "480P" || p.Ratio != tc.wireRatio || p.Duration != 45 {
 						t.Fatalf("unexpected HappyWan parameters: %+v", p)
 					}
 					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"task-happywan","task_status":"PENDING"},"request_id":"submitted"}`))

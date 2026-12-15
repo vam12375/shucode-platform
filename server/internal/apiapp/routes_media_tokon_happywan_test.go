@@ -59,7 +59,7 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 	seven := media.Model{
 		ID: "tokon-happywan-7-720p", Name: "HappyWan 七折 720p", Kind: "video",
 		ProviderID: sevenID, Adapter: "tokon-happywan", UpstreamModel: "happywan",
-		Resolutions: []string{"720p"}, MinDuration: 5, MaxDuration: 10,
+		Resolutions: []string{"720p"}, MinDuration: 5, MaxDuration: 10, GenerateAudio: true,
 		PriceVersion: "fixture", PriceMicro: 100, CostMicro: 90, BillingUnit: media.BillingUnitSecond,
 	}
 	eight := seven
@@ -143,6 +143,10 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 			group, _ := row["groupId"].(string)
 			if row["id"] != aliases[model.ID] || group == "" || groups[group] || row["adapter"] != nil || row["providerId"] != nil {
 				t.Fatalf("invalid public model entry %+v", row)
+			}
+			capabilities, _ := row["canvasCapabilities"].(map[string]any)
+			if capabilities["generateAudio"] != false || capabilities["returnLastFrame"] != false || capabilities["audioOnlyReference"] != true {
+				t.Fatalf("invalid HappyWan canvas capabilities %+v", capabilities)
 			}
 			ref, _ := row["videoReference"].(map[string]any)
 			if model.VideoReference != nil && (ref["inputSecondPricing"] != true || ref["maxDurationSeconds"] != float64(45) || ref["costMicro"] != nil) {

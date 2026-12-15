@@ -134,7 +134,9 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}
 		}
 		tailID := saved.LastFrameAssetID
-		if p.Canvas != nil && p.Canvas.ReturnLastFrame != nil && *p.Canvas.ReturnLastFrame && tailID == "" {
+		// 老版本 HappyWan 订单可能勾选过尾帧回传。新提交无法请求尾帧，有成片即可继续结算。
+		if p.Canvas != nil && p.Canvas.ReturnLastFrame != nil && *p.Canvas.ReturnLastFrame && tailID == "" &&
+			(!model.IsTokonHappyWan() || saved.LastFrameResultURL != "") {
 			if saved.LastFrameResultURL == "" {
 				_, err := s.workerUpdate(ctx, p, func(v *Project) {
 					v.Status, v.Error = "reconciliation_required", "last_frame_result_missing"
