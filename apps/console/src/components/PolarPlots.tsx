@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import type { ChartDatum, ChartSeries } from "./charts.js";
 import { entityColor } from "./polar-colors.js";
 import { PolarTooltip, type PolarTooltipData } from "./PolarTooltip.js";
@@ -91,22 +91,90 @@ function Axes({ labels, width, height, left, right, top = 12, bottom = 26, yMin 
   const innerHeight = height - top - bottom;
   const innerWidth = width - left - right;
   const step = Math.max(1, Math.ceil(labels.length / Math.max(2, innerWidth / minGap)));
+  const indices = Array.from({ length: Math.ceil(labels.length / step) }, (_, index) => index * step);
+  const last = labels.length - 1;
+  if (last % step >= step * .6) indices.push(last);
   return <>
     {Array.from({ length: ticks + 1 }, (_, index) => {
       const value = yMin + (yMax - yMin) * index / ticks;
       const y = top + innerHeight - innerHeight * index / ticks;
       return <g key={index}><line className="polar-plot-grid" x1={left} x2={width - right} y1={y} y2={y} /><text className="polar-plot-axis" x={left - 8} y={y + 3.5} textAnchor="end">{yFormat(value)}</text></g>;
     })}
-    {labels.map((label, index) => {
-      if (index % step && index !== labels.length - 1) return null;
-      if (index === labels.length - 1 && index % step && labels.length - 1 - Math.floor((labels.length - 1) / step) * step < step * .6) return null;
-      return <text key={index} className="polar-plot-axis" x={x(index)} y={height - 6} textAnchor={index === 0 ? "start" : index === labels.length - 1 ? "end" : "middle"}>{label}</text>;
-    })}
+    {indices.map((index) => <text key={index} className="polar-plot-axis" x={x(index)} y={height - 6}
+      textAnchor={index === 0 ? "start" : index === last ? "end" : "middle"}>{labels[index]}</text>)}
   </>;
 }
 
 export function PolarLegend({ rows, percentages }: { rows: { key?: string; label: string; color?: string }[]; percentages?: number[] }) {
   return <div className="polar-plot-legend">{rows.map((row, index) => <span key={row.key ?? row.label}><i style={{ background: row.color ?? entityColor(row.key ?? row.label) }} />{row.label}{percentages ? <b>{percentages[index].toFixed(0)}%</b> : null}</span>)}</div>;
+}
+
+// 指针状态只属于命中层。移动时不再重算整张图，停在同一个桶内也无需重新格式化读数。
+function PlotCursor({ count, left, top, width, height, bars, describe }: {
+  count: number; left: number; top: number; width: number; height: number; bars?: boolean;
+  describe: (index: number) => Pick<PolarTooltipData, "title" | "rows"> & { marker: ReactNode };
+}) {
+  const [hover, setHover] = useState<{ index: number; x: number; y: number } | null>(null);
+  const index = Math.min(hover?.index ?? 0, count - 1);
+  const current = useMemo(() => {
+    const details = describe(index);
+    const label = `${details.title} ${details.rows.map((row) => `${row.label} ${row.value}`).join("，")}`;
+    return { ...details, label };
+  }, [describe, index]);
+  const frame = useRef<number | null>(null);
+  const pointer = useRef({ x: 0, y: 0 });
+  const cancelFrame = () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+  };
+  useLayoutEffect(() => cancelFrame, [count]);
+  const clear = () => {
+    cancelFrame();
+    setHover(null);
+  };
+  const move = (event: MouseEvent<SVGRectElement>) => {
+    pointer.current = { x: event.clientX, y: event.clientY };
+    if (frame.current !== null) return;
+    const target = event.currentTarget;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      const box = target.getBoundingClientRect();
+      if (!box.width) return;
+      const fraction = (pointer.current.x - box.left) / box.width;
+      const selected = bars ? Math.floor(fraction * count) : Math.round(fraction * (count - 1));
+      setHover({ index: Math.max(0, Math.min(count - 1, selected)), ...pointer.current });
+    });
+  };
+  const focusIndex = (target: SVGRectElement, selected: number) => {
+    cancelFrame();
+    const box = target.getBoundingClientRect();
+    const fraction = bars ? (selected + .5) / count : count === 1 ? .5 : selected / (count - 1);
+    setHover({ index: selected, x: box.left + fraction * box.width, y: box.top });
+  };
+  const keyboard = (event: KeyboardEvent<SVGRectElement>) => {
+    if (event.key === "Escape") { clear(); return; }
+    let selected: number;
+    switch (event.key) {
+      case "Home": selected = 0; break;
+      case "End": selected = count - 1; break;
+      case "ArrowUp":
+      case "ArrowRight": selected = Math.min(count - 1, index + 1); break;
+      case "ArrowDown":
+      case "ArrowLeft": selected = Math.max(0, index - 1); break;
+      default: return;
+    }
+    event.preventDefault();
+    focusIndex(event.currentTarget, selected);
+  };
+  return <>
+    {hover ? current.marker : null}
+    <rect className="polar-plot-hit" x={left} y={top} width={width} height={height} fill="transparent" tabIndex={0}
+      role="slider" aria-label="悬停或按左右键查看分桶明细" aria-valuemin={1} aria-valuemax={count} aria-valuenow={index + 1}
+      aria-valuetext={current.label}
+      onMouseMove={move} onMouseLeave={clear} onFocus={(event) => { if (!hover) focusIndex(event.currentTarget, 0); }}
+      onBlur={clear} onKeyDown={keyboard} />
+    <PolarTooltip data={hover ? { title: current.title, rows: current.rows, x: hover.x, y: hover.y } : null} />
+  </>;
 }
 
 export function PolarTrendChart({ data, series, height = 250, stacked = false, emptyText = "当前范围暂无数据。", ariaLabel, showLegend = series.length > 1, yMin = 0, yMax, reference, band, tipTitle, tipExtra, curve = false, area, fillOpacity = .88, gradTop = .32, endLabel, padL = 46, padR = 14, padT = 12 }: PlotProps & {
@@ -123,7 +191,6 @@ function PolarLinePlot({ data, series, height, stacked, emptyText, ariaLabel, sh
 }) {
   const [ref, width] = usePlotWidth();
   const id = useId().replaceAll(":", "");
-  const [hover, setHover] = useState<{ index: number; x: number; y: number } | null>(null);
   const labels = data.map((row) => row.label);
   const innerWidth = width - left - right;
   const innerHeight = height - top - 26;
@@ -142,32 +209,16 @@ function PolarLinePlot({ data, series, height, stacked, emptyText, ariaLabel, sh
   const axisFormat = series.find((item) => item.axisFormat)?.axisFormat ?? formatter;
   const path = curve ? smoothPath : linePath;
   const available = data.length > 0 && layers.some((layer) => layer.values.some(finite));
-  const index = hover ? Math.min(hover.index, data.length - 1) : null;
-  const tooltip: PolarTooltipData | null = hover && index !== null && index >= 0 ? {
-    x: hover.x, y: hover.y, title: `${tipTitle ? `${tipTitle} · ` : ""}${labels[index]}`,
+  const describe = (index: number) => ({
+    title: `${tipTitle ? `${tipTitle} · ` : ""}${labels[index]}`,
     rows: [...layers].reverse().map<PolarTooltipData["rows"][number]>((layer) => ({ color: layer.definition.color, label: layer.definition.label, value: layer.values[index] === null ? "—" : (layer.definition.format ?? formatter)(layer.values[index]!) }))
       .concat(stacked && layers.length > 1 ? [{ color: "", label: "合计", value: formatter(layers.reduce((sum, layer) => sum + (layer.values[index] ?? 0), 0)) }] : [])
       .concat(tipExtra?.(index) ?? []),
-  } : null;
-  const move = (event: MouseEvent<SVGRectElement>) => {
-    const box = event.currentTarget.ownerSVGElement!.getBoundingClientRect();
-    const local = (event.clientX - box.left) * width / box.width;
-    const selected = Math.max(0, Math.min(data.length - 1, Math.round((local - left) / innerWidth * (data.length - 1))));
-    setHover({ index: selected, x: event.clientX, y: event.clientY });
-  };
-  const focusIndex = (selected: number) => {
-    const box = ref.current!.getBoundingClientRect();
-    setHover({ index: selected, x: box.left + x(selected), y: box.top + top });
-  };
-  const keyboard = (event: KeyboardEvent<SVGRectElement>) => {
-    if (event.key === "Escape") { setHover(null); return; }
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    focusIndex(event.key === "Home" ? 0 : event.key === "End" ? data.length - 1 : Math.max(0, Math.min(data.length - 1, (index ?? 0) + (event.key === "ArrowRight" ? 1 : -1))));
-  };
+    marker: <g className="polar-plot-cross"><line x1={x(index)} x2={x(index)} y1={top} y2={top + innerHeight} />{layers.map((layer) => finite(layer.high[index]) ? <circle key={layer.definition.key} cx={x(index)} cy={y(layer.high[index]!)} r={4.5} fill={layer.definition.color} stroke="var(--surface)" strokeWidth={2} /> : null)}</g>,
+  });
   return <div ref={ref} className="polar-plot polar-trend">
     {!available ? <div className="polar-chart-empty" style={{ minHeight: height }}>{emptyText}</div> : <>
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel ?? series.map((item) => item.label).join("、")} onMouseLeave={() => setHover(null)}>
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={ariaLabel ?? series.map((item) => item.label).join("、")}>
         <defs>{layers.map((layer, layerIndex) => <linearGradient key={layer.definition.key} id={`${id}g${layerIndex}`} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={layer.definition.color} stopOpacity={gradTop} /><stop offset="1" stopColor={layer.definition.color} stopOpacity={0} /></linearGradient>)}</defs>
         <Axes labels={labels} width={width} height={height} left={left} right={right} top={top} yMin={yMin} yMax={upper} yFormat={axisFormat} x={x} />
         {band ? <rect className="polar-plot-band" x={x(band[0])} y={top} width={x(band[1]) - x(band[0])} height={innerHeight} /> : null}
@@ -181,14 +232,16 @@ function PolarLinePlot({ data, series, height, stacked, emptyText, ariaLabel, sh
           });
           return <g key={layer.definition.key}>{groups.map((group, groupIndex) => {
             const points: Point[] = group.map((itemIndex) => [x(itemIndex), y(layer.high[itemIndex]!)]);
+            const line = path(points);
             if (stacked) {
               const bottom = group.map<Point>((itemIndex) => [x(itemIndex), y(layer.low[itemIndex])]).reverse();
-              return <path key={groupIndex} d={`${path(points)}L${path(bottom).slice(1)}Z`} fill={layer.definition.color} fillOpacity={fillOpacity} stroke="var(--surface)" strokeWidth={1.5} className="polar-plot-in" style={{ "--d": `${layerIndex * 60}ms` } as CSSProperties} />;
+              return <path key={groupIndex} d={`${line}L${path(bottom).slice(1)}Z`} fill={layer.definition.color} fillOpacity={fillOpacity} stroke="var(--surface)" strokeWidth={1.5} className="polar-plot-in" style={{ "--d": `${layerIndex * 60}ms` } as CSSProperties} />;
             }
             return <g key={groupIndex}>
               {/* 原型折线默认带渐变面积；只有显式 area=false 才关闭，不能按 line 类型删掉阴影。 */}
-              {layer.definition.area !== false && area !== false ? <path d={`${path(points)}L${x(group[group.length - 1])},${y(yMin)}L${x(group[0])},${y(yMin)}Z`} fill={`url(#${id}g${layerIndex})`} className="polar-plot-in" /> : null}
-              <path d={path(points)} fill="none" stroke={layer.definition.color} strokeWidth={layer.definition.width ?? 2} strokeLinejoin="round" strokeLinecap="round" className={`polar-plot-line${layer.definition.dash ? " dashed" : ""}`} style={layer.definition.dash ? { strokeDasharray: layer.definition.dash } : undefined} />
+              {layer.definition.area !== false && area !== false ? <path d={`${line}L${x(group[group.length - 1])},${y(yMin)}L${x(group[0])},${y(yMin)}Z`} fill={`url(#${id}g${layerIndex})`} className="polar-plot-in" /> : null}
+              {/* 固定长度的 dash 会在长折线上重复留白，按每段路径的实际长度归一化入场动画。 */}
+              <path d={line} pathLength={layer.definition.dash ? undefined : 1} fill="none" stroke={layer.definition.color} strokeWidth={layer.definition.width ?? 2} strokeLinejoin="round" strokeLinecap="round" className={`polar-plot-line${layer.definition.dash ? " dashed" : ""}`} style={layer.definition.dash ? { strokeDasharray: layer.definition.dash } : undefined} />
             </g>;
           })}{(() => {
             let last = layer.high.length - 1;
@@ -198,11 +251,9 @@ function PolarLinePlot({ data, series, height, stacked, emptyText, ariaLabel, sh
           })()}</g>;
         })}
         {reference ? <><line className="polar-plot-ref" x1={left} x2={width - right} y1={y(reference.value)} y2={y(reference.value)} /><text className="polar-plot-ref-label" x={left + 6} y={y(reference.value) - 6}>{reference.label}</text></> : null}
-        {index !== null ? <g className="polar-plot-cross"><line x1={x(index)} x2={x(index)} y1={top} y2={top + innerHeight} />{layers.map((layer) => finite(layer.high[index]) ? <circle key={layer.definition.key} cx={x(index)} cy={y(layer.high[index]!)} r={4.5} fill={layer.definition.color} stroke="var(--surface)" strokeWidth={2} /> : null)}</g> : null}
-        <rect className="polar-plot-hit" x={left} y={top} width={innerWidth} height={innerHeight} fill="transparent" tabIndex={0} aria-label="悬停或按左右键查看分桶明细" onMouseMove={move} onFocus={() => focusIndex(0)} onBlur={() => setHover(null)} onKeyDown={keyboard} />
+        <PlotCursor count={data.length} left={left} top={top} width={innerWidth} height={innerHeight} describe={describe} />
       </svg>
       {showLegend ? <PolarLegend rows={series.map((item) => ({ key: item.key, label: item.label, color: item.color }))} /> : null}
-      <PolarTooltip data={tooltip} />
     </>}
   </div>;
 }
@@ -217,11 +268,11 @@ export function PolarBarChart({ data, series, height = 200, stacked = false, emp
   ratio?: number; maxBar?: number; ticks?: number; minGap?: number; padL?: number;
 }) {
   const [ref, width] = usePlotWidth();
-  const [tooltip, setTooltip] = useState<PolarTooltipData | null>(null);
   const right = 10, top = 12;
   const innerWidth = width - left - right, innerHeight = height - top - 26;
   const band = innerWidth / Math.max(1, data.length);
-  const barWidth = Math.max(2, Math.min(maxBar, band * ratio));
+  // 密集时间桶的间距可能不足两像素，固定扣去两像素会让整列消失。
+  const barWidth = Math.min(maxBar, band, Math.max(2, band * ratio));
   const totals = data.map((row) => stacked ? series.reduce((sum, item) => sum + (finite(row[item.key]) ? row[item.key] as number : 0), 0) : Math.max(0, ...series.map((item) => finite(row[item.key]) ? row[item.key] as number : 0)));
   const maximum = yMax ?? niceMax(Math.max(0, ...totals, reference?.value ?? 0) * 1.08);
   const y = (value: number) => top + innerHeight - value / maximum * innerHeight;
@@ -229,35 +280,50 @@ export function PolarBarChart({ data, series, height = 200, stacked = false, emp
   const formatter = series.find((item) => item.format)?.format ?? polarCompact;
   const axisFormat = series.find((item) => item.axisFormat)?.axisFormat ?? formatter;
   const available = data.length > 0 && series.some((item) => data.some((row) => finite(row[item.key])));
-  const show = (index: number, pointer: { x: number; y: number }) => setTooltip({ ...pointer, title: `${tipTitle ? `${tipTitle} · ` : ""}${data[index].label}`, rows: [...series].reverse().map<PolarTooltipData["rows"][number]>((item) => {
-    const value = data[index][item.key];
-    return { color: item.colorAt?.(index, finite(value) ? value : 0) ?? item.color, label: item.label, value: finite(value) ? (item.format ?? formatter)(value) : "—" };
-  }).concat(tipExtra?.(index) ?? []) });
+  // 同色柱共用一条 SVG 路径，保留每桶原始位置和高度，不为每个桶挂载命中区和事件。
+  const paths = new Map<string, string>();
+  const column = (row: ChartDatum, index: number, target: Map<string, string>) => {
+    const groupWidth = stacked ? barWidth : barWidth / series.length;
+    const gap = stacked ? 0 : Math.min(2, groupWidth * .25);
+    let accumulated = 0;
+    series.forEach((item, seriesIndex) => {
+      const value = row[item.key];
+      if (!finite(value) || value <= 0) return;
+      const isTop = !stacked || series.slice(seriesIndex + 1).every((remaining) => !row[remaining.key]);
+      const bx = x(index) - barWidth / 2 + (stacked ? 0 : groupWidth * seriesIndex) + gap / 2;
+      const by = y(accumulated + value);
+      const barHeight = value / maximum * innerHeight;
+      const h = stacked && accumulated > 0 ? Math.max(0, barHeight - 2) : barHeight;
+      const color = item.colorAt?.(index, value) ?? item.color;
+      if (stacked) accumulated += value;
+      const shape = isTop && groupWidth > 2
+        ? roundTop(bx, by, groupWidth - gap, h, 4)
+        : `M${bx},${by}h${groupWidth - gap}v${h}H${bx}Z`;
+      target.set(color, (target.get(color) ?? "") + shape);
+    });
+  };
+  data.forEach((row, index) => column(row, index, paths));
+  const draw = (columns: Map<string, string>) => Array.from(columns, ([color, path]) => <path key={color} d={path} fill={color} />);
+  const describe = (index: number) => {
+    const selected = new Map<string, string>();
+    column(data[index], index, selected);
+    return {
+      title: `${tipTitle ? `${tipTitle} · ` : ""}${data[index].label}`,
+      rows: [...series].reverse().map<PolarTooltipData["rows"][number]>((item) => {
+        const value = data[index][item.key];
+        return { color: item.colorAt?.(index, finite(value) ? value : 0) ?? item.color, label: item.label, value: finite(value) ? (item.format ?? formatter)(value) : "—" };
+      }).concat(tipExtra?.(index) ?? []),
+      marker: <g className="polar-plot-cross">{draw(selected)}</g>,
+    };
+  };
   return <div className="polar-plot" ref={ref}>{!available ? <div className="polar-chart-empty" style={{ minHeight: height }}>{emptyText}</div> : <>
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel ?? series.map((item) => item.label).join("、")} onMouseLeave={() => setTooltip(null)}>
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={ariaLabel ?? series.map((item) => item.label).join("、")}>
       <Axes labels={data.map((row) => row.label)} width={width} height={height} left={left} right={right} yMax={maximum} yFormat={axisFormat} x={x} ticks={ticks} minGap={minGap} />
-      <g className="polar-plot-bars">{data.map((row, index) => {
-        let accumulated = 0;
-        const groupWidth = stacked ? barWidth : barWidth / series.length;
-        return <g key={index} className="polar-plot-col" tabIndex={0} aria-label={`${row.label} ${series.map((item) => `${item.label} ${finite(row[item.key]) ? (item.format ?? formatter)(row[item.key] as number) : "—"}`).join("，")}`} onMouseMove={(event) => show(index, { x: event.clientX, y: event.clientY })} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(index, { x: box.right, y: box.top }); }} onBlur={() => setTooltip(null)}>
-          <rect x={left + band * index} y={top} width={band} height={innerHeight} fill="transparent" />
-          {series.map((item, seriesIndex) => {
-            const value = row[item.key];
-            if (!finite(value) || value <= 0) return null;
-            const barHeight = value / maximum * innerHeight;
-            const isTop = !stacked || seriesIndex === series.length - 1 || series.slice(seriesIndex + 1).every((remaining) => !row[remaining.key]);
-            const bx = stacked ? x(index) - barWidth / 2 : x(index) - barWidth / 2 + groupWidth * seriesIndex;
-            const by = stacked ? y(accumulated + value) : y(value);
-            const h = stacked && accumulated > 0 ? Math.max(0, barHeight - 2) : barHeight;
-            const color = item.colorAt?.(index, value) ?? item.color;
-            if (stacked) accumulated += value;
-            return isTop ? <path className="polar-plot-bar" key={item.key} d={roundTop(bx, by, groupWidth - (stacked ? 0 : 2), h, 4)} fill={color} /> : <rect className="polar-plot-bar" key={item.key} x={bx} y={by} width={groupWidth} height={h} fill={color} />;
-          })}
-        </g>;
-      })}</g>
+      <g className="polar-plot-bars">{draw(paths)}</g>
       {reference ? <><line className="polar-plot-ref" x1={left} x2={width - right} y1={y(reference.value)} y2={y(reference.value)} /><text className="polar-plot-ref-label" x={left + 6} y={y(reference.value) - 6}>{reference.label}</text></> : null}
+      <PlotCursor bars count={data.length} left={left} top={top} width={innerWidth} height={innerHeight} describe={describe} />
     </svg>
-    {showLegend ? <PolarLegend rows={series.map((item) => ({ key: item.key, label: item.label, color: item.color }))} /> : null}<PolarTooltip data={tooltip} />
+    {showLegend ? <PolarLegend rows={series.map((item) => ({ key: item.key, label: item.label, color: item.color }))} /> : null}
   </>}</div>;
 }
 

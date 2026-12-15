@@ -1,8 +1,8 @@
 import { MICRO_CREDITS_PER_CREDIT, formatCreditsDisplay } from "@shucode-platform/contracts/credits";
 import { Activity, Building2, Coins, MonitorSmartphone, Rocket, UserRound, Wallet } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
-import { useAuth } from "../auth.js";
-import { api } from "../api.js";
+import { useAuth, type AuthState } from "../auth.js";
+import { api, sharedGet } from "../api.js";
 import { resolveUsageChartRange } from "../usage-range.js";
 import { useCountUp } from "./Gauge.js";
 import { Glyph } from "./Icon.js";
@@ -14,9 +14,9 @@ interface DailyUsage {
   creditsMicro: number;
 }
 
-interface DeviceRow {
-  lastUsedAt: string | null;
-  revokedAt: string | null;
+interface DeviceSummary {
+  total: number;
+  recentlyActive: number;
 }
 
 interface AppVersion {
@@ -53,32 +53,39 @@ async function loadRail(teamId: string, signal: AbortSignal): Promise<RailData> 
   const query = new URLSearchParams({ teamId, from: range.queryFrom, to: range.queryTo, granularity: "day" });
   // 一次上海日分桶即可得到今日和 14 日基线，避免两次读取用量明细、价格与模型选项。
   const [{ series }, devicesRes] = await Promise.all([
-    api<{ series: DailyUsage[] }>(`/usage/series?${query}`, { signal }),
-    api<{ devices: DeviceRow[] }>(
-      `/devices${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ""}`, { signal },
-    ),
+    sharedGet<{ series: DailyUsage[] }>(`/usage/series?${query}`, { signal }),
+    sharedGet<DeviceSummary>(`/devices/stats?teamId=${encodeURIComponent(teamId)}`, { signal }),
   ]);
   const today = series.find(row => row.bucketStart === `${range.to}T00:00:00`);
-  const activeDevices = devicesRes.devices.filter(
-    (device) =>
-      !device.revokedAt &&
-      device.lastUsedAt &&
-      Date.now() - Date.parse(device.lastUsedAt) < 86_400_000,
-  ).length;
   return {
     requests: today?.requests ?? 0,
     creditsMicro: today?.creditsMicro ?? 0,
     avgRequests: series.reduce((sum, row) => sum + row.requests, 0) / 14,
     avgCredits: series.reduce((sum, row) => sum + row.creditsMicro, 0) / 14,
-    activeDevices,
-    totalDevices: devicesRes.devices.length,
+    activeDevices: devicesRes.recentlyActive,
+    totalDevices: devicesRes.total,
   };
 }
 
+interface ReadoutProps {
+  overview?: boolean;
+  onAlerts?: (count: number | null) => void;
+}
+
 /** 顶部读数条（签名元素）：今日请求 / 今日积分 / 活跃设备 / 生效版本，数值带进位动效。 */
-export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) => void } = {}) {
-  const { canManagePlatform, canManageTeam, teamId, team, teams, selectTeam, user, refreshSession } =
-    useAuth();
+export function ReadoutRail({ onAlerts, overview }: ReadoutProps = {}) {
+  const auth = useAuth();
+  // 切换范围后旧读数和进位动画会残留到新响应返回。只重建内部读数，保留面板展开状态。
+  const scope = JSON.stringify([auth.teamId, auth.user.id, auth.canManagePlatform, auth.canManageTeam]);
+  return (
+    <details className="dock-readout">
+      <ScopedReadout key={scope} auth={auth} onAlerts={onAlerts} overview={overview} />
+    </details>
+  );
+}
+
+function ScopedReadout({ auth, onAlerts, overview }: ReadoutProps & { auth: AuthState }) {
+  const { canManagePlatform, canManageTeam, teamId, team, teams, selectTeam, user, refreshSession } = auth;
   const [data, setData] = useState<RailData | null>(null);
   const [version, setVersion] = useState<AppVersion | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -86,6 +93,8 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
   const [alerts, setAlerts] = useState<number | null>(null);
   const [retry, setRetry] = useState(0);
   const [liveFailed, setLiveFailed] = useState(false);
+  // 仅当读数条与总览一起挂载时共享初始请求。切换路由和每分钟刷新都不应拉取整份总览。
+  const [startedOnOverview] = useState(overview === true);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,9 +118,11 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
         }),
       ];
       if (canManagePlatform) {
+        const hourly = startedOnOverview && !updateSession && retry === 0
+          ? sharedGet<{ topologyOps: LiveOverview }>("/ops/dashboard?period=30d", { signal }).then(data => data.topologyOps)
+          : sharedGet<LiveOverview>("/ops/overview?hours=1", { signal });
         tasks.push(
-          api<LiveOverview>("/ops/overview?hours=1", { signal })
-            .then(next => { if (!signal.aborted) { setLive(next); setLiveFailed(false); } })
+          hourly.then(next => { if (!signal.aborted) { setLive(next); setLiveFailed(false); } })
             .catch(() => { if (!signal.aborted) { setLive(null); setLiveFailed(true); } }),
           api<{ alerts: { id: string }[] }>("/ops/alerts?status=open&limit=200", { signal })
             .then(next => { if (!signal.aborted) { setAlerts(next.alerts.length); onAlerts?.(next.alerts.length); } })
@@ -133,7 +144,7 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [canManagePlatform, teamId, onAlerts, refreshSession, retry]);
+  }, [canManagePlatform, teamId, onAlerts, refreshSession, retry, startedOnOverview]);
 
   const displayed = data ?? EMPTY;
   const requestsText = useCountUp(displayed.requests, 0);
@@ -165,7 +176,7 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
   const showScopeSelect = canManagePlatform || teams.length > 1;
 
   return (
-    <details className="dock-readout">
+    <>
       <summary className="island" aria-label="查看实时读数与切换团队" title={canManagePlatform ? "全平台近 1 小时读数 · 点击查看今日读数或切换范围" : "今日读数 · 点击切换团队"}>
         <i className={loadError || liveFailed ? "live error" : canManagePlatform && !live ? "live pending" : "live"} aria-hidden="true" />
         {canManagePlatform ? <>
@@ -329,6 +340,6 @@ export function ReadoutRail({ onAlerts }: { onAlerts?: (count: number | null) =>
         ) : null}
       </div>
     </header>
-    </details>
+    </>
   );
 }

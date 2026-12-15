@@ -9,7 +9,7 @@ import * as ranges from "../src/usage-range.ts";
 
 const require = createRequire(import.meta.url);
 const source = await readFile(new URL("../src/components/ReadoutRail.tsx", import.meta.url), "utf8");
-async function renderRail(canManagePlatform, canManageTeam, failUsage = false, hidden = false) {
+async function renderRail(canManagePlatform, canManageTeam, failUsage = false, hidden = false, overview = false) {
   const slots = [], effects = [], calls = [];
   const tab = new EventTarget();
   tab.hidden = hidden;
@@ -38,6 +38,8 @@ async function renderRail(canManagePlatform, canManageTeam, failUsage = false, h
       calls.push(path);
       // 即使响应意外带标题，非平台视图也不能渲染到正文或悬浮提示。
       if (path === "/version") return { tag: "v0.102.5", subject: "修复控制台版本显示" };
+      if (path.startsWith("/ops/dashboard")) return { topologyOps: { requests: 10, errorRequests: 1, p95LatencyMs: 20 } };
+      if (path.startsWith("/devices/stats")) return { total: 0, active: 0, recentlyActive: 0 };
       if (path.startsWith("/devices")) return { devices: [] };
       if (path.startsWith("/usage")) {
         if (failUsage) throw new Error("暂时不可用");
@@ -51,6 +53,11 @@ async function renderRail(canManagePlatform, canManageTeam, failUsage = false, h
     "./Select.js": { Select: () => null },
     "@shucode-platform/contracts/credits": { formatCreditsDisplay: String },
   };
+  const shared = [];
+  imports["../api.js"].sharedGet = (path, options) => {
+    shared.push({ path, signal: options?.signal });
+    return imports["../api.js"].api(path);
+  };
   const exports = {};
   runInNewContext(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -61,12 +68,27 @@ async function renderRail(canManagePlatform, canManageTeam, failUsage = false, h
     window: { setInterval: fn => { onInterval = fn; return 1; }, clearInterval: () => {} },
     require: (name) => imports[name] ?? require(name),
   });
-  exports.ReadoutRail();
-  effects.splice(0).forEach((effect) => effect());
+  const cleanups = [];
+  const render = () => {
+    cursor = 0;
+    const html = renderToStaticMarkup(exports.ReadoutRail({ overview }));
+    effects.splice(0).forEach((effect) => cleanups.push(effect()));
+    return html;
+  };
+  render();
   await new Promise(setImmediate);
-  cursor = 0;
-  return { html: renderToStaticMarkup(exports.ReadoutRail()), calls, tab, onInterval };
+  return { html: render(), calls, shared, tab, onInterval, unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
 }
+
+test("readout supplies one cancellation signal to its shared series, device and hourly requests", async () => {
+  const { shared, unmount } = await renderRail(true, true);
+  assert.deepEqual(shared.map(({ path }) => path.split("?")[0]), ["/usage/series", "/devices/stats", "/ops/overview"]);
+  assert.equal(shared[1].path, "/devices/stats?teamId=team");
+  assert.equal(shared[2].path, "/ops/overview?hours=1");
+  assert.ok(shared.every(({ signal }) => signal instanceof AbortSignal && !signal.aborted && signal === shared[0].signal));
+  unmount();
+  assert.ok(shared.every(({ signal }) => signal.aborted));
+});
 
 test("root sees the software tag and update title without querying config releases", async () => {
   const { html, calls } = await renderRail(true, true);
@@ -106,4 +128,12 @@ test("hidden tabs do no polling and a visible tab reads a single scoped daily se
   assert.equal(query.get("teamId"), "team");
   assert.equal(query.get("granularity"), "day");
   assert.equal(calls.filter(path => path === "refreshSession").length, 1);
+});
+
+test("overview shares its cold dashboard read with the rail, other pages keep a separate hourly read", async () => {
+  const { calls } = await renderRail(true, true, false, false, true);
+  assert.equal(calls.filter(path => path === "/ops/dashboard?period=30d").length, 1);
+  assert.ok(!calls.some(path => path.startsWith("/ops/overview")));
+  const member = await renderRail(false, false, false, false, true);
+  assert.ok(!member.calls.some(path => path.startsWith("/ops/")));
 });

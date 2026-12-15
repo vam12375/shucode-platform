@@ -30,10 +30,11 @@ function text(tree) {
   if (!tree || typeof tree !== "object") return tree ?? "";
   return text(tree.props?.children);
 }
-async function mount(kind, loader, metadataLoader, seriesLoader, rangeLoader) {
-  const slots = [], effects = [], calls = [], seriesCalls = [], chartCalls = [];
+async function mount(kind, loader, metadataLoader, batchLoader, summaryLoader) {
+  const slots = [], effects = [], calls = [], metadataCalls = [], summaryCalls = [], batchCalls = [], toasts = [];
+  let exportResponse;
   let cursor = 0, dirty = false;
-  let auth = { teamId: "team-a", user: { id: "user", email: "fixture@example.test" }, canManagePlatform: true, canManageTeam: true };
+  let auth = { teamId: "team-a", teams: [], user: { id: "user", email: "fixture@example.test" }, canManagePlatform: true, canManageTeam: true };
   const memo = (fn, deps) => {
     const i = cursor++;
     if (!(i in slots) || deps.some((dep, j) => dep !== slots[i].deps[j])) slots[i] = { deps, value: fn() };
@@ -54,33 +55,35 @@ async function mount(kind, loader, metadataLoader, seriesLoader, rangeLoader) {
   };
   const page = {}, jsx = (type, props) => ({ type, props });
   runInNewContext(sources[kind], {
-    exports: page, URLSearchParams,
+    exports: page, URLSearchParams, AbortController, Error, window: { setTimeout, clearTimeout },
+    fetch: async () => exportResponse,
     require(name) {
       if (name === "react") return hooks;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "../auth.js") return { useAuth: () => auth };
-      if (name === "../api.js") return { api: async (path) => {
-        const query = new URL(path, "https://fixture.invalid");
-        if (query.pathname === "/usage" && query.searchParams.get("limit") === "1" && query.searchParams.has("from") && query.searchParams.has("to")) {
-          chartCalls.push({ path, params: query.searchParams, teamId: auth.teamId, canManagePlatform: auth.canManagePlatform });
-          return rangeLoader ? rangeLoader(query.searchParams, { ...auth }) : { records: [], aggregates: [], nextCursor: null, costSummary: null };
-        }
-        if (query.pathname === "/usage" || query.pathname === "/audit") {
-          calls.push({ path, params: query.searchParams, teamId: auth.teamId, canManagePlatform: auth.canManagePlatform });
-          return loader ? loader(query.searchParams, { ...auth }) : response(kind, query.searchParams.get("cursor") ? "page-two" : "page-one", query.searchParams.has("cursor") ? null : "cursor-next");
-        }
-        if (metadataLoader && ["/teams", "/users", "/providers", "/models", "/devices"].includes(query.pathname)) return metadataLoader(query.pathname, { ...auth });
-        if (query.pathname === "/teams") return { teams: [] };
-        if (query.pathname === "/users") return { users: [] };
-        if (query.pathname === "/providers") return { providers: [] };
-        if (query.pathname === "/models") return { models: [] };
-        if (query.pathname === "/devices") return { devices: [] };
-        if (query.pathname === "/usage/series") {
-          seriesCalls.push(query.searchParams);
-          return seriesLoader ? seriesLoader(query.searchParams) : { series: [] };
-        }
-        throw new Error(`Unexpected fixture API ${path}`);
-      } };
+      if (name === "../api.js") {
+        const api = async (path, init, shared = false) => {
+          const query = new URL(path, "https://fixture.invalid");
+          if (["/teams", "/users", "/providers", "/models", "/devices"].includes(query.pathname)) {
+            metadataCalls.push({ path: query.pathname, params: query.searchParams, signal: init?.signal, shared });
+            return metadataLoader ? metadataLoader(query.pathname, { ...auth }) : { [query.pathname.slice(1)]: [] };
+          }
+          if (query.pathname === "/usage/records" || query.pathname === "/audit") {
+            calls.push({ path, signal: init?.signal, params: query.searchParams, teamId: auth.teamId, canManagePlatform: auth.canManagePlatform });
+            return loader ? loader(query.searchParams, { ...auth }) : response(kind, query.searchParams.get("cursor") ? "page-two" : "page-one", query.searchParams.has("cursor") ? null : "cursor-next");
+          }
+          if (query.pathname === "/usage/summary") {
+            summaryCalls.push({ path, params: query.searchParams, teamId: auth.teamId, canManagePlatform: auth.canManagePlatform });
+            return summaryLoader ? summaryLoader(query.searchParams, { ...auth }) : { aggregates: [], modelOptions: [], costSummary: null };
+          }
+          if (query.pathname === "/usage/series/batch") {
+            batchCalls.push(query.searchParams);
+            return batchLoader ? batchLoader(query.searchParams, { ...auth }, init.signal) : { series: [] };
+          }
+          throw new Error(`Unexpected fixture API ${path}`);
+        };
+        return { api, sharedGet: (path, init) => api(path, init, true), apiUrl: (path) => path };
+      }
       if (name === "@shucode-platform/contracts/credits") return { MICRO_CREDITS_PER_CREDIT: 100_000_000, formatCreditsDisplay: String };
       if (name === "../usage-costs.js") return costs;
       if (name === "../usage-reasoning.js") return reasoning;
@@ -96,7 +99,7 @@ async function mount(kind, loader, metadataLoader, seriesLoader, rangeLoader) {
       if (name === "../components/polar-colors.js") return { entityColor: () => "#3D93D6" };
       // VM 只验证分页行为，新增布局样式与现有样式一样由浏览器加载。
       if (name === "./polar-metrics.css" || name === "./polar-ops-layout.css") return {};
-      if (name === "../components/Feedback.js") return {};
+      if (name === "../components/Feedback.js") return { toastErr: (message) => toasts.push(message) };
       if (name === "../components/Gauge.js") return { formatPct: String };
       if (name === "../components/Select.js") return { Select: "Select" };
       if (name === "../components/StatusChip.js") return { Chip: "Chip", Notice: "Notice" };
@@ -115,7 +118,13 @@ async function mount(kind, loader, metadataLoader, seriesLoader, rangeLoader) {
   const shown = () => kind === "Usage" ? nodes(render(), (node) => node.type === "UsageModel").map((node) => node.props.record.id)
     : nodes(render(), (node) => node.type === "tbody").flatMap((node) => nodes(node, (row) => row.type === "tr")).map((node) => text(node)).filter((value) => !value.includes("加载中"));
   render(); await settle();
-  return { render, settle, calls, seriesCalls, chartCalls, button, shown, setAuth(patch) { auth = { ...auth, ...patch }; render(); },
+  return { render, settle, calls, metadataCalls, summaryCalls, batchCalls, toasts, button, shown,
+    setAuth(patch) { auth = { ...auth, ...patch }; render(); },
+    exportCSV(response) {
+      exportResponse = response;
+      nodes(render(), node => node.type === "button" && text(node) === "导出 CSV")[0].props.onClick();
+      return settle();
+    },
     setPageSize(size) { nodes(render(), (node) => node.type === "Select" && node.props.ariaLabel?.endsWith("每页条数"))[0].props.onChange(String(size)); render(); },
     filterStatus(value) { nodes(render(), (node) => node.type === "Select" && node.props.ariaLabel === "按状态筛选")[0].props.onChange(value); render(); },
     rangeApply(preset, from, to) { nodes(render(), (node) => node.type === "UsageDateRange")[0].props.onApply(preset, from, to); render(); },
@@ -126,6 +135,7 @@ async function mount(kind, loader, metadataLoader, seriesLoader, rangeLoader) {
 for (const kind of ["Usage", "Audit"]) {
   test(`${kind}: previous and next replace the fixed page and reuse its keyset cursor`, async () => {
     const ui = await mount(kind);
+    assert.equal(ui.summaryCalls.length, kind === "Usage" ? 1 : 0);
     assert.equal(ui.calls[0].params.get("limit"), kind === "Usage" ? "100" : "50");
     assert.equal(ui.button("上一").props.disabled, true);
     ui.button("下一").props.onClick(); await ui.settle();
@@ -138,6 +148,8 @@ for (const kind of ["Usage", "Audit"]) {
     assert.equal(ui.calls.at(-1).params.has("cursor"), false);
     assert.match(ui.shown().join(""), /page-one/);
     assert.match(text(ui.render()), /第 1 页/);
+    assert.equal(ui.summaryCalls.length, kind === "Usage" ? 1 : 0, "翻页不得再次汇总");
+    assert.equal(ui.batchCalls.length, kind === "Usage" ? 1 : 0);
     assert.ok(ui.calls.every((call) => !call.params.has("offset") && !call.params.has("page")));
   });
 
@@ -145,6 +157,7 @@ for (const kind of ["Usage", "Audit"]) {
     const ui = await mount(kind);
     ui.button("下一").props.onClick(); await ui.settle();
     ui.setPageSize(20); await ui.settle();
+    assert.equal(ui.summaryCalls.length, kind === "Usage" ? 1 : 0);
     assert.equal(ui.calls.at(-1).params.get("limit"), "20");
     assert.equal(ui.calls.at(-1).params.has("cursor"), false);
     assert.equal(ui.button("上一").props.disabled, true);
@@ -170,6 +183,82 @@ for (const kind of ["Usage", "Audit"]) {
   });
 }
 
+test("Usage: same-identity session updates reuse metadata but refresh team labels and personal email", async () => {
+  const ui = await mount("Usage");
+  assert.deepEqual(ui.metadataCalls.map(call => call.path), ["/users", "/providers", "/models"]);
+  assert.ok(ui.metadataCalls.every(call => call.signal instanceof AbortSignal && !call.signal.aborted));
+  const teams = [{ id: "team", name: "更新团队", quotaCredits: "100", usedCredits: "96", unlimited: false }];
+  ui.setAuth({ user: { id: "user", email: "fixture@example.test" }, teams });
+  await ui.settle();
+  assert.equal(ui.metadataCalls.length, 3);
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.batchCalls.length, 1);
+  assert.match(text(ui.render()), /更新团队/);
+  assert.ok(nodes(ui.render(), node => node.type === "Notice" && node.props.k === "更新团队").length);
+
+  ui.setAuth({ canManagePlatform: false, canManageTeam: true });
+  await ui.settle();
+  assert.ok(ui.metadataCalls.slice(0, 3).every(call => call.signal.aborted));
+  assert.deepEqual(ui.metadataCalls.slice(3).map(call => call.path), ["/users"]);
+  ui.setAuth({ canManageTeam: false });
+  await ui.settle();
+  assert.deepEqual(ui.metadataCalls.slice(4).map(call => call.path), []);
+  ui.setAuth({ user: { id: "user", email: "changed@example.test" } });
+  await ui.settle();
+  assert.equal(ui.metadataCalls.length, 4);
+  assert.match(text(ui.render()), /changed@example\.test/);
+  assert.doesNotMatch(text(ui.render()), /fixture@example\.test/);
+});
+
+test("Usage: manual refresh reloads the summary and metadata retry leaves usage intact", async () => {
+  let fail = true;
+  const ui = await mount("Usage", undefined, path => {
+    if (fail && path === "/providers") throw new Error("供应商暂不可用");
+    return { [path.slice(1)]: [] };
+  });
+  assert.match(text(ui.render()), /供应商暂不可用/);
+  assert.deepEqual(ui.shown(), ["page-one"]);
+  fail = false;
+  nodes(ui.render(), node => node.type === "button" && text(node) === "重试")[0].props.onClick();
+  await ui.settle();
+  assert.doesNotMatch(text(ui.render()), /供应商暂不可用/);
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.metadataCalls.length, 6);
+  assert.equal(ui.metadataCalls.at(-1).shared, false);
+  nodes(ui.render(), node => node.type === "button" && text(node) === "刷新")[0].props.onClick();
+  await ui.settle();
+  assert.equal(ui.calls.length, 2);
+  assert.equal(ui.summaryCalls.length, 2);
+  assert.equal(ui.metadataCalls.length, 9);
+  assert.equal(ui.metadataCalls.at(-1).shared, false);
+  assert.equal(ui.batchCalls.length, 1);
+});
+
+test("Usage: late metadata cannot overwrite a new team or restore its error", async () => {
+  const old = Promise.withResolvers();
+  const ui = await mount("Usage", undefined, (path, { teamId }) => {
+    if (path !== "/users") return { [path.slice(1)]: [] };
+    return teamId === "team-a" ? old.promise : { users: [{ id: "user", email: "new@example.test" }] };
+  });
+  ui.setAuth({ teamId: "team-b" });
+  await ui.settle();
+  assert.ok(ui.metadataCalls.slice(0, 3).every(call => call.signal.aborted));
+  assert.equal(ui.metadataCalls.length, 6);
+  old.reject(new Error("旧团队加载失败"));
+  await ui.settle();
+  assert.doesNotMatch(text(ui.render()), /旧团队加载失败/);
+  assert.match(text(ui.render()), /new@example\.test/);
+});
+
+test("Usage: CSV concurrency errors respect Retry-After and use five seconds when missing", async () => {
+  const ui = await mount("Usage");
+  await ui.exportCSV(new Response(null, { status: 429, headers: { "retry-after": "12" } }));
+  await ui.exportCSV(new Response(null, { status: 429 }));
+  assert.equal(ui.toasts.length, 2);
+  assert.match(ui.toasts[0], /建议等待 12 秒/);
+  assert.match(ui.toasts[1], /建议等待 5 秒/);
+});
+
 test("Usage: filters reset pagination and ignore an in-flight page from the old filter", async () => {
   let resolveOld;
   const ui = await mount("Usage", (params) => {
@@ -188,7 +277,7 @@ test("Usage: filters reset pagination and ignore an in-flight page from the old 
 
 test("Usage: pending scope changes hide old model and account options without clearing a valid selected model", async () => {
   for (const patch of [{ teamId: "team-b" }, { canManagePlatform: false, canManageTeam: true }]) {
-    let pending = false, resolveUsage;
+    let pending = false, resolveUsage, resolveSummary;
     const metadata = [];
     const metadataResult = (path, label) => {
       if (path === "/teams") return { teams: [{ id: "old-team", name: `${label}团队`, quotaCredits: "10", usedCredits: "9.5", unlimited: false }] };
@@ -199,8 +288,12 @@ test("Usage: pending scope changes hide old model and account options without cl
     };
     const ui = await mount("Usage", () => pending
       ? new Promise((resolve) => { resolveUsage = resolve; })
-      : { ...response("Usage", "old-row"), modelOptions: [{ modelId: "stable-public", displayName: "旧范围模型", enabled: true }] },
-    (path) => pending ? new Promise((resolve) => metadata.push({ path, resolve })) : metadataResult(path, "旧范围"));
+      : response("Usage", "old-row"),
+    (path) => pending ? new Promise((resolve) => metadata.push({ path, resolve })) : metadataResult(path, "旧范围"),
+    undefined,
+    () => pending
+      ? new Promise((resolve) => { resolveSummary = resolve; })
+      : { aggregates: [], modelOptions: [{ modelId: "stable-public", displayName: "旧范围模型", enabled: true }], costSummary: null });
     ui.filterModel("stable-public"); await ui.settle();
     const modelSelect = () => nodes(ui.render(), (node) => node.type === "Select" && node.props.ariaLabel === "按模型筛选")[0];
     const userSelect = () => nodes(ui.render(), (node) => node.type === "Select" && node.props.ariaLabel === "按用户筛选")[0];
@@ -212,7 +305,8 @@ test("Usage: pending scope changes hide old model and account options without cl
     assert.deepEqual(Array.from(userSelect().props.options, (option) => option.value), [""], "old account metadata is not shown while the new scope loads");
     assert.equal(nodes(ui.render(), (node) => node.type === "Notice" && node.props.k === "旧范围团队").length, 0);
     assert.equal(modelSelect().props.value, "stable-public", "the selected model remains stable while its fresh options load");
-    resolveUsage({ ...response("Usage", "new-row"), ...(patch.canManagePlatform === false ? { modelOptions: [{ modelId: "stable-public", displayName: "新范围模型", enabled: true }] } : {}) });
+    resolveUsage(response("Usage", "new-row"));
+    resolveSummary({ aggregates: [], modelOptions: patch.canManagePlatform === false ? [{ modelId: "stable-public", displayName: "新范围模型", enabled: true }] : [], costSummary: null });
     for (const { path, resolve } of metadata) resolve(metadataResult(path, "新范围"));
     await ui.settle();
     assert.equal(modelSelect().props.value, "stable-public");
@@ -228,23 +322,23 @@ test("Usage: one-day, multi-day and rolling ranges query automatic granularity a
   const listCalls = ui.calls.length;
   const charts = () => nodes(ui.render(), (node) => node.type === "chart");
   ui.rangeApply("custom", "2026-10-10", "2026-10-10"); await ui.settle();
-  assert.equal(ui.seriesCalls.at(-1).get("granularity"), "hour");
-  assert.equal(ui.seriesCalls.at(-1).get("from"), "2026-10-09T16:00:00");
+  assert.equal(ui.batchCalls.at(-1).get("granularity"), "hour");
+  assert.equal(ui.batchCalls.at(-1).get("from"), "2026-10-09T16:00:00");
   assert.deepEqual(charts().map((node) => node.props.data.length), [24, 24]);
   ui.rangeApply("custom", "2026-10-10", "2026-10-11"); await ui.settle();
-  assert.equal(ui.seriesCalls.at(-1).get("granularity"), "day");
+  assert.equal(ui.batchCalls.at(-1).get("granularity"), "day");
   assert.deepEqual(charts().map((node) => node.props.data.length), [2, 2]);
   ui.rangeApply("last24h", "", ""); await ui.settle();
-  const rolling = ui.seriesCalls.at(-1);
+  const rolling = ui.batchCalls.at(-1);
   assert.equal(rolling.get("granularity"), "hour");
   assert.equal(Date.parse(`${rolling.get("to")}Z`) - Date.parse(`${rolling.get("from")}Z`), 86_400_000);
   assert.deepEqual(charts().map((node) => node.props.data.length), [25, 25]);
-  const count = ui.seriesCalls.length;
+  const count = ui.batchCalls.length;
   ui.render(); ui.render(); await ui.settle();
-  assert.equal(ui.seriesCalls.length, count, "ordinary renders do not advance the rolling window or refetch");
+  assert.equal(ui.batchCalls.length, count, "ordinary renders do not advance the rolling window or refetch");
   assert.equal(ui.calls.length, listCalls, "chart ranges never modify recent-request date filters or pagination");
   ui.rangeApply("custom", "2026-02-31", "2026-03-01"); await ui.settle();
-  assert.equal(ui.seriesCalls.length, count, "an invalid custom date never issues a series query");
+  assert.equal(ui.batchCalls.length, count, "an invalid custom date never issues a series query");
 });
 
 test("Usage: a pending previous range cannot repopulate either chart after a new range is applied", async () => {
@@ -257,27 +351,29 @@ test("Usage: a pending previous range cannot repopulate either chart after a new
   ui.rangeApply("custom", "2026-10-10", "2026-10-10");
   assert.deepEqual(chartSizes(), [0, 0], "old chart rows disappear immediately when the active window changes");
   await new Promise(setImmediate);
-  assert.equal(typeof resolveOld, "function", "the old range remains in flight after its model discovery finishes");
+  assert.equal(typeof resolveOld, "function", "the old range remains in flight");
   ui.rangeApply("custom", "2026-10-12", "2026-10-13"); await ui.settle();
   assert.deepEqual(chartSizes(), [2, 2]);
   resolveOld({ series: [] }); await ui.settle();
   assert.deepEqual(chartSizes(), [2, 2], "late old rows cannot change the window or repopulate its 24 hour buckets");
 });
 
-test("Usage: each stacked model layer comes from its own real bucket query", async () => {
+test("Usage: one grouped query produces both stacked layers and weighted cache rates", async () => {
   const bucket = (hour, creditsMicro, cacheReadTokens = 0, inputTokens = 0) => ({ bucketStart: `2026-10-10T${hour}:00:00`, requests: 1, creditsMicro, cacheReadTokens, inputTokens, cacheCreationTokens: 0 });
   const ui = await mount("Usage", undefined, undefined, (params) => {
     if (params.get("from") !== "2026-10-09T16:00:00") return { series: [] };
-    if (params.get("model") === "gpt-a") return { series: [bucket("00", 100_000_000), bucket("01", 400_000_000)] };
-    if (params.get("model") === "claude-b") return { series: [bucket("00", 500_000_000), bucket("01", 100_000_000)] };
-    return { series: [bucket("00", 600_000_000, 3, 7), bucket("01", 500_000_000, 9, 1)] };
-  }, (params) => ({ records: [], nextCursor: null, costSummary: null,
-    aggregates: params.get("from") === "2026-10-09T16:00:00" ? [{ model: "gpt-a", modelDisplayName: "模型 A" }, { model: "claude-b", modelDisplayName: "模型 B" }] : [] }));
+    return { series: [
+      { groupId: "gpt-a", modelDisplayName: "模型 A", ...bucket("00", 100_000_000, 2, 5) },
+      { groupId: "gpt-a", modelDisplayName: "模型 A", ...bucket("01", 400_000_000, 7, 1) },
+      { groupId: "claude-b", modelDisplayName: "模型 B", ...bucket("00", 500_000_000, 1, 2) },
+      { groupId: "claude-b", modelDisplayName: "模型 B", ...bucket("01", 100_000_000, 2, 0) },
+    ] };
+  });
   const listCalls = ui.calls.length;
   ui.rangeApply("custom", "2026-10-10", "2026-10-10"); await ui.settle();
   const charts = nodes(ui.render(), (node) => node.type === "chart");
   assert.equal(charts[0].props.stacked, true);
-  assert.deepEqual(Array.from(charts[0].props.series, (series) => series.label), ["模型 A", "模型 B"]);
+  assert.deepEqual(Array.from(charts[0].props.series, (series) => series.label), ["模型 B", "模型 A"]);
   assert.equal(charts[0].props.data[0]["model:gpt-a"], 1);
   assert.equal(charts[0].props.data[0]["model:claude-b"], 5);
   assert.equal(charts[0].props.data[1]["model:gpt-a"], 4);
@@ -288,18 +384,80 @@ test("Usage: each stacked model layer comes from its own real bucket query", asy
   assert.equal(charts[1].props.data[2].hitRate, null, "a missing prompt denominator remains unknown");
   assert.equal(charts[1].props.reference.value, 60, "the reference is weighted by the same actual prompt tokens");
   assert.equal(ui.calls.length, listCalls, "model discovery and model series never replace the current recent-request page");
-  assert.deepEqual(ui.chartCalls.at(-1).params.get("limit"), "1");
+  assert.equal(ui.batchCalls.at(-1).get("groupBy"), "model");
+  assert.deepEqual(ui.batchCalls.at(-1).getAll("groupId"), []);
+  assert.equal(ui.batchCalls.at(-1).has("limit"), false);
 });
 
-test("Usage: stale model discovery cannot issue series queries in a new identity scope", async () => {
-  let resolveOld;
-  const ui = await mount("Usage", undefined, undefined, undefined, (_params, scope) => scope.teamId === "team-a"
-    ? new Promise((resolve) => { resolveOld = resolve; })
-    : { records: [], aggregates: [], nextCursor: null, costSummary: null });
-  assert.equal(ui.seriesCalls.length, 0);
-  ui.setAuth({ teamId: "team-b", canManagePlatform: false, canManageTeam: false }); await ui.settle();
-  const freshCalls = ui.seriesCalls.length;
-  resolveOld({ records: [], aggregates: [{ model: "private-old-model" }], nextCursor: null, costSummary: null }); await ui.settle();
-  assert.equal(ui.seriesCalls.length, freshCalls, "a late discovery response must not send old private model identifiers to the new scope");
-  assert.ok(!ui.seriesCalls.some((params) => params.get("model") === "private-old-model"));
+test("Usage: aborts obsolete batch and page requests on identity changes", async () => {
+  const old = Promise.withResolvers();
+  let signal;
+  const ui = await mount("Usage", undefined, undefined, (_params, scope, requestSignal) => {
+    if (scope.teamId !== "team-a") return { series: [] };
+    signal = requestSignal;
+    return old.promise;
+  });
+  ui.setAuth({ teamId: "team-b", canManagePlatform: false, canManageTeam: false });
+  await ui.settle();
+  assert.equal(signal.aborted, true);
+  assert.equal(ui.calls[0].signal.aborted, true);
+  old.resolve({ series: [{ groupId: "private-old-model", modelDisplayName: "hidden" }] });
+  await ui.settle();
+  assert.equal(ui.batchCalls.length, 2);
+  assert.ok(ui.batchCalls.every(params => !params.has("groupId")));
+  assert.ok(nodes(ui.render(), node => node.type === "chart").every(node => !node.props.series.some(series => series.label === "hidden")));
+});
+
+test("Usage: request ID input waits for a pause, Enter applies immediately and day end includes microseconds", async () => {
+  const ui = await mount("Usage");
+  const input = () => nodes(ui.render(), node => node.props?.placeholder === "request ID")[0];
+  for (const value of ["r", "req", "req-1"]) input().props.onChange({ target: { value } });
+  await ui.settle();
+  assert.equal(ui.calls.length, 1);
+  input().props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: false } });
+  await ui.settle();
+  assert.equal(ui.calls[1].params.get("requestId"), "req-1");
+  input().props.onChange({ target: { value: "req-2" } });
+  await ui.settle();
+  await new Promise(resolve => setTimeout(resolve, 340));
+  await ui.settle();
+  assert.equal(ui.calls.length, 3);
+  assert.equal(ui.summaryCalls.length, 3);
+  assert.equal(ui.summaryCalls.at(-1).params.get("requestId"), "req-2");
+  assert.equal(ui.batchCalls.length, 1);
+  assert.equal(time.shanghaiDayEndUtc("2026-10-26"), "2026-10-26T15:59:59.999999999");
+});
+
+test("Usage: device lookup runs only for the opened record", async () => {
+  const ui = await mount("Usage", () => ({ records: [{ ...usage("req-1"), deviceTokenId: "device-123" }], nextCursor: null }));
+  assert.equal(ui.metadataCalls.some(call => call.path === "/devices"), false);
+  nodes(ui.render(), node => node.props?.["aria-label"] === "查看请求详情 req-1")[0].props.onClick();
+  await ui.settle();
+  const lookup = ui.metadataCalls.at(-1);
+  assert.equal(lookup.path, "/devices");
+  assert.equal(lookup.params.get("id"), "device-123");
+  assert.equal(lookup.params.get("limit"), "1");
+  assert.ok(lookup.shared);
+});
+
+test("Usage: a slow or failed summary leaves a loaded page available and can be retried separately", async () => {
+  const pending = Promise.withResolvers();
+  let first = true;
+  const ui = await mount("Usage", undefined, undefined, undefined, () => {
+    if (!first) return { aggregates: [], modelOptions: [], costSummary: null };
+    first = false;
+    return pending.promise;
+  });
+  assert.match(text(ui.render()), /正在加载汇总/);
+  assert.doesNotMatch(text(ui.render()), /加载失败/);
+  pending.reject(new Error("汇总暂不可用"));
+  await ui.settle();
+  assert.match(text(ui.render()), /汇总暂不可用/);
+  assert.deepEqual(ui.shown(), ["page-one"]);
+  nodes(ui.render(), node => node.type === "button" && text(node) === "重试")[0].props.onClick();
+  await ui.settle();
+  assert.equal(ui.summaryCalls.length, 2);
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.batchCalls.length, 1);
+  assert.doesNotMatch(text(ui.render()), /正在加载汇总|汇总暂不可用/);
 });

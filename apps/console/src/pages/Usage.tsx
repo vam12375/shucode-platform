@@ -10,11 +10,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, apiUrl } from "../api.js";
+import { api, apiUrl, sharedGet } from "../api.js";
 import { useAuth } from "../auth.js";
 import { ChartColumn, ChevronLeft, ChevronRight, Download, RefreshCw } from "lucide-react";
 import {
   frozenCostRateText,
+  frozenVideoSeconds,
   historicalCostDisplay,
   usageModelName,
   type PriceSnapshot,
@@ -88,8 +89,9 @@ interface DeviceOption {
   platform: string | null;
 }
 
-/** 与 /console/api/usage/series 响应对齐。 */
 interface SeriesRow {
+  groupId: string;
+  modelDisplayName: string;
   bucketStart: string;
   requests: number;
   inputTokens: number;
@@ -167,12 +169,14 @@ interface UsageCostSummary {
   estimatedUsageRequests: number;
 }
 
-/** 与 /console/api/usage 响应对齐：records 为当前页，nextCursor 为下一页游标。 */
-interface UsagePageData {
-  aggregates: UsageAggregate[];
+interface UsageRecordsData {
   records: UsageRecordRow[];
   nextCursor: string | null;
-  modelOptions?: UsageModelOption[];
+}
+
+interface UsageSummaryData {
+  aggregates: UsageAggregate[];
+  modelOptions: UsageModelOption[];
   costSummary: UsageCostSummary | null;
 }
 
@@ -233,8 +237,7 @@ function DetailRow({ k, children }: { k: string; children: ReactNode }) {
 }
 
 export function UsagePage() {
-  const { canManagePlatform, canManageTeam, user, teamId } = useAuth();
-  const [teamRows, setTeams] = useState<TeamOption[]>([]);
+  const { canManagePlatform, canManageTeam, user, teamId, teams } = useAuth();
   const [emailRows, setUserEmails] = useState<Map<string, string>>(new Map());
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -242,11 +245,18 @@ export function UsagePage() {
   const [filterModel, setFilterModel] = useState("");
   const [filterProviderId, setFilterProviderId] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
+  const [requestDraft, setRequestDraft] = useState("");
   const [filterRequestId, setFilterRequestId] = useState("");
+  const editingRequest = requestDraft.trim() !== filterRequestId;
+  useEffect(() => {
+    if (!editingRequest) return;
+    const timer = window.setTimeout(() => setFilterRequestId(requestDraft.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [requestDraft, editingRequest]);
   const [providerRows, setProviders] = useState<ProviderOption[]>([]);
   const [catalogModels, setModelOptions] = useState<ModelOption[]>([]);
   const [usageModels, setUsageModelOptions] = useState<UsageModelOption[]>([]);
-  const [deviceRows, setDevices] = useState<DeviceOption[]>([]);
+  const [detailDevice, setDetailDevice] = useState<DeviceOption | null>(null);
   const [detail, setDetail] = useState<UsageRecordRow | null>(null);
   const [aggregateRows, setAggregates] = useState<UsageAggregate[]>([]);
   const [recordRows, setRecords] = useState<UsageRecordRow[]>([]);
@@ -256,8 +266,14 @@ export function UsagePage() {
   const [pageIndex, setPageIndex] = useState(0);
   const [pageCursors, setPageCursors] = useState<(string | null)[]>([null]);
   const [responseScope, setResponseScope] = useState("");
+  const [summaryScope, setSummaryScope] = useState("");
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryReloadKey, setSummaryReloadKey] = useState(0);
   const requestVersion = useRef(0);
+  const pageController = useRef<AbortController | null>(null);
   const [metadataScope, setMetadataScope] = useState("");
+  const [metadataError, setMetadataError] = useState<string | null>(null);
+  const [metadataReloadKey, setMetadataReloadKey] = useState(0);
   const [seriesScope, setSeriesScope] = useState("");
   const [dayRows, setDays] = useState<DayPoint[]>([]);
   const [modelTrendRows, setModelTrends] = useState<ModelTrend[]>([]);
@@ -274,23 +290,26 @@ export function UsagePage() {
   const identityScope = JSON.stringify([teamId, user.id, canManagePlatform, canManageTeam]);
   const chartScope = JSON.stringify([identityScope, chartRange.queryFrom, chartRange.queryTo, chartGranularity]);
   const currentMetadata = metadataScope === identityScope;
-  const teams = currentMetadata ? teamRows : [];
-  const userEmails = currentMetadata ? emailRows : new Map<string, string>();
+  const userEmails = !canManagePlatform && !canManageTeam
+    ? new Map([[user.id, user.email]])
+    : currentMetadata ? emailRows : new Map<string, string>();
   const providers = currentMetadata ? providerRows : [];
   const modelOptions = currentMetadata ? catalogModels : [];
-  const devices = currentMetadata ? deviceRows : [];
   const days = seriesScope === chartScope ? dayRows : [];
   const modelTrends = seriesScope === chartScope ? modelTrendRows : [];
 
   // 游标只属于创建它的筛选和身份范围，切换团队/权限时不得复用或展示上一范围的记录。
   const pageScope = JSON.stringify([teamId, user.id, canManagePlatform, canManageTeam, from, to,
     filterUserId, filterModel, filterProviderId, filterStatus, filterRequestId, pageSize]);
+  const summaryQueryScope = JSON.stringify([teamId, user.id, canManagePlatform, canManageTeam, from, to,
+    filterUserId, filterModel, filterProviderId, filterStatus, filterRequestId]);
   const currentPage = responseScope === pageScope;
-  const aggregates = currentPage ? aggregateRows : [];
+  const currentSummary = summaryScope === summaryQueryScope;
+  const aggregates = currentSummary ? aggregateRows : [];
   const records = currentPage ? recordRows : [];
-  const costSummary = currentPage ? costTotals : null;
-  // 筛选选项同样属于响应范围；不能在新团队请求尚未返回时显示旧模型目录。
-  const usageModelOptions = currentPage ? usageModels : [];
+  const costSummary = currentSummary ? costTotals : null;
+  // 筛选选项同样属于汇总响应范围，避免切换团队/筛选后暂时显示旧模型目录。
+  const usageModelOptions = currentSummary ? usageModels : [];
 
   const providerLabel = (providerId: string | null | undefined, model: string): string => {
     if (!providerId) {
@@ -301,46 +320,56 @@ export function UsagePage() {
     return providers.find((item) => item.id === providerId)?.name ?? `供应商已删除（${providerId}）`;
   };
 
+  // 会话轮询每次都返回新的 user 对象。团队与本人信息直接读会话，目录只跟随身份范围和主动刷新。
   useEffect(() => {
-    let current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setMetadataError(null);
     void (async () => {
       try {
-        const [teamData, userData, providerData, modelData, deviceData] =
+        const [userData, providerData, modelData] =
           await Promise.all([
-            api<{ teams: TeamOption[] }>("/teams"),
             canManagePlatform || canManageTeam
-              ? api<{ users: UserOption[] }>("/users")
-              : Promise.resolve({ users: [user] }),
+              ? api<{ users: UserOption[] }>("/users", { signal })
+              : Promise.resolve({ users: [] }),
             canManagePlatform
-              ? api<{ providers: ProviderOption[] }>("/providers")
+              ? api<{ providers: ProviderOption[] }>("/providers", { signal })
               : Promise.resolve({ providers: [] }),
             canManagePlatform
-              ? api<{ models: ModelOption[] }>(
-                  "/models?includeDisabled=1",
-                )
+              ? api<{ models: ModelOption[] }>("/models?includeDisabled=1", { signal })
               : Promise.resolve({ models: [] }),
-            api<{ devices: DeviceOption[] }>("/devices"),
           ]);
-        if (!current) return;
-        setTeams(teamData.teams);
+        if (signal.aborted) return;
         setUserEmails(
           new Map(userData.users.map((user) => [user.id, user.email])),
         );
         setProviders(providerData.providers);
         setModelOptions(modelData.models);
-        setDevices(deviceData.devices);
         setMetadataScope(identityScope);
       } catch (loadError) {
-        if (current) setError(loadError instanceof Error ? loadError.message : "加载失败");
+        if (!signal.aborted) setMetadataError(loadError instanceof Error ? loadError.message : "加载失败");
       }
     })();
-    return () => { current = false; };
-  }, [canManagePlatform, canManageTeam, user, teamId, identityScope]);
+    return () => controller.abort();
+  }, [canManagePlatform, canManageTeam, teamId, identityScope, metadataReloadKey]);
 
-  // 趋势查询与最近请求分页独立。按区间聚合发现历史／媒体模型后逐模型查询，
-  // 不能用模型的全期占比拆分每日积分；每层都必须来自该模型的实际分桶结果。
+  // 仅详情需要设备名称。按 ID 在当前权限范围查一条，避免先下载目录且漏掉第 500 条之后的设备。
+  const deviceID = currentPage ? detail?.deviceTokenId : null;
   useEffect(() => {
-    let current = true;
+    setDetailDevice(null);
+    if (!deviceID) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void sharedGet<{ devices: DeviceOption[] }>(`/devices?id=${encodeURIComponent(deviceID)}&limit=1`, { signal })
+      .then(({ devices }) => { if (!signal.aborted) setDetailDevice(devices[0] ?? null); })
+      .catch(() => { if (!signal.aborted) setDetailDevice(null); });
+    return () => controller.abort();
+  }, [deviceID, identityScope]);
+
+  // 两张图共用同一批真实模型桶，既不用传全量模型 ID，也不再额外读取成本汇总。
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     void (async () => {
       const keys = chartRange.bucketKeys;
       const zeroed = new Map(
@@ -363,33 +392,30 @@ export function UsagePage() {
       });
       setSeriesError(null);
       try {
-        const modelQuery = new URLSearchParams({ from: chartRange.queryFrom, to: chartRange.queryTo, limit: "1" });
-        const rangeUsage = await api<UsagePageData>(`/usage?${modelQuery.toString()}`);
-        if (!current) return;
-        const models = rangeUsage.aggregates;
-        const [data, modelData] = await Promise.all([
-          api<{ series: SeriesRow[] }>(`/usage/series?${query.toString()}`),
-          Promise.all(models.map(async (model) => {
-            const modelSeriesQuery = new URLSearchParams(query);
-            modelSeriesQuery.set("model", model.model);
-            const result = await api<{ series: SeriesRow[] }>(`/usage/series?${modelSeriesQuery.toString()}`);
-            return { model: model.model, label: usageModelName(model.model, model.modelDisplayName), buckets: Object.fromEntries(result.series.map((row) => [row.bucketStart, row.creditsMicro / MICRO_CREDITS_PER_CREDIT])) };
-          })),
-        ]);
-        if (!current) return;
-        for (const row of data.series) {
+        query.set("groupBy", "model");
+        const { series } = await api<{ series: SeriesRow[] }>(`/usage/series/batch?${query}`, { signal });
+        if (signal.aborted) return;
+        const models = new Map<string, ModelTrend & { total: number }>();
+        for (const row of series) {
           const bucket = zeroed.get(row.bucketStart);
           if (!bucket) continue;
-          bucket.requests = row.requests;
-          bucket.creditsMicro = row.creditsMicro;
-          bucket.cacheReadTokens = row.cacheReadTokens;
-          bucket.promptTokens = promptTokens(row);
+          bucket.requests += row.requests;
+          bucket.creditsMicro += row.creditsMicro;
+          bucket.cacheReadTokens += row.cacheReadTokens;
+          bucket.promptTokens += promptTokens(row);
+          let trend = models.get(row.groupId);
+          if (!trend) {
+            trend = { model: row.groupId, label: usageModelName(row.groupId, row.modelDisplayName), buckets: {}, total: 0 };
+            models.set(row.groupId, trend);
+          }
+          trend.buckets[row.bucketStart] = row.creditsMicro / MICRO_CREDITS_PER_CREDIT;
+          trend.total += row.creditsMicro;
         }
         setDays([...zeroed.values()]);
-        setModelTrends(modelData);
+        setModelTrends([...models.values()].sort((a, b) => b.total - a.total || (a.model === b.model ? 0 : a.model < b.model ? -1 : 1)));
         setSeriesScope(chartScope);
       } catch (seriesLoadError) {
-        if (!current) return;
+        if (signal.aborted) return;
         // 失败不能把空桶当成真实零用量展示。
         setDays([]);
         setModelTrends([]);
@@ -401,7 +427,7 @@ export function UsagePage() {
         );
       }
     })();
-    return () => { current = false; };
+    return () => controller.abort();
   }, [chartRange, chartGranularity, chartScope]);
 
   const usageParams = useCallback(
@@ -432,12 +458,36 @@ export function UsagePage() {
     ],
   );
 
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setSummaryScope("");
+    setSummaryError(null);
+    void api<UsageSummaryData>(`/usage/summary?${usageParams().toString()}`, { signal })
+      .then((data) => {
+        if (signal.aborted) return;
+        setAggregates(data.aggregates);
+        setUsageModelOptions(data.modelOptions ?? []);
+        setCostSummary(data.costSummary);
+        setSummaryScope(summaryQueryScope);
+      })
+      .catch((loadError) => {
+        if (signal.aborted) return;
+        setAggregates([]);
+        setUsageModelOptions([]);
+        setCostSummary(null);
+        setSummaryScope(summaryQueryScope);
+        setSummaryError(loadError instanceof Error ? loadError.message : "用量汇总加载失败");
+      });
+    return () => controller.abort();
+  }, [usageParams, summaryQueryScope, summaryReloadKey]);
+
   const fetchUsage = useCallback(
-    (cursor: string | null) => {
+    (cursor: string | null, signal: AbortSignal) => {
       const params = usageParams(cursor ?? undefined);
       params.set("limit", String(pageSize));
-      return api<UsagePageData>(
-        `/usage${params.size > 0 ? `?${params.toString()}` : ""}`,
+      return api<UsageRecordsData>(
+        `/usage/records?${params}`, { signal },
       );
     },
     [usageParams, pageSize],
@@ -451,6 +501,12 @@ export function UsagePage() {
         credentials: "include",
       },
     );
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("retry-after"));
+      const wait = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 5;
+      toastErr(`当前导出任务较多，请稍后重试（建议等待 ${wait} 秒）`, "导出失败");
+      return;
+    }
     if (!response.ok) {
       toastErr(`导出失败 (${response.status})`, "导出失败");
       return;
@@ -477,15 +533,15 @@ export function UsagePage() {
     cursors: (string | null)[] = [null],
   ) => {
     const version = ++requestVersion.current;
+    pageController.current?.abort();
+    const controller = new AbortController();
+    pageController.current = controller;
     setLoading(true);
     setDetail(null);
     try {
-      const data = await fetchUsage(cursor);
+      const data = await fetchUsage(cursor, controller.signal);
       if (version !== requestVersion.current) return;
-      setAggregates(data.aggregates);
-      setUsageModelOptions(data.modelOptions ?? []);
       setRecords(data.records);
-      setCostSummary(data.costSummary);
       setNextCursor(data.nextCursor);
       setPageIndex(targetPage);
       setPageCursors(cursors);
@@ -506,7 +562,7 @@ export function UsagePage() {
     setError(null);
     void load();
     // 旧页请求即使晚于新范围返回，也不能覆盖新页或重新开放旧游标。
-    return () => { requestVersion.current += 1; };
+    return () => { requestVersion.current += 1; pageController.current?.abort(); };
   }, [load]);
 
   const previousPage = (): void => {
@@ -520,8 +576,9 @@ export function UsagePage() {
 
   const totals = useMemo(() => sumUsage(aggregates), [aggregates]);
   const { creditsMicro: totalCredits, requests: totalRequests, latencyMsSum: totalLatencyMs } = totals;
-  // 加载失败且没有任何已加载数据时，不能用 0 冒充真实用量。
-  const dataUnavailable = error !== null && aggregates.length === 0;
+  // 明细和汇总分开返回，明细先完成不代表汇总失败，也不能把未返回的读数显示为零。
+  const dataUnavailable = !currentSummary || summaryError !== null;
+  const summaryHint = currentSummary ? "汇总加载失败，请重试" : "正在加载汇总…";
   // 平均耗时仅在既有延迟记录时给出（部分错误/中断记录无 latency）。
   const avgLatencyS =
     totalLatencyMs > 0 && totalRequests > 0
@@ -654,7 +711,7 @@ export function UsagePage() {
   // 详情弹窗的设备显示：名称 + 客户端上报的系统；凭据已删除时回退 ID 前缀。
   const deviceLabel = (deviceTokenId: string | null): string => {
     if (!deviceTokenId) return "—";
-    const device = devices.find((item) => item.id === deviceTokenId);
+    const device = detailDevice?.id === deviceTokenId ? detailDevice : null;
     if (!device) return deviceTokenId.slice(0, 8);
     return device.platform
       ? `${device.name} · ${device.platform}`
@@ -673,7 +730,7 @@ export function UsagePage() {
         </div>
         <p className="readout m0">
           {dataUnavailable
-            ? "用量数据加载失败"
+            ? summaryHint
             : `共 ${totalRequests.toLocaleString("en-US")} 次请求 · ${credits(totalCredits)} credit`}
         </p>
       </header>
@@ -689,6 +746,22 @@ export function UsagePage() {
           >
             <Glyph icon={RefreshCw} size={13} strokeWidth={2} />
             重试
+          </button>
+        </Notice>
+      ) : null}
+      {summaryError ? (
+        <Notice tone="stop" k="汇总加载失败">
+          {summaryError} {" "}
+          <button className="btn btn-sm" type="button" onClick={() => setSummaryReloadKey((value) => value + 1)}>
+            <Glyph icon={RefreshCw} size={13} strokeWidth={2} />重试
+          </button>
+        </Notice>
+      ) : null}
+      {metadataError ? (
+        <Notice tone="stop" k="用量选项加载失败">
+          {metadataError}{" "}
+          <button className="btn btn-sm" type="button" onClick={() => setMetadataReloadKey((value) => value + 1)}>
+            <Glyph icon={RefreshCw} size={13} strokeWidth={2} />重试
           </button>
         </Notice>
       ) : null}
@@ -732,7 +805,7 @@ export function UsagePage() {
           </p>
           <p className="stat-sub">
             {dataUnavailable
-              ? "加载失败，请重试"
+              ? summaryHint
               : `所选范围内${from || to ? "（含日期筛选）" : ""}`}
           </p>
         </div>
@@ -748,7 +821,7 @@ export function UsagePage() {
             title="缓存命中按缓存读单价计费，通常远低于输入价"
           >
             {dataUnavailable
-              ? "加载失败，请重试"
+              ? summaryHint
               : `总 ${compactToken(promptTokens(totals) + totals.outputTokens)} tok · 缓存 ${compactToken(totals.cacheReadTokens + totals.cacheCreationTokens)} tok`}
           </p>
         </div>
@@ -759,7 +832,7 @@ export function UsagePage() {
             <span className="unit">credit</span>
           </p>
           <p className="stat-sub">
-            {dataUnavailable ? "加载失败，请重试" : "网关计量 · 团队账单口径"}
+            {dataUnavailable ? summaryHint : "网关计量 · 团队账单口径"}
           </p>
         </div>
         <div className="stat-card">
@@ -772,7 +845,7 @@ export function UsagePage() {
           </p>
           <p className="stat-sub">
             {dataUnavailable
-              ? "加载失败，请重试"
+              ? summaryHint
               : avgLatencyS === null
                 ? "范围内暂无带延迟记录"
                 : `平均耗时 ${avgLatencyS.toFixed(2)} s`}
@@ -830,7 +903,7 @@ export function UsagePage() {
               onChange={setFilterModel}
               options={[
                 { value: "", label: "全部模型" },
-                ...(currentPage ? (usageModelOptions.length ? usageModelOptions : canManagePlatform ? modelOptions : []) : []).map((model) => ({
+                ...(currentSummary ? (usageModelOptions.length ? usageModelOptions : canManagePlatform ? modelOptions : []) : []).map((model) => ({
                   value: model.modelId,
                   label: model.enabled
                     ? model.displayName
@@ -868,8 +941,11 @@ export function UsagePage() {
             <input
               className="input"
               style={{ width: 210 }}
-              value={filterRequestId}
-              onChange={(event) => setFilterRequestId(event.target.value)}
+              value={requestDraft}
+              onChange={(event) => setRequestDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) setFilterRequestId(requestDraft.trim());
+              }}
               placeholder="request ID"
               aria-label="按 request ID 筛选"
             />
@@ -895,7 +971,12 @@ export function UsagePage() {
               className="btn btn-ghost"
               type="button"
               disabled={loading}
-              onClick={() => void load()}
+              onClick={() => {
+                setMetadataReloadKey((value) => value + 1);
+                setSummaryReloadKey((value) => value + 1);
+                if (editingRequest) setFilterRequestId(requestDraft.trim());
+                else void load();
+              }}
             >
               <Glyph icon={RefreshCw} size={14} strokeWidth={2} />
               刷新
@@ -903,6 +984,7 @@ export function UsagePage() {
             <button
               className="btn btn-ghost"
               type="button"
+              disabled={editingRequest}
               onClick={() => void exportUsage()}
             >
               <Glyph icon={Download} size={14} strokeWidth={2} />
@@ -981,11 +1063,11 @@ export function UsagePage() {
       </section>
 
       <section className="pane d1 polar-span-7 polar-usage-models" aria-label="按模型汇总">
-        <UsageModelSummary key={pageScope} rows={aggregates} totals={totals} />
+        {dataUnavailable ? <p className="polar-chart-empty">{summaryHint}</p> : <UsageModelSummary key={summaryQueryScope} rows={aggregates} totals={totals} />}
       </section>
 
       <section className="pane d1 polar-span-5 polar-usage-distribution" aria-label="模型消费构成">
-        <UsageModelComposition key={pageScope} rows={aggregates} />
+        {dataUnavailable ? <p className="polar-chart-empty">{summaryHint}</p> : <UsageModelComposition key={summaryQueryScope} rows={aggregates} />}
         {canManagePlatform && <div className="usage-team-rank">
           <h3>团队排行 · 本页请求</h3>
           <PolarBars rows={recordTeamRank} unit="积分" format={(value) => `${formatCreditsDisplay(value)} credit`} emptyText="本页暂无团队消费。" />
@@ -1276,10 +1358,13 @@ export function UsagePage() {
               const cost = canManagePlatform ? historicalCostDisplay(detail.priceSnapshot) : null;
               const provider = providerLabel(detail.providerId, detail.model);
               const requestPriced = detail.modelKind === "tool" || detail.priceSnapshot?.sale.unit === "request";
-              const mediaUnit = detail.priceSnapshot?.sale.unit;
+              const sale = detail.priceSnapshot?.sale;
+              const mediaUnit = sale?.unit;
               const mediaPriced = mediaUnit === "image" || mediaUnit === "second";
               const mediaRateLabel = mediaUnit === "image" ? "每张" : "每秒输出";
-              const mediaQuantity = detail.priceSnapshot?.sale.quantity;
+              const mediaQuantity = sale?.quantity;
+              const hasVideoMilliseconds = mediaUnit === "second" && sale?.outputMilliseconds !== undefined;
+              const hasInputVideoRate = hasVideoMilliseconds && Boolean(sale?.inputPerSecond);
               return (
                 <>
                   <DetailRow k="状态">
@@ -1322,12 +1407,17 @@ export function UsagePage() {
                     <DetailRow k="计费单位">每次成功请求；用户失败及空结果不扣费</DetailRow>
                   ) : mediaPriced ? (
                     <>
-                      <DetailRow k="计费单位">{mediaUnit === "image" ? "按张" : "按输出秒数"}</DetailRow>
-                      <DetailRow k="计费数量">
+                      <DetailRow k="计费单位">{mediaUnit === "image" ? "按张" : hasInputVideoRate ? "按输入视频和成片时长" : "按输出秒数"}</DetailRow>
+                      {hasVideoMilliseconds ? <>
+                        {hasInputVideoRate ? <DetailRow k="输入视频时长">
+                          {frozenVideoSeconds(sale?.inputMilliseconds ?? 0)}
+                        </DetailRow> : null}
+                        <DetailRow k="成片时长">{frozenVideoSeconds(sale?.outputMilliseconds)}</DetailRow>
+                      </> : <DetailRow k="计费数量">
                         {typeof mediaQuantity === "number" && Number.isSafeInteger(mediaQuantity) && mediaQuantity >= 0
                           ? `${mediaQuantity.toLocaleString("en-US")} ${mediaUnit === "image" ? "张" : "秒"}`
                           : "未记录"}
-                      </DetailRow>
+                      </DetailRow>}
                     </>
                   ) : <DetailRow k="Token（入 / 出 / 缓存读 / 缓存写）">
                     {detail.inputTokens.toLocaleString("en-US")} /{" "}
@@ -1369,6 +1459,14 @@ export function UsagePage() {
                         </>
                       ) : mediaPriced ? (
                         <>
+                          {hasInputVideoRate ? <>
+                            <DetailRow k="售价 · 每秒输入视频">
+                              {frozenCostRateText(sale, "inputPerSecond")}
+                            </DetailRow>
+                            <DetailRow k="采购价 · 每秒输入视频">
+                              {frozenCostRateText(detail.priceSnapshot?.cost.rates, "inputPerSecond")}
+                            </DetailRow>
+                          </> : null}
                           <DetailRow k={`售价 · ${mediaRateLabel}`}>
                             {frozenCostRateText(detail.priceSnapshot?.sale, "perUnit")}
                           </DetailRow>

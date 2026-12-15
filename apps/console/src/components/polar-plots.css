@@ -7,11 +7,10 @@
 .polar-plot-ref{stroke:var(--warn);stroke-width:1;stroke-dasharray:4 4;opacity:.8}
 .polar-plot-ref-label{fill:var(--ink-2);font:10.5px var(--mono)}
 .polar-plot-band{fill:rgba(255,90,95,.07)}
-.polar-plot-bars:hover .polar-plot-col:not(:hover) .polar-plot-bar{opacity:.45}
-.polar-plot-bars:focus-within .polar-plot-col:not(:focus) .polar-plot-bar{opacity:.45}
-.polar-plot-bar{transition:opacity .12s}
-.polar-plot-col,.polar-plot-hit{outline:none}
-.polar-plot-col:focus-visible,.polar-plot-hit:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+.polar-plot-bars{transition:opacity .12s}
+.polar-plot-bars:has(~ .polar-plot-cross){opacity:.45}
+.polar-plot-hit{outline:none}
+.polar-plot-hit:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
 .polar-plot-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;color:var(--ink-2);font-size:11.5px}
 .polar-plot-legend span{display:inline-flex;align-items:center;gap:6px;min-width:0}
 .polar-plot-legend i{width:8px;height:8px;border-radius:2px;display:inline-block;flex:none}
@@ -35,7 +34,7 @@
 .polar-heat-cell{transition:opacity .1s;outline:none}
 .polar-heat-cell:hover,.polar-heat-cell:focus-visible{stroke:var(--ink);stroke-width:1.5}
 .polar-plot-in{animation:polar-plot-fade .8s ease both;animation-delay:var(--d,0ms)}
-.polar-plot-line{stroke-dasharray:3000;stroke-dashoffset:3000;animation:polar-plot-draw 1.4s ease forwards}
+.polar-plot-line{stroke-dasharray:1;stroke-dashoffset:1;animation:polar-plot-draw 1.4s ease forwards}
 .polar-plot-line.dashed{stroke-dashoffset:0;animation:polar-plot-fade .8s ease both}
 .polar-spark{display:block;flex:none}
 .polar-status-hexes{display:flex;gap:3px;flex-wrap:wrap}
@@ -47,4 +46,4 @@
 @keyframes polar-plot-grow{from{transform:scaleX(0)}}
 @keyframes polar-plot-draw{to{stroke-dashoffset:0}}
 @keyframes polar-plot-fade{from{opacity:0}}
-@media(prefers-reduced-motion:reduce){.polar-plot-in,.polar-plot-line,.polar-hbar-fill{animation:none}.polar-plot-line{stroke-dashoffset:0}.polar-plot-bar,.polar-segments span,.polar-heat-cell{transition:none}}
+@media(prefers-reduced-motion:reduce){.polar-plot-in,.polar-plot-line,.polar-hbar-fill{animation:none}.polar-plot-line{stroke-dashoffset:0}.polar-plot-bars,.polar-segments span,.polar-heat-cell{transition:none}}

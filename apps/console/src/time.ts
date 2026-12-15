@@ -49,14 +49,15 @@ export function shanghaiDayStartUtc(date: string): string {
   return new Date(utc).toISOString().slice(0, 19);
 }
 
-/** 上海自然日 "YYYY-MM-DD" → 当日 23:59:59.999 对应的 UTC naive 串。 */
+/** 上海自然日 "YYYY-MM-DD" → 当日 23:59:59.999999999 对应的 UTC naive 串。 */
 export function shanghaiDayEndUtc(date: string): string {
   const parsed = parseDateParts(date);
   if (!parsed) return "";
   const utc =
     Date.UTC(parsed.year, parsed.month - 1, parsed.day, 23, 59, 59, 999) -
     SHANGHAI_OFFSET_MS;
-  return new Date(utc).toISOString().slice(0, 23);
+  // 闭区间只到毫秒会漏掉日尾微秒，与趋势查询统一使用该秒的纳秒上界。
+  return `${new Date(utc).toISOString().slice(0, 19)}.999999999`;
 }
 
 function parseDateParts(

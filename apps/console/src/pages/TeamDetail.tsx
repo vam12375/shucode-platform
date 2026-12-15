@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Building2, Users } from "lucide-react";
 import { useAuth } from "../auth.js";
 import { Select } from "../components/Select.js";
-import { api, navigate } from "../api.js";
+import { api, navigate, sharedGet } from "../api.js";
 import { confirmDialog, toastErr, toastOk } from "../components/Feedback.js";
 import { Glyph, PageTitle } from "../components/Icon.js";
 import { Chip, Notice, type ChipTone } from "../components/StatusChip.js";
@@ -120,6 +120,7 @@ export function TeamDetailPage({ teamId, drawer = false, onUpdated }: { teamId: 
 
   useEffect(() => {
     setDetail(null);
+    setBusy(false);
     setError(null);
     void load();
     return () => { detailRequest.current += 1; };
@@ -139,54 +140,57 @@ export function TeamDetailPage({ teamId, drawer = false, onUpdated }: { teamId: 
   }, [teamId, spendRange]);
 
   useEffect(() => {
-    let current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setDeviceCount(null);
-    void api<{ devices: Array<{ revokedAt: string | null }> }>(`/devices?teamId=${encodeURIComponent(teamId)}`).then((data) => { if (current) setDeviceCount(data.devices.filter((device) => !device.revokedAt).length); }).catch(() => { if (current) setDeviceCount(null); });
-    return () => { current = false; };
+    void sharedGet<{ active: number }>(`/devices/stats?teamId=${encodeURIComponent(teamId)}`, { signal })
+      .then(({ active }) => { if (!signal.aborted) setDeviceCount(active); })
+      .catch(() => { if (!signal.aborted) setDeviceCount(null); });
+    return () => controller.abort();
   }, [teamId]);
 
   useEffect(() => {
-    let current = true, next = 0;
     setMemberRanking(null);
     setMemberRankingError(null);
     if (!detail || detail.team.id !== teamId) return;
     const members = detail.members;
-    const rows: Array<{ id: string; name: string; credits: number; requests: number }> = [];
-    const worker = async () => {
-      while (current && next < members.length) {
-        const member = members[next++]!;
-        // limit 只限制明细页；完整聚合用于排行，不把一页明细误当成员总用量。
-        const query = new URLSearchParams({ teamId, userId: member.user.id, from: spendRange.queryFrom, to: spendRange.queryTo, limit: "1" });
-        const data = await api<{ aggregates: Array<{ requests: number; creditsMicro: number }> }>(`/usage?${query}`);
-        rows.push({ id: member.user.id, name: member.user.displayName || member.user.email, credits: data.aggregates.reduce((sum, row) => sum + row.creditsMicro, 0) / MICRO_CREDITS_PER_CREDIT, requests: data.aggregates.reduce((sum, row) => sum + row.requests, 0) });
-      }
-    };
-    void Promise.all(Array.from({ length: Math.min(4, members.length) }, () => worker())).then(() => { if (current) setMemberRanking(rows.sort((a, b) => b.credits - a.credits).slice(0, 7)); }).catch((failure) => { if (current) setMemberRankingError(failure instanceof Error ? failure.message : "成员用量加载失败"); current = false; });
-    return () => { current = false; };
+    if (!members.length) { setMemberRanking([]); return; }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const params = new URLSearchParams({ teamId, from: spendRange.queryFrom, to: spendRange.queryTo, granularity: "total", groupBy: "user" });
+    void api<{ series: Array<{ groupId: string; requests: number; creditsMicro: number }> }>(`/usage/series/batch?${params}`, { signal })
+      .then(({ series }) => {
+        if (signal.aborted) return;
+        // 以当前成员为准，排除已离开成员，零用量补零、并列保留原成员顺序。
+        const totals = new Map(series.map((row) => [row.groupId, row]));
+        setMemberRanking(members.map((member) => {
+          const total = totals.get(member.user.id);
+          return { id: member.user.id, name: member.user.displayName || member.user.email, credits: (total?.creditsMicro ?? 0) / MICRO_CREDITS_PER_CREDIT, requests: total?.requests ?? 0 };
+        }).sort((a, b) => b.credits - a.credits).slice(0, 7));
+      })
+      .catch((failure) => { if (!signal.aborted) setMemberRankingError(failure instanceof Error ? failure.message : "成员用量加载失败"); });
+    return () => controller.abort();
   }, [memberScope, teamId, spendRange]);
 
   const loadMoreUsage = async (): Promise<void> => {
     const cursor = detail?.recentUsageNextCursor;
     if (!cursor || busy) return;
+    const request = detailRequest.current;
     setBusy(true);
     setError(null);
     try {
-      const data = await api<TeamDetail>(
-        `/teams/${teamId}?usageCursor=${encodeURIComponent(cursor)}`,
-      );
-      setDetail((previous) =>
-        previous
-          ? {
-              ...previous,
-              recentUsage: [...previous.recentUsage, ...data.recentUsage],
-              recentUsageNextCursor: data.recentUsageNextCursor,
-            }
-          : data,
-      );
+      const query = new URLSearchParams({ teamId, limit: "50", cursor });
+      const data = await api<{ records: TeamDetail["recentUsage"]; nextCursor: string | null }>(`/usage/records?${query}`);
+      if (detailRequest.current !== request) return;
+      setDetail((previous) => previous?.team.id === teamId ? {
+        ...previous,
+        recentUsage: [...previous.recentUsage, ...data.records],
+        recentUsageNextCursor: data.nextCursor,
+      } : previous);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "加载失败");
+      if (detailRequest.current === request) setError(loadError instanceof Error ? loadError.message : "加载失败");
     } finally {
-      setBusy(false);
+      if (detailRequest.current === request) setBusy(false);
     }
   };
 

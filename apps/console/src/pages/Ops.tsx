@@ -1,7 +1,7 @@
 import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Minus, RefreshCw, TriangleAlert } from "lucide-react";
-import { api } from "../api.js";
+import { api, sharedGet } from "../api.js";
 import { MediaFailures } from "./MediaFailures.js";
 import { type ChartDatum, type ChartSeries } from "../components/charts.js";
 import { PolarBarChart, PolarBars, PolarFlowBars, PolarSparkline, PolarStatusHexes, PolarTrendChart, type PolarPlotSeries } from "../components/PolarPlots.js";
@@ -11,7 +11,7 @@ import { Glyph, PageTitle } from "../components/Icon.js";
 import { Select } from "../components/Select.js";
 import { Chip, Notice } from "../components/StatusChip.js";
 import { formatShanghaiTime } from "../time.js";
-import { fillOpsSeries } from "../ops-series.js";
+import { fillOpsSeries, opsEventBand } from "../ops-series.js";
 import "./polar-metrics.css";
 import "./polar-ops-layout.css";
 
@@ -196,6 +196,54 @@ function formatLatency(value: number | null): string {
   return value === null ? "—" : `${Math.round(value)} ms`;
 }
 
+// 自动刷新在上一轮结束后再计时。切换窗口或写入后主动刷新则撤销旧请求，避免旧结果覆盖新状态。
+function useOpsPolling(read: (signal: AbortSignal) => Promise<void>, delay: number) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    let pending: AbortController | undefined;
+    let timer: number | undefined;
+    const run = async () => {
+      window.clearTimeout(timer);
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      setLoading(true);
+      try {
+        await read(controller.signal);
+        if (!controller.signal.aborted) setError(null);
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          controller.abort();
+          setError(cause instanceof Error ? cause.message : "加载失败");
+        }
+      } finally {
+        if (pending === controller) {
+          pending = undefined;
+          setLoading(false);
+          timer = window.setTimeout(() => { timer = undefined; poll(); }, delay);
+        }
+      }
+    };
+    const poll = () => {
+      if (!document.hidden && !pending && timer === undefined) void run();
+    };
+    refresh.current = run;
+    setError(null);
+    poll();
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", poll);
+      pending?.abort();
+      pending = undefined;
+      refresh.current = async () => {};
+    };
+  }, [read, delay]);
+  return { loading, error, refresh };
+}
+
 export function OpsPage() {
   const [hours, setHours] = useState("6");
   const [overview, setOverview] = useState<OpsOverview | null>(null);
@@ -206,10 +254,8 @@ export function OpsPage() {
   const [rules, setRules] = useState<AlertRule[]>([]);
   const [alerts, setAlerts] = useState<AlertEvent[]>([]);
   const [reconciliation, setReconciliation] = useState<Reconciliation | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const requestVersion = useRef(0);
+  const [creditsOpen, setCreditsOpen] = useState(false);
   const [ruleForm, setRuleForm] = useState({
     name: "",
     metric: "error_rate",
@@ -217,49 +263,46 @@ export function OpsPage() {
     windowMinutes: "15",
   });
 
-  const load = useCallback(async () => {
-    const version = ++requestVersion.current;
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     const observedAt = Date.now();
-    setLoading(true);
-    try {
-      const [overviewData, seriesData, ruleData, alertData, reconciliationData, teamData, providerData] = await Promise.all([
-        api<OpsOverview>(`/ops/overview?hours=${hours}`),
-        api<{ series: OpsSeriesRow[] }>(`/ops/series?hours=${hours}&bucketMinutes=5`),
-        api<{ rules: AlertRule[] }>("/ops/alert-rules"),
-        api<{ alerts: AlertEvent[] }>("/ops/alerts?status=open&limit=50"),
-        api<Reconciliation>("/ops/reconciliation?limit=50"),
-        api<{ teams: OpsTeam[] }>("/teams"),
-        api<{ providers: OpsProvider[] }>("/providers"),
-      ]);
-      // 窗口切换后旧请求仍可能返回；只允许当前窗口的最后一次请求更新读数。
-      if (version !== requestVersion.current) return;
-      setOverview(overviewData);
-      // SQL 只返回有请求的桶：补齐真实空桶保持 5 分钟间距，延迟仍为未知值。
-      setSeries(fillOpsSeries(seriesData.series, Number(hours), observedAt));
-      setTeams(teamData.teams);
-      setProviders(providerData.providers);
-      setProviderObservations((previous) => Object.fromEntries(overviewData.providerStats.map((stat) => [stat.providerId, [...(previous[stat.providerId] ?? []), stat.p95LatencyMs === null ? null : stat.p95LatencyMs / 1000].slice(-120)])));
-      setRules(ruleData.rules);
-      setAlerts(alertData.alerts);
-      setReconciliation(reconciliationData);
-      setError(null);
-    } catch (loadError) {
-      if (version === requestVersion.current) setError(loadError instanceof Error ? loadError.message : "加载失败");
-    } finally {
-      if (version === requestVersion.current) setLoading(false);
-    }
+    const [overviewData, seriesData, alertData, reconciliationData, teamData] = await Promise.all([
+      sharedGet<OpsOverview>(`/ops/overview?hours=${hours}`, { signal }),
+      api<{ series: OpsSeriesRow[] }>(`/ops/series?hours=${hours}&bucketMinutes=5`, { signal }),
+      api<{ alerts: AlertEvent[] }>("/ops/alerts?status=open&limit=50", { signal }),
+      api<Reconciliation>("/ops/reconciliation?limit=50", { signal }),
+      sharedGet<{ teams: OpsTeam[] }>("/teams", { signal }),
+    ]);
+    if (signal.aborted) return;
+    setOverview(overviewData);
+    // SQL 只返回有请求的桶：补齐真实空桶保持 5 分钟间距，延迟仍为未知值。
+    setSeries(fillOpsSeries(seriesData.series, Number(hours), observedAt));
+    setTeams(teamData.teams);
+    setProviderObservations((previous) => Object.fromEntries(overviewData.providerStats.map((stat) => [stat.providerId, [...(previous[stat.providerId] ?? []), stat.p95LatencyMs === null ? null : stat.p95LatencyMs / 1000].slice(-120)])));
+    setAlerts(alertData.alerts);
+    setReconciliation(reconciliationData);
   }, [hours]);
+  const readConfig = useCallback(async (signal: AbortSignal) => {
+    const [ruleData, providerData] = await Promise.all([
+      api<{ rules: AlertRule[] }>("/ops/alert-rules", { signal }),
+      sharedGet<{ providers: OpsProvider[] }>("/providers", { signal }),
+    ]);
+    if (signal.aborted) return;
+    setRules(ruleData.rules);
+    setProviders(providerData.providers);
+  }, []);
+  const metrics = useOpsPolling(readMetrics, 30_000);
+  const config = useOpsPolling(readConfig, 300_000);
+  const error = metrics.error ?? config.error;
+  const loading = metrics.loading;
+  const load = () => Promise.all([metrics.refresh.current(), config.refresh.current()]);
 
-  useEffect(() => {
+  const changeWindow = (next: string) => {
+    if (next === hours) return;
+    setHours(next);
     setOverview(null);
     setSeries([]);
-    setTeams([]);
-    setProviders([]);
     setProviderObservations({});
-    void load();
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30_000);
-    return () => { requestVersion.current += 1; window.clearInterval(timer); };
-  }, [load]);
+  };
 
   const successRate =
     overview && overview.requests > 0 ? overview.successRequests / overview.requests : null;
@@ -288,10 +331,9 @@ export function OpsPage() {
   const errorSeries: PolarPlotSeries[] = [{ key: "errors", label: "错误数", color: "var(--muted)", colorAt: (_index, value) => value > 8 ? "var(--crit)" : "var(--muted)", kind: "bar", format: (v) => Math.round(v).toLocaleString("en-US"), axisFormat: (v) => Math.round(v).toLocaleString("en-US") }];
   const latencySeries: ChartSeries[] = [{ key: "p95", label: "P95", color: "var(--accent)", kind: "line", format: (v) => `${v.toFixed(2)}s`, axisFormat: (v) => `${Math.round(v)}s` }, { key: "p50", label: "P50", color: "#3D93D6", kind: "line", format: (v) => `${v.toFixed(2)}s`, axisFormat: (v) => `${Math.round(v)}s` }];
 
-  const creditsData: ChartDatum[] = useMemo(
-    () => series.map((row) => ({ label: row.bucketStart.slice(11, 16), credits: row.creditsMicro / MICRO_CREDITS_PER_CREDIT })),
-    [series],
-  );
+  const creditsData = useMemo(() => creditsOpen
+    ? series.map((row, index) => ({ label: trafficData[index].label, credits: row.creditsMicro / MICRO_CREDITS_PER_CREDIT }))
+    : [], [creditsOpen, series, trafficData]);
   const creditsSeries: ChartSeries[] = useMemo(
     () => [{
       key: "credits", label: "积分 (credit)", color: "var(--accent)", kind: "bar",
@@ -312,10 +354,7 @@ export function OpsPage() {
   const maximumLatency = Math.max(0, ...trafficData.map((row) => typeof row.p95 === "number" ? row.p95 : 0), latencyReference?.value ?? 0);
   const eventBand = useMemo<[number, number] | undefined>(() => {
     const relevant = alerts.find((alert) => ["p95_latency_ms", "error_rate", "provider_failures"].includes(alert.metric));
-    if (!relevant || !series.length) return undefined;
-    const start = formatShanghaiTime(relevant.createdAt).slice(0, 19);
-    const index = series.findIndex((row) => row.bucketStart >= start);
-    return index < 0 ? undefined : [index, series.length - 1];
+    return relevant ? opsEventBand(series, relevant.createdAt) : undefined;
   }, [alerts, series]);
   // 待核对请求已经结束上游调用，不能把请求身份数量当成当前并发；未采集的读数保持未知。
   const flowRows = useMemo(() => teams.slice(0, 6).map((team) => ({ key: team.id, label: team.name, value: team.activeConcurrency ?? null, limit: team.concurrencyLimit })), [teams]);
@@ -334,7 +373,7 @@ export function OpsPage() {
         }),
       });
       setRuleForm({ name: "", metric: "error_rate", threshold: "0.1", windowMinutes: "15" });
-      await load();
+      await config.refresh.current();
       toastOk("告警规则已创建", "已创建");
     } catch (actionError) {
       toastErr(actionError instanceof Error ? actionError.message : "创建失败", "创建失败");
@@ -356,7 +395,7 @@ export function OpsPage() {
           enabled: !rule.enabled,
         }),
       });
-      await load();
+      await config.refresh.current();
     } catch (actionError) {
       toastErr(actionError instanceof Error ? actionError.message : "更新失败", "更新失败");
     } finally {
@@ -389,7 +428,7 @@ export function OpsPage() {
     setBusy(true);
     try {
       await api(`/ops/alerts/${alert.id}/resolve`, { method: "POST" });
-      await load();
+      await metrics.refresh.current();
       toastOk("告警已标记处理", "已处理");
     } catch (actionError) {
       toastErr(actionError instanceof Error ? actionError.message : "操作失败", "操作失败");
@@ -404,19 +443,19 @@ export function OpsPage() {
         <div>
           <p className="eyebrow">Operations · {HOUR_OPTIONS.find((option) => option.value === hours)?.label}</p>
           <PageTitle icon={Activity}>运维大盘</PageTitle>
-          <p className="page-sub">5 分钟分桶 · 每 30 秒刷新 · 运行健康与结算读数</p>
+          <p className="page-sub">5 分钟分桶 · 指标每 30 秒刷新 · 规则与供应商配置每 5 分钟刷新</p>
         </div>
         <div className="form-row" style={{ gap: 8 }}>
           <Select
             ariaLabel="统计窗口"
             style={{ width: 130 }}
             value={hours}
-            onChange={setHours}
+            onChange={changeWindow}
             options={HOUR_OPTIONS}
           />
-          <button className="btn btn-ghost" type="button" disabled={loading} onClick={() => void load()}>
+          <button className="btn btn-ghost" type="button" disabled={loading || config.loading} onClick={() => void load()}>
             <Glyph icon={RefreshCw} size={14} strokeWidth={2} />
-            {loading ? "更新中…" : "刷新"}
+            {loading || config.loading ? "更新中…" : "刷新"}
           </button>
         </div>
       </header>
@@ -539,9 +578,12 @@ export function OpsPage() {
 
       </div>
 
-      <details className="polar-ops-extra-credits"><summary>积分实扣趋势</summary><div className="polar-panel">
+      <details className="polar-ops-extra-credits" onToggle={(event) => setCreditsOpen(event.currentTarget.open)}>
+        <summary>积分实扣趋势</summary>
+        {creditsOpen ? <div className="polar-panel">
           <PolarBarChart data={creditsData} series={creditsSeries} height={200} emptyText={loading ? "正在加载消费趋势…" : "窗口内暂无积分数据。"} />
-      </div></details>
+        </div> : null}
+      </details>
 
       <section className="pane d1 polar-ops-providers">
         <div className="pane-h">

@@ -122,7 +122,7 @@ export function ConsoleDock({ groups, section, referenceNav, onSignOut }: {
           })}
         </div>
         <button className="kbtn" ref={triggerRef} type="button" aria-label="搜索页面，Command 或 Control K" onClick={() => setCommand(true)}><Glyph icon={Search} size={15} /><span>搜索或执行</span><kbd>⌘K</kbd></button>
-        <ReadoutRail onAlerts={setAlerts} />
+        <ReadoutRail onAlerts={setAlerts} overview={section === "overview"} />
       </nav>
       <div className="corner">
         {canManagePlatform ? <a className="cbtn" href="#/ops" aria-label={alerts === null ? "查看运维告警" : `告警 ${alerts} 条`} title="运维告警"><Glyph icon={Bell} size={18} strokeWidth={1.6} />{alerts !== null && alerts > 0 ? <i className="dot" /> : null}</a> : null}

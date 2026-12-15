@@ -4,7 +4,7 @@ import {
 } from "@shucode-platform/contracts/credits";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, Plus, Users, X } from "lucide-react";
-import { api } from "../api.js";
+import { api, sharedGet } from "../api.js";
 import {
   confirmDialog,
   isDialogOpen,
@@ -138,64 +138,74 @@ export function OrgPage({ currentUserId }: { currentUserId: string }) {
   const [teamName, setTeamName] = useState("");
   const [teamQuota, setTeamQuota] = useState("100");
 
+  const request = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    // 团队设备统计由数据库独立汇总；不再为计数传输全平台凭据行。
+    const devices = sharedGet<{ teams: Array<{ teamId: string; active: number }> }>("/devices/stats?teamId=&includeTeams=1", { signal }).catch(() => null);
     try {
       const [teamData, accountData] = await Promise.all([
-        api<{ teams: TeamRow[] }>("/teams"),
-        api<{ users: AccountRow[] }>("/users"),
+        sharedGet<{ teams: TeamRow[] }>("/teams", { signal }),
+        api<{ users: AccountRow[] }>("/users", { signal }),
       ]);
+      if (signal.aborted) return;
       setTeams(teamData.teams);
       setAccounts(accountData.users);
       setError(null);
+      setTeamDevices(null);
+      void devices.then((data) => {
+        if (signal.aborted || !data) return;
+        setTeamDevices(Object.fromEntries(data.teams.map((team) => [team.teamId, team.active])));
+      });
     } catch (loadError) {
-      setError(errorMessage(loadError));
+      if (!signal.aborted) setError(errorMessage(loadError));
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => request.current?.abort();
   }, [load]);
 
   useEffect(() => {
     if (!teams) return;
-    let current = true, next = 0;
     const queue = teams.filter((team) => !trendCache.current.has(team.id));
-    const worker = async () => {
-      while (current && next < queue.length) {
-        const team = queue[next++]!;
-        const params = new URLSearchParams({ teamId: team.id, from: trendRange.queryFrom, to: trendRange.queryTo, granularity: "day" });
-        try {
-          const data = await api<{ series: Array<{ bucketStart: string; creditsMicro: number }> }>(`/usage/series?${params}`);
-          if (!current) return;
-          const byDate = new Map(data.series.map((row) => [row.bucketStart, row.creditsMicro / MICRO_CREDITS_PER_CREDIT]));
-          const rows = trendRange.bucketKeys.map((day) => ({ label: day.slice(5, 10), value: byDate.get(day) ?? 0 }));
-          trendCache.current.set(team.id, rows);
-          setTeamTrends((previous) => ({ ...previous, [team.id]: rows }));
-        } catch (failure) {
-          if (current) setTeamTrendErrors((previous) => ({ ...previous, [team.id]: errorMessage(failure) }));
+    if (!queue.length) return;
+    // 组织表覆盖整个平台，不能让侧栏选中的团队隐式缩小批查范围，也无需在 URL 枚举团队。
+    const controller = new AbortController();
+    const { signal } = controller;
+    const params = new URLSearchParams({ teamId: "", from: trendRange.queryFrom, to: trendRange.queryTo, granularity: "day", groupBy: "team" });
+    void api<{ series: Array<{ groupId: string; bucketStart: string; creditsMicro: number }> }>(`/usage/series/batch?${params}`, { signal })
+      .then(({ series }) => {
+        if (signal.aborted) return;
+        const byTeam = new Map<string, Map<string, number>>();
+        for (const row of series) {
+          const buckets = byTeam.get(row.groupId) ?? new Map<string, number>();
+          buckets.set(row.bucketStart, row.creditsMicro / MICRO_CREDITS_PER_CREDIT);
+          byTeam.set(row.groupId, buckets);
         }
-      }
-    };
-    void Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
-    return () => { current = false; };
+        const resolved: Record<string, CreditSample[]> = {};
+        for (const team of queue) {
+          const buckets = byTeam.get(team.id) ?? new Map<string, number>();
+          const rows = trendRange.bucketKeys.map((day) => ({ label: day.slice(5, 10), value: buckets.get(day) ?? 0 }));
+          trendCache.current.set(team.id, rows);
+          resolved[team.id] = rows;
+        }
+        setTeamTrends((previous) => ({ ...previous, ...resolved }));
+        setTeamTrendErrors((previous) => {
+          const next = { ...previous };
+          for (const team of queue) delete next[team.id];
+          return next;
+        });
+      })
+      .catch((failure) => {
+        if (!signal.aborted) setTeamTrendErrors((previous) => ({ ...previous, ...Object.fromEntries(queue.map((team) => [team.id, errorMessage(failure)])) }));
+      });
+    return () => controller.abort();
   }, [teams, trendRange]);
-
-  useEffect(() => {
-    if (!accounts) return;
-    let current = true;
-    // 组织总表不继承当前工作台的团队筛选；设备按账号当前团队归属统计。
-    void api<{ devices: DeviceRow[] }>("/devices?teamId=").then((data) => {
-      if (!current) return;
-      const byEmail = new Map(accounts.filter((account) => account.team).map((account) => [account.email, account.team!.teamId]));
-      const counts: Record<string, number> = {};
-      for (const device of data.devices) {
-        const owner = byEmail.get(device.userEmail);
-        if (owner && !device.revokedAt) counts[owner] = (counts[owner] ?? 0) + 1;
-      }
-      setTeamDevices(counts);
-    }).catch(() => { if (current) setTeamDevices(null); });
-    return () => { current = false; };
-  }, [accounts]);
 
   // 操作失败也刷新列表：换团队是「移出+加入」两段调用，失败时可能已移出。
   const run = async (
@@ -877,6 +887,7 @@ export function OrgPage({ currentUserId }: { currentUserId: string }) {
 
       {drawerAccount ? (
         <UserDrawer
+          key={`${drawerAccount.id}:${drawerAccount.team?.teamId ?? ""}`}
           account={drawerAccount}
           currentUserId={currentUserId}
           busy={busy}
@@ -950,8 +961,13 @@ function UserDrawer({
 }: UserDrawerProps) {
   const isSelf = account.id === currentUserId;
   const [usage, setUsage] = useState<UsageAggregateRow[] | null>(null);
-  const [devices, setDevices] = useState<DeviceRow[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageRevision, setUsageRevision] = useState(0);
+  const [devices, setDevices] = useState<DeviceRow[]>([]);
+  const [deviceRequest, setDeviceRequest] = useState<{ cursor: string | null }>({ cursor: null });
+  const [deviceNext, setDeviceNext] = useState<string | null>(null);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [deviceLoading, setDeviceLoading] = useState(true);
   const [localBusy, setLocalBusy] = useState(false);
   const [budget, setBudget] = useState(
     account.team?.monthlyBudgetCredits ?? "",
@@ -974,49 +990,40 @@ function UserDrawer({
   const teamId = account.team?.teamId;
 
   useEffect(() => {
-    let cancelled = false;
-    setUsage(null);
-    setDevices(null);
-    setLoadError(null);
-    // 「近 30 日」按 UTC naive 串传递（服务端 from/to 无时区按 UTC 解析）。
-    const from = new Date(Date.now() - 30 * 86_400_000)
-      .toISOString()
-      .slice(0, 19);
-    const jobs: Promise<void>[] = [
-      api<{ devices: DeviceRow[] }>(`/devices?userId=${account.id}`).then(
-        (data) => {
-          if (!cancelled) setDevices(data.devices);
-        },
-      ),
-    ];
-    if (teamId) {
-      // 显式带 teamId：避免 api 层自动注入侧栏当前团队，导致误查其他团队的用量。
-      jobs.push(
-        api<{ aggregates: UsageAggregateRow[] }>(
-          `/usage?userId=${account.id}&teamId=${teamId}&from=${from}`,
-        ).then((data) => {
-          if (!cancelled) setUsage(data.aggregates);
-        }),
-      );
-    }
-    Promise.all(jobs).catch((loadFailure) => {
-      if (!cancelled) setLoadError(errorMessage(loadFailure));
+    if (!teamId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setUsageError(null);
+    // 「近 30 日」保留 UTC naive 入参，明确使用账号所在团队，避免带入侧栏范围。
+    const from = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 19);
+    const query = new URLSearchParams({ userId: account.id, teamId, from });
+    void api<{ aggregates: UsageAggregateRow[] }>(`/usage/summary?${query}`, { signal }).then((data) => {
+      if (!signal.aborted) setUsage(data.aggregates);
+    }).catch((failure) => {
+      if (!signal.aborted) setUsageError(errorMessage(failure));
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [account.id, teamId]);
+    return () => controller.abort();
+  }, [account.id, teamId, usageRevision]);
 
-  const reloadDevices = useCallback(async (): Promise<void> => {
-    try {
-      const data = await api<{ devices: DeviceRow[] }>(
-        `/devices?userId=${account.id}`,
-      );
-      setDevices(data.devices);
-    } catch (loadFailure) {
-      setLoadError(errorMessage(loadFailure));
-    }
-  }, [account.id]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    // 账号设备可跨团队，按接口游标继续读取，不能把前 500 条作为全部设备。
+    const query = new URLSearchParams({ userId: account.id, teamId: "", limit: "50" });
+    if (deviceRequest.cursor) query.set("cursor", deviceRequest.cursor);
+    setDeviceError(null);
+    setDeviceLoading(true);
+    void api<{ devices: DeviceRow[]; nextCursor: string | null }>(`/devices?${query}`, { signal }).then((data) => {
+      if (signal.aborted) return;
+      setDevices((rows) => deviceRequest.cursor ? [...rows, ...data.devices] : data.devices);
+      setDeviceNext(data.nextCursor);
+    }).catch((failure) => {
+      if (!signal.aborted) setDeviceError(errorMessage(failure));
+    }).finally(() => {
+      if (!signal.aborted) setDeviceLoading(false);
+    });
+    return () => controller.abort();
+  }, [account.id, deviceRequest]);
 
   const runLocal = async (
     action: () => Promise<unknown>,
@@ -1026,7 +1033,6 @@ function UserDrawer({
     try {
       await action();
       await onRefresh();
-      await reloadDevices();
       toastOk(success);
     } catch (actionError) {
       toastErr(errorMessage(actionError));
@@ -1091,7 +1097,12 @@ function UserDrawer({
     });
     if (!answer.confirmed) return;
     await runLocal(
-      () => api(`/devices/${device.id}/revoke`, { method: "POST" }),
+      async () => {
+        await api(`/devices/${device.id}/revoke`, { method: "POST" });
+        setDevices([]);
+        setDeviceNext(null);
+        setDeviceRequest({ cursor: null });
+      },
       "设备已吊销",
     );
   };
@@ -1271,7 +1282,12 @@ function UserDrawer({
             {!account.team ? (
               <p className="readout drawer-note">未入团队的账号不产生网关用量。</p>
             ) : usage === null ? (
-              <p className="readout drawer-note">{loadError ?? "统计加载中…"}</p>
+              usageError ? (
+                <Notice k="用量统计加载失败" tone="stop">
+                  {usageError}
+                  <button className="btn btn-ghost btn-sm" type="button" onClick={() => setUsageRevision((value) => value + 1)}>重试统计</button>
+                </Notice>
+              ) : <p className="readout drawer-note">统计加载中…</p>
             ) : (
               <>
                 <p className="drawer-readouts">
@@ -1316,13 +1332,9 @@ function UserDrawer({
 
           <section className="drawer-sec">
             <h4 className="drawer-sec-title">
-              设备{devices ? `（${devices.length}）` : ""}
+              设备{devices.length > 0 ? `（${deviceNext ? "已加载 " : ""}${devices.length}）` : ""}
             </h4>
-            {devices === null ? (
-              <p className="readout drawer-note">{loadError ?? "加载中…"}</p>
-            ) : devices.length === 0 ? (
-              <p className="readout drawer-note">该账号还没有设备凭据。</p>
-            ) : (
+            {devices.length > 0 ? (
               <table className="table drawer-table">
                 <thead>
                   <tr>
@@ -1351,7 +1363,7 @@ function UserDrawer({
                         ) : (
                           <button
                             className="btn btn-ghost btn-sm"
-                            disabled={frozen}
+                            disabled={frozen || deviceLoading}
                             onClick={() => void revokeDevice(device)}
                           >
                             吊销
@@ -1362,7 +1374,19 @@ function UserDrawer({
                   ))}
                 </tbody>
               </table>
-            )}
+            ) : null}
+            {deviceError ? (
+              <Notice k="设备加载失败" tone="stop">
+                {deviceError}
+                <button type="button" className="btn btn-ghost btn-sm" disabled={frozen} onClick={() => setDeviceRequest({ ...deviceRequest })}>重试设备</button>
+              </Notice>
+            ) : deviceLoading ? (
+              <p className="readout drawer-note">设备加载中…</p>
+            ) : deviceNext ? (
+              <button type="button" className="btn btn-ghost btn-sm" disabled={frozen} onClick={() => setDeviceRequest({ cursor: deviceNext })}>加载更多设备</button>
+            ) : devices.length === 0 ? (
+              <p className="readout drawer-note">该账号还没有设备凭据。</p>
+            ) : null}
           </section>
         </div>
       </aside>

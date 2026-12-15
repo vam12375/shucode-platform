@@ -1,7 +1,7 @@
 import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Check, ChartColumn, RefreshCw, TriangleAlert, X } from "lucide-react";
-import { api } from "../api.js";
+import { api, sharedGet } from "../api.js";
 import { paymentPhase, paymentStatusText, type PaymentStatus } from "../payments.js";
 import { useAuth } from "../auth.js";
 import { confirmDialog, toastErr, toastOk } from "../components/Feedback.js";
@@ -21,7 +21,6 @@ import {
   RequestTopology,
   type TopologyModel,
   type TopologyProvider,
-  type TopologyRoute,
 } from "../components/PolarCharts.js";
 import type { ChartDatum, ChartSeries } from "../components/charts.js";
 import { formatShanghaiTime } from "../time.js";
@@ -67,7 +66,7 @@ interface SeriesRow {
 }
 
 interface OpsSeriesRow { bucketStart: string; requests: number; errors: number; p95LatencyMs: number | null; creditsMicro: number }
-interface DeviceRow { lastUsedAt: string | null; revokedAt: string | null }
+interface DeviceDay { day: string; active: number }
 
 interface OpsSummary {
   requests: number;
@@ -80,6 +79,27 @@ interface OpsSummary {
   p95LatencyMs: number | null;
   pendingSettlements: number;
   providerStats: { providerId: string; providerName: string; requests: number; errors: number; errorRate: number; p95LatencyMs: number | null }[];
+}
+
+interface DashboardResponse {
+  ops: OpsSummary;
+  topologyOps: OpsSummary;
+  topologyUsage: Aggregate[];
+  aggregates: Aggregate[];
+  records: RecordRow[];
+  trend: SeriesRow[];
+  modelSeries: { groupId: string; bucketStart: string; requests: number; creditsMicro: number }[];
+  hourly: SeriesRow[];
+  daily: SeriesRow[];
+  opsSeries: OpsSeriesRow[];
+  devices: DeviceDay[];
+  teams: Team[];
+  models: TopologyModel[];
+  providers: Provider[];
+  alerts: Alert[];
+  quota: QuotaRequest[];
+  orders: Order[];
+  updatedAt: string;
 }
 
 interface Alert {
@@ -111,26 +131,10 @@ interface Order {
   createdAt: string;
 }
 
-interface OverviewData {
-  ops: OpsSummary | null;
-  topologyOps: OpsSummary | null;
-  topologyUsage: Aggregate[] | null;
-  daily: SeriesRow[] | null;
-  opsSeries: OpsSeriesRow[] | null;
-  devices: DeviceRow[] | null;
-  teams: Team[] | null;
-  models: TopologyModel[] | null;
-  providers: Provider[] | null;
-  aggregates: Aggregate[] | null;
-  records: RecordRow[] | null;
-  hourly: SeriesRow[] | null;
-  trend: ChartDatum[] | null;
+interface OverviewData extends Omit<DashboardResponse, "trend" | "updatedAt" | "modelSeries"> {
+  trend: ChartDatum[];
   trendSeries: ChartSeries[];
-  alerts: Alert[] | null;
-  quota: QuotaRequest[] | null;
-  orders: Order[] | null;
   updatedAt: Date;
-  errors: string[];
 }
 
 const number = (value: number) => value.toLocaleString("en-US");
@@ -174,95 +178,83 @@ function OverviewReading({ reading }: { reading: Reading }) {
   </div>;
 }
 
+function overviewData(dashboard: DashboardResponse, period: "7d" | "30d"): OverviewData {
+  const updatedAt = new Date(dashboard.updatedAt);
+  const range = resolveUsageChartRange(period, "", "", updatedAt);
+  const zeroed = new Map(range.bucketKeys.map((key) => [key, { label: key.slice(5, 10), credits: 0 } as ChartDatum]));
+  for (const row of dashboard.trend) {
+    const bucket = zeroed.get(row.bucketStart);
+    if (bucket) bucket.credits = row.creditsMicro / MICRO_CREDITS_PER_CREDIT;
+  }
+
+  // 聚合接口按实扣降序、同额按模型 ID 排序，与批查的前六个模型一致。
+  const charged = dashboard.aggregates.filter((row) => row.creditsMicro > 0);
+  const topModels = charged.slice(0, 6);
+  let trendSeries: ChartSeries[] = [{ key: "credits", label: "总消耗", color: "var(--accent)", kind: "area", format: polarCredits, axisFormat: polarCompact }];
+  if (topModels.length) {
+    const modelIndexes = new Map(topModels.map((model, index) => [model.model, index]));
+    trendSeries = topModels.map((model, index) => ({ key: `model${index}`, label: model.modelDisplayName || model.model, color: entityColor(model.model), kind: "area", format: polarCredits, axisFormat: polarCompact }));
+    for (const bucket of zeroed.values()) for (let index = 0; index < topModels.length; index++) bucket[`model${index}`] = 0;
+    for (const row of dashboard.modelSeries) {
+      const index = modelIndexes.get(row.groupId);
+      const bucket = zeroed.get(row.bucketStart);
+      if (index !== undefined && bucket) bucket[`model${index}`] = row.creditsMicro / MICRO_CREDITS_PER_CREDIT;
+    }
+    if (charged.length > 6) {
+      trendSeries.push({ key: "other", label: "其他模型", color: "#788BA2", kind: "area", format: polarCredits, axisFormat: polarCompact });
+      for (const bucket of zeroed.values()) bucket.other = Math.max(0, Number(bucket.credits) - topModels.reduce((sum, _, index) => sum + Number(bucket[`model${index}`] || 0), 0));
+    }
+  }
+
+  return { ...dashboard, trend: [...zeroed.values()], trendSeries, updatedAt };
+}
+
 export function OverviewPage() {
   const { canManagePlatform, refreshSession } = useAuth();
   const [period, setPeriod] = useState<"7d" | "30d">("30d");
   const [data, setData] = useState<OverviewData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const request = useRef<AbortController | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
   const reviewBusy = useRef(false);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
     if (!canManagePlatform) return;
-    request.current?.abort();
     const controller = new AbortController();
-    request.current = controller;
-    setLoading(true);
-    const now = new Date();
-    const range = resolveUsageChartRange(period, "", "", now);
-    const hourlyRange = resolveUsageChartRange("last24h", "", "", now);
-    const dailyRange = resolveUsageChartRange("14d", "", "", now);
-    const errors: string[] = [];
-    const get = async <T,>(label: string, path: string): Promise<T | null> => {
-      try { return await api<T>(path, { signal: controller.signal }); }
-      catch (error) {
-        if (!controller.signal.aborted) errors.push(`${label}：${error instanceof Error ? error.message : "加载失败"}`);
-        return null;
+    const { signal } = controller;
+    let lastRefresh = 0;
+    let pending = false;
+    const load = async () => {
+      if (pending || document.hidden || signal.aborted) return;
+      pending = true;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const dashboard = await sharedGet<DashboardResponse>(`/ops/dashboard?period=${period}`, { signal });
+        if (signal.aborted) return;
+        setData(overviewData(dashboard, period));
+      } catch (error) {
+        if (!signal.aborted) setLoadError(error instanceof Error ? error.message : "总览加载失败");
+      } finally {
+        pending = false;
+        lastRefresh = Date.now();
+        if (!signal.aborted) setLoading(false);
       }
     };
-    // 平台总览不能继承团队切换器的隐式范围，否则全局运维读数会混入单团队消费。
-    const interval = new URLSearchParams({ teamId: "", from: range.queryFrom, to: range.queryTo });
-    const hourlyQuery = new URLSearchParams({ teamId: "", from: hourlyRange.queryFrom, to: hourlyRange.queryTo, granularity: "hour" });
-    const rangeQuery = (value: { queryFrom: string; queryTo: string }) => new URLSearchParams({ teamId: "", from: value.queryFrom, to: value.queryTo }).toString();
-    const hourQuery = new URLSearchParams({ teamId: "", from: new Date(now.getTime() - 3_600_000).toISOString().slice(0, -1), to: now.toISOString().slice(0, -1) });
-    const [ops, teamResult, modelResult, providerResult, usage, trendResult, hourlyResult, alertResult, quotaResult, orderResult, topologyOps, flowUsage, dailyUsage, opsTimeseries, deviceResult] = await Promise.all([
-      get<OpsSummary>("运行读数", "/ops/overview?hours=24"),
-      get<{ teams: Team[] }>("团队", "/teams"),
-      get<{ models: TopologyModel[] }>("模型路由", "/models?includeDisabled=1&teamId="),
-      get<{ providers: Provider[] }>("上游", "/providers"),
-      get<{ aggregates: Aggregate[]; records: RecordRow[] }>("消费构成", `/usage?${interval.toString()}&limit=200`),
-      get<{ series: SeriesRow[] }>("消费趋势", `/usage/series?${interval.toString()}&granularity=day`),
-      get<{ series: SeriesRow[] }>("夜钟", `/usage/series?${hourlyQuery.toString()}`),
-      get<{ alerts: Alert[] }>("告警", "/ops/alerts?status=open&limit=5"),
-      get<{ requests: QuotaRequest[] }>("额度申请", "/quota-requests?teamId="),
-      get<{ orders: Order[] }>("最近充值", "/payments/orders"),
-      get<OpsSummary>("拓扑小时流量", "/ops/overview?hours=1"),
-      get<{ aggregates: Aggregate[] }>("拓扑模型流量", `/usage?${hourQuery.toString()}&limit=1`),
-      get<{ series: SeriesRow[] }>("缓存日趋势", `/usage/series?${rangeQuery(dailyRange)}&granularity=day`),
-      get<{ series: OpsSeriesRow[] }>("运行趋势", "/ops/series?hours=24&bucketMinutes=5"),
-      get<{ devices: DeviceRow[] }>("设备最近活跃", "/devices?teamId="),
-    ]);
-    if (controller.signal.aborted) return;
-    const routeModels = modelResult?.models.filter((model) => model.enabled).slice(0, 6) ?? [];
-    const routeResults = await Promise.all(routeModels.map((model) => get<{ routes: TopologyRoute[] }>(`${model.displayName} 路由`, `/models/${encodeURIComponent(model.modelId)}/routes`)));
-    if (controller.signal.aborted) return;
-    const routesByModel = new Map(routeModels.map((model, index) => [model.modelId, routeResults[index]?.routes ?? null]));
-    const models = modelResult?.models.map((model) => ({ ...model, ...(routesByModel.has(model.modelId) ? { routes: routesByModel.get(model.modelId) } : {}) })) ?? null;
-    const zeroed = new Map(range.bucketKeys.map((key) => [key, { label: key.slice(5, 10), credits: 0 } as ChartDatum]));
-    for (const row of trendResult?.series ?? []) {
-      const bucket = zeroed.get(row.bucketStart);
-      if (bucket) bucket.credits = row.creditsMicro / MICRO_CREDITS_PER_CREDIT;
-    }
-    const topModels = [...(usage?.aggregates ?? [])].filter((row) => row.creditsMicro > 0).sort((a, b) => b.creditsMicro - a.creditsMicro).slice(0, 6);
-    let trendSeries: ChartSeries[] = [{ key: "credits", label: "总消耗", color: "var(--accent)", kind: "area", format: polarCredits, axisFormat: polarCompact }];
-    if (topModels.length) {
-      const modelResults = await Promise.all(topModels.map((model) => get<{ series: SeriesRow[] }>(`${model.model} 趋势`, `/usage/series?${interval.toString()}&granularity=day&model=${encodeURIComponent(model.model)}`)));
-      if (controller.signal.aborted) return;
-      if (modelResults.every((result) => result !== null)) {
-        trendSeries = topModels.map((model, index) => ({ key: `model${index}`, label: model.modelDisplayName || model.model, color: entityColor(model.model), kind: "area", format: polarCredits, axisFormat: polarCompact }));
-        for (const bucket of zeroed.values()) for (let index = 0; index < topModels.length; index++) bucket[`model${index}`] = 0;
-        modelResults.forEach((result, index) => {
-          for (const row of result?.series ?? []) {
-            const bucket = zeroed.get(row.bucketStart);
-            if (bucket) bucket[`model${index}`] = row.creditsMicro / MICRO_CREDITS_PER_CREDIT;
-          }
-        });
-        if ((usage?.aggregates.filter((row) => row.creditsMicro > 0).length ?? 0) > 6) {
-          trendSeries.push({ key: "other", label: "其他模型", color: "#788BA2", kind: "area", format: polarCredits, axisFormat: polarCompact });
-          for (const bucket of zeroed.values()) bucket.other = Math.max(0, Number(bucket.credits) - topModels.reduce((sum, _, index) => sum + Number(bucket[`model${index}`] || 0), 0));
-        }
-      }
-    }
-    setData({ ops, topologyOps, topologyUsage: flowUsage?.aggregates ?? null, daily: dailyUsage?.series ?? null, opsSeries: opsTimeseries?.series ?? null, devices: deviceResult?.devices ?? null, teams: teamResult?.teams ?? null, models, providers: providerResult?.providers ?? null, aggregates: usage?.aggregates ?? null, records: usage?.records ?? null, hourly: hourlyResult?.series ?? null, trend: trendResult ? [...zeroed.values()] : null, trendSeries, alerts: alertResult?.alerts ?? null, quota: quotaResult?.requests.filter((row) => row.status === "pending") ?? null, orders: orderResult?.orders.slice(0, 5) ?? null, errors, updatedAt: now });
-    setLoading(false);
-  }, [canManagePlatform, period]);
-
-  useEffect(() => {
+    // 回到过期页面时刷新一次。可见性和焦点事件常相继触发，不能重复发起同一个请求。
+    const refreshIfStale = () => {
+      if (!reviewBusy.current && (!lastRefresh || Date.now() - lastRefresh >= 60_000)) void load();
+    };
     void load();
-    const timer = window.setInterval(() => { if (!document.hidden && !reviewBusy.current) void load(); }, 30_000);
-    return () => { window.clearInterval(timer); request.current?.abort(); };
-  }, [load]);
+    document.addEventListener("visibilitychange", refreshIfStale);
+    window.addEventListener("focus", refreshIfStale);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshIfStale);
+      window.removeEventListener("focus", refreshIfStale);
+      controller.abort();
+    };
+  }, [canManagePlatform, period, refreshKey]);
 
   const review = async (row: QuotaRequest, decision: "approve" | "reject") => {
     if (reviewBusy.current) return;
@@ -273,7 +265,9 @@ export function OverviewPage() {
     setBusyId(row.id);
     try {
       await api(`/quota-requests/${row.id}/review`, { method: "POST", body: JSON.stringify({ decision, note: answer.value }) });
-      await Promise.all([load(), refreshSession()]);
+      // 审批期间可能已切换周期，刷新由当前页面的 effect 发起，避免回写旧周期。
+      setRefreshKey((value) => value + 1);
+      await refreshSession();
       toastOk(decision === "approve" ? "额度申请已批准并增加团队额度" : "额度申请已驳回");
     } catch (error) { toastErr(error instanceof Error ? error.message : "审批失败"); }
     finally { reviewBusy.current = false; setBusyId(null); }
@@ -293,7 +287,7 @@ export function OverviewPage() {
     return [...result].map(([hour, reading]) => ({ hour, ...reading }));
   }, [data?.hourly]);
   const peak = [...hourly].sort((a, b) => b.requests - a.requests)[0];
-  const topModels = [...(data?.aggregates ?? [])].filter((row) => row.creditsMicro > 0).sort((a, b) => b.creditsMicro - a.creditsMicro);
+  const topModels = data?.aggregates.filter((row) => row.creditsMicro > 0) ?? [];
   const modelSegments = topModels.slice(0, 5).map((row) => ({ key: row.model, label: row.modelDisplayName || row.model, value: row.creditsMicro / MICRO_CREDITS_PER_CREDIT, color: entityColor(row.model) }));
   if (topModels.length > 5) modelSegments.push({ key: "other", label: "其他模型", value: topModels.slice(5).reduce((sum, row) => sum + row.creditsMicro, 0) / MICRO_CREDITS_PER_CREDIT, color: "#788BA2" });
   const histLabels = ["<1s", "1–2s", "2–3s", "3–5s", "5–8s", "8–12s", "12–20s", ">20s"];
@@ -329,7 +323,7 @@ export function OverviewPage() {
   const deviceDays = Array.from({ length: 14 }, (_, index) => {
     if (!data?.devices) return null;
     const date = formatShanghaiTime(new Date(data.updatedAt.getTime() - (13 - index) * 86_400_000).toISOString()).slice(0, 10);
-    return data.devices.filter((device) => !device.revokedAt && device.lastUsedAt && formatShanghaiTime(device.lastUsedAt).startsWith(date)).length;
+    return data.devices.find((row) => row.day === date)?.active ?? 0;
   });
   const metrics: Reading[] = [
     { label: "今日请求", value: todayRequests, decimals: 0, unit: "", note: "上海自然日累计请求", spark: todayHours.map((hour) => hour.requests), area: true, delta: change(todayRequests, yesterdayRequests), deltaLabel: "相对昨日全日请求数" },
@@ -343,11 +337,11 @@ export function OverviewPage() {
 
   if (!canManagePlatform) return <Notice tone="stop" k="无权访问">平台总览需要平台管理权限。</Notice>;
   return <div className="polar-metrics polar-overview">
-    <header className="page-head"><div><p className="eyebrow">Night shift · {formatShanghaiTime((data?.updatedAt ?? new Date()).toISOString()).slice(5, 16)}</p><h1 className="page-title">{providerAttention ? `有 ${providerAttention} 个上游需要关注` : "平台运行总览"}</h1></div>
-      <div className="form-row"><button className="btn btn-ghost" type="button" aria-label="刷新平台总览" disabled={loading} onClick={() => void load()}><Glyph icon={RefreshCw} size={14} />{loading ? "更新中" : "刷新"}</button><a className="btn btn-ghost" href="#/ops"><Glyph icon={Activity} size={14} />运维大盘</a><a className="btn" href="#/usage"><Glyph icon={ChartColumn} size={14} />用量分析</a></div></header>
-    {data?.errors.length ? <Notice tone="stop" k="部分读数加载失败">{data.errors.join("；")}</Notice> : null}
-    <div className="polar-dashboard-grid">
-      <Panel title="实时请求拓扑" subtitle="设备 → 网关 → 模型 → 上游 · 线宽按近 1 小时流量 · 光点显示请求流向" span={8} className="polar-topology-panel" action={providerAttention ? <Chip tone="stop">{providerAttention} 个上游需关注</Chip> : <Chip tone="info">目录路由</Chip>}>
+    <header className="page-head"><div><p className="eyebrow">Night shift{data ? ` · 更新于 ${formatShanghaiTime(data.updatedAt.toISOString()).slice(5, 16)}` : ""}</p><h1 className="page-title">{providerAttention ? `有 ${providerAttention} 个上游需要关注` : "平台运行总览"}</h1></div>
+      <div className="form-row"><button className="btn btn-ghost" type="button" aria-label="刷新平台总览" disabled={loading} onClick={() => setRefreshKey((value) => value + 1)}><Glyph icon={RefreshCw} size={14} />{loading ? "更新中" : "刷新"}</button><a className="btn btn-ghost" href="#/ops"><Glyph icon={Activity} size={14} />运维大盘</a><a className="btn" href="#/usage"><Glyph icon={ChartColumn} size={14} />用量分析</a></div></header>
+    {loadError ? <Notice tone="stop" k={data ? "刷新失败，保留上次读数" : "总览加载失败"}>{loadError}</Notice> : null}
+    {!data ? (loading ? <Empty>正在加载总览…</Empty> : null) : <div className="polar-dashboard-grid">
+      <Panel title="请求拓扑" subtitle="设备 → 网关 → 模型 → 上游 · 线宽按近 1 小时流量 · 光点显示请求流向" span={8} className="polar-topology-panel" action={providerAttention ? <Chip tone="stop">{providerAttention} 个上游需关注</Chip> : <Chip tone="info">目录路由</Chip>}>
         {data?.models && data.providers ? <RequestTopology models={data.models} providers={data.providers} requests={data.topologyOps?.providerStats ?? []} activeDevices={data.topologyOps?.activeDevices ?? 0} modelRequests={data.topologyUsage ?? []} windowRequests={data.topologyOps?.requests} /> : <Empty failed={Boolean(data)}>正在加载模型路由…</Empty>}
       </Panel>
       <Panel title="夜钟 · 近 24 小时" subtitle="扇形长度为每小时请求数，高亮为当前小时" span={4}>
@@ -386,6 +380,6 @@ export function OverviewPage() {
           {!data?.orders?.length ? <tr><td colSpan={5} className="readout">{data?.orders === null ? "充值记录加载失败。" : "暂无充值记录。"}</td></tr> : null}
         </tbody></table></div>
       </Panel>
-    </div>
+    </div>}
   </div>;
 }
