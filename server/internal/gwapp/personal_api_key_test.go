@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,54 @@ func TestPersonalAPIKeySettlesJSONAndStreamToItsWallet(t *testing.T) {
 	account, err = f.store.GetPersonalAccount(ctx, f.userID)
 	if err != nil || account.UsedCredits != "0.00312000" || f.team().UsedCredits != "0.00000000" {
 		t.Fatalf("个人与团队账本扣费错误: %+v %v", account, err)
+	}
+}
+
+type catalogQueryStore struct {
+	store.PlatformStore
+	batches, singles int
+	ids              []string
+}
+
+func (s *catalogQueryStore) ModelProtocolBindings(ctx context.Context, ids []string) (map[string][]store.ModelProtocolBinding, error) {
+	s.batches++
+	s.ids = ids
+	return s.PlatformStore.ModelProtocolBindings(ctx, ids)
+}
+
+func (s *catalogQueryStore) ListUpstreamRoutes(ctx context.Context, id string, all bool) ([]store.UpstreamRouteRecord, error) {
+	s.singles++
+	return s.PlatformStore.ListUpstreamRoutes(ctx, id, all)
+}
+
+func (s *catalogQueryStore) GetUpstreamProvider(ctx context.Context, id string) (*store.UpstreamProviderRecord, error) {
+	s.singles++
+	return s.PlatformStore.GetUpstreamProvider(ctx, id)
+}
+
+func TestPersonalModelCatalogBatchesOnlyAllowedModels(t *testing.T) {
+	var db *catalogQueryStore
+	f := newGatewayFixture(t, func(_ *Env, f *gatewayFixture) {
+		db = &catalogQueryStore{PlatformStore: f.store}
+		f.store = db
+	})
+	account := personalAccountForGateway(t, f, "1")
+	bindGatewayModelProvider(t, f, "ok", store.ProtocolOpenAIChatCompletions, "")
+	bindGatewayModelProvider(t, f, "invalid", store.ProtocolOpenAIResponses, "invalid-ciphertext")
+	bindGatewayModelProvider(t, f, "excluded", store.ProtocolOpenAIResponses, "")
+	token, _ := createLimitedGatewayKey(t, f, account.ID, store.APIKeyLimits{AllowedModels: []string{"ok", "invalid"}})
+	rec := f.do(http.MethodGet, "/v1/models", token, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":"ok"`) || strings.Contains(rec.Body.String(), "invalid") || strings.Contains(rec.Body.String(), "excluded") {
+		t.Fatal("目录未按协议、凭据和白名单过滤")
+	}
+	if db.batches != 1 || db.singles != 0 || len(db.ids) != 2 || !slices.Contains(db.ids, "ok") || !slices.Contains(db.ids, "invalid") {
+		t.Fatalf("目录存储查询：批量 %d，逐项 %d，模型 %v", db.batches, db.singles, db.ids)
+	}
+	empty, _ := createLimitedGatewayKey(t, f, account.ID, store.APIKeyLimits{AllowedModels: []string{"missing"}})
+	for _, caller := range []string{empty, f.token} {
+		if rec := f.do(http.MethodGet, "/v1/models", caller, ""); rec.Code != 200 || db.batches != 1 || db.singles != 0 {
+			t.Fatal("空白名单结果和设备目录无需查询协议绑定")
+		}
 	}
 }
 

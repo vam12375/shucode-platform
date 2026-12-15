@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -425,14 +426,33 @@ func handleModelsRequest(c *gin.Context, deps Deps) {
 		openAIError(c, 500, "api_error", "网关内部错误")
 		return
 	}
-	chat, responses := buildOpenAISpec(), buildOpenAIResponsesSpec()
+	personal := caller.apiKeyID != ""
+	models = slices.DeleteFunc(models, func(m store.PlatformModelRecord) bool {
+		return !store.TeamModelAllowed(caller.policy, m.ModelID) || (personal && !apiKeyModelAllowed(caller.keyLimits, m.ModelID))
+	})
+	var bindings map[string][]store.ModelProtocolBinding
+	if personal && len(models) > 0 {
+		// 逐模型解析会重复查同一渠道。批查保留停用池，仅在没有路由时使用模型单绑定。
+		ids := make([]string, len(models))
+		for i := range models {
+			ids[i] = models[i].ModelID
+		}
+		bindings, err = deps.Store.ModelProtocolBindings(c.Request.Context(), ids)
+		if err != nil {
+			deps.Logger.Error("模型协议绑定查询失败", "error", err)
+			openAIError(c, 500, "api_error", "网关内部错误")
+			return
+		}
+	}
+	validKeys := make(map[string]bool)
 	data := make([]gin.H, 0, len(models))
 	for _, model := range models {
-		if !store.TeamModelAllowed(caller.policy, model.ModelID) {
-			continue
-		}
-		if caller.apiKeyID != "" && !apiKeyModelAllowed(caller.keyLimits, model.ModelID) {
-			continue
+		var endpoints []string
+		if personal {
+			endpoints = personalModelEndpoints(deps, bindings[model.ModelID], validKeys)
+			if len(endpoints) == 0 {
+				continue
+			}
 		}
 		item := gin.H{
 			"id":           model.ModelID,
@@ -441,25 +461,7 @@ func handleModelsRequest(c *gin.Context, deps Deps) {
 			"created":      model.CreatedAt.Unix(),
 			"owned_by":     "mendao-platform",
 		}
-		if caller.apiKeyID != "" {
-			targets, failure := resolveTargets(c.Request.Context(), deps, &model, routeOptions{}, chat, responses)
-			if failure != nil {
-				continue
-			}
-			protocols := make(map[store.UpstreamProtocol]bool, len(targets))
-			for _, target := range targets {
-				protocols[target.Protocol] = true
-			}
-			endpoints := make([]string, 0, 2)
-			if protocols[store.ProtocolOpenAIChatCompletions] {
-				endpoints = append(endpoints, chat.routePath)
-			}
-			if protocols[store.ProtocolOpenAIResponses] {
-				endpoints = append(endpoints, responses.routePath)
-			}
-			if len(endpoints) == 0 {
-				continue
-			}
+		if personal {
 			item["supported_endpoints"] = endpoints
 		}
 		data = append(data, item)

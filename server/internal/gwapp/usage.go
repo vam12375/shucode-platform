@@ -3,7 +3,6 @@ package gwapp
 import (
 	"encoding/json"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -203,8 +202,6 @@ func ParseUsageFromResponsesJSON(body any) *UsageCounts {
 
 // ---- SSE 事件切分(公共:按空行切帧,buffer 上限 1MB,溢出计 dropped) ----
 
-var sseEventBoundary = regexp.MustCompile(`\r?\n\r?\n`)
-
 type sseSplitter struct {
 	buffer     strings.Builder
 	overflowed int64
@@ -216,30 +213,41 @@ func newSSESplitter(onEvent func(raw string)) *sseSplitter {
 }
 
 func (s *sseSplitter) push(chunk string) {
-	s.buffer.WriteString(chunk)
-	if s.buffer.Len() > maxSSEBufferChars {
+	pending := s.buffer.Len()
+	if pending+len(chunk) > maxSSEBufferChars {
 		s.overflowed++
 		s.buffer.Reset()
+		return
 	}
-	for {
-		buf := s.buffer.String()
-		loc := sseEventBoundary.FindStringIndex(buf)
-		if loc == nil {
-			return
+	if pending > 0 {
+		s.buffer.WriteString(chunk)
+		chunk = s.buffer.String()
+	}
+	// 最长分隔符为 CRLF CRLF，旧缓冲只需回看末尾 3 字节。整帧就地切片，避免逐帧复制剩余内容。
+	start := 0
+	for i := max(0, pending-3); i+1 < len(chunk); i++ {
+		if chunk[i] != '\n' {
+			continue
 		}
-		raw := buf[:loc[0]]
-		rest := buf[loc[1]:]
-		s.buffer.Reset()
-		s.buffer.WriteString(rest)
-		s.onEvent(raw)
+		next := i + 1
+		if chunk[next] == '\r' {
+			next++
+		}
+		if next < len(chunk) && chunk[next] == '\n' {
+			s.onEvent(strings.TrimSuffix(chunk[start:i], "\r"))
+			start = next + 1
+			i = next
+		}
 	}
+	if start > 0 {
+		s.buffer.Reset()
+	} else if pending > 0 {
+		return
+	}
+	s.buffer.WriteString(chunk[start:])
 }
 
 func (s *sseSplitter) dropped() int64 { return s.overflowed }
-
-func splitLines(raw string) []string {
-	return regexp.MustCompile(`\r?\n`).Split(raw, -1)
-}
 
 // ---- OpenAI chat 扫描器(取最后一条 usage chunk) ----
 
@@ -254,7 +262,8 @@ type OpenAIScanner struct {
 func NewOpenAIScanner() *OpenAIScanner {
 	scanner := &OpenAIScanner{}
 	scanner.splitter = newSSESplitter(func(rawEvent string) {
-		for _, line := range splitLines(rawEvent) {
+		for line := range strings.SplitSeq(rawEvent, "\n") {
+			line = strings.TrimSuffix(line, "\r")
 			if !strings.HasPrefix(line, "data:") {
 				continue
 			}
@@ -324,7 +333,8 @@ func NewAnthropicScanner() *AnthropicScanner {
 func (s *AnthropicScanner) handleRawEvent(rawEvent string) {
 	eventName := ""
 	var dataLines []string
-	for _, line := range splitLines(rawEvent) {
+	for line := range strings.SplitSeq(rawEvent, "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		if strings.HasPrefix(line, "event:") {
 			eventName = strings.TrimSpace(line[6:])
 		} else if strings.HasPrefix(line, "data:") {
@@ -419,7 +429,8 @@ type ResponsesScanner struct {
 func NewResponsesScanner() *ResponsesScanner {
 	scanner := &ResponsesScanner{}
 	scanner.splitter = newSSESplitter(func(rawEvent string) {
-		for _, line := range splitLines(rawEvent) {
+		for line := range strings.SplitSeq(rawEvent, "\n") {
+			line = strings.TrimSuffix(line, "\r")
 			if !strings.HasPrefix(line, "data:") {
 				continue
 			}

@@ -2,6 +2,8 @@ package gwapp
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -81,6 +83,33 @@ func TestResponsesScanner(t *testing.T) {
 	got := scanner.Usage()
 	if !countsEqual(&got, 60, 50, 40, 0) {
 		t.Fatalf("Responses 流式采集不符: %+v", got)
+	}
+}
+
+func BenchmarkSSESplitterBatch(b *testing.B) {
+	chunk := strings.Repeat("data: {\"choices\":[]}\r\n\r\n", 256)
+	b.ReportAllocs()
+	s := newSSESplitter(func(string) {})
+	for b.Loop() {
+		s.push(chunk)
+	}
+}
+
+func TestSSESplitterEveryBoundary(t *testing.T) {
+	input := "a\r\nb\r\n\r\nc\n\r\nd\r\n\n\n\ne\n\ntail"
+	want := []string{"a\r\nb", "c", "d", "", "e", "tail"}
+	for i := 0; i <= len(input); i++ {
+		var frames []string
+		s := newSSESplitter(func(frame string) { frames = append(frames, frame) })
+		s.push(input[:i])
+		s.push(input[i:])
+		s.push("\r")
+		s.push("\n")
+		s.push("\r")
+		s.push("\n")
+		if !slices.Equal(frames, want) || s.dropped() != 0 {
+			t.Fatalf("split %d: %q, dropped %d", i, frames, s.dropped())
+		}
 	}
 }
 

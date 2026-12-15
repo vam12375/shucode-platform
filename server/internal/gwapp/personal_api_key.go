@@ -24,6 +24,34 @@ type modelCaller struct {
 	policy    *store.TeamPolicyRecord
 }
 
+// 批量绑定来自同一存储快照。只在本次目录请求中复用每个供应商的校验结果，不保留明文。
+func personalModelEndpoints(deps Deps, bindings []store.ModelProtocolBinding, validKeys map[string]bool) []string {
+	var chat, responses bool
+	for _, b := range bindings {
+		if !b.RouteEnabled || !b.ProviderEnabled || (b.Protocol != store.ProtocolOpenAIChatCompletions && b.Protocol != store.ProtocolOpenAIResponses) {
+			continue
+		}
+		valid, checked := validKeys[b.ProviderID]
+		if !checked {
+			_, err := decryptProviderKey(deps, &store.UpstreamProviderRecord{APIKeyCiphertext: b.APIKeyCiphertext})
+			valid = err == nil
+			validKeys[b.ProviderID] = valid
+		}
+		if valid {
+			chat = chat || b.Protocol == store.ProtocolOpenAIChatCompletions
+			responses = responses || b.Protocol == store.ProtocolOpenAIResponses
+		}
+	}
+	var endpoints []string
+	if chat {
+		endpoints = append(endpoints, buildOpenAISpec().routePath)
+	}
+	if responses {
+		endpoints = append(endpoints, buildOpenAIResponsesSpec().routePath)
+	}
+	return endpoints
+}
+
 func isPersonalAPIKey(token string) bool {
 	return strings.HasPrefix(token, crypto.PersonalAPIKeyPrefix)
 }

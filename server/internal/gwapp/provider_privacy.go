@@ -51,26 +51,40 @@ func publicProviderPayload(raw []byte, errorEvent bool) []byte {
 
 type providerEventFilter struct{ pending []byte }
 
+// 转发侧沿用 LF、CRLF、CR 三种分隔符。扫描到第一处就停止，避免每帧对整个余串搜索三遍。
+func providerEventBoundary(buf []byte, start int) (int, int) {
+	for i := start; i+1 < len(buf); i++ {
+		if buf[i] == '\n' && buf[i+1] == '\n' || buf[i] == '\r' && buf[i+1] == '\r' {
+			return i, 2
+		}
+		if buf[i] == '\r' && i+3 < len(buf) && buf[i+1] == '\n' && buf[i+2] == '\r' && buf[i+3] == '\n' {
+			return i, 4
+		}
+	}
+	return -1, 0
+}
+
 func (f *providerEventFilter) push(raw []byte) ([]byte, error) {
-	f.pending = append(f.pending, raw...)
+	start := max(0, len(f.pending)-3)
+	if len(f.pending) > 0 {
+		f.pending = append(f.pending, raw...)
+		raw = f.pending
+	}
 	var out []byte
 	for {
-		end, width := -1, 0
-		for _, sep := range [][]byte{[]byte("\n\n"), []byte("\r\n\r\n"), []byte("\r\r")} {
-			if pos := bytes.Index(f.pending, sep); pos >= 0 && (end < 0 || pos < end) {
-				end, width = pos, len(sep)
-			}
-		}
+		end, width := providerEventBoundary(raw, start)
 		if end < 0 {
-			if len(f.pending) > maxSSEBufferChars {
+			if len(raw) > maxSSEBufferChars {
 				return nil, errors.New("upstream_event_too_large")
 			}
+			// 上游复用读取缓冲区，只有未完帧需要跨调用持有副本。
+			f.pending = append(f.pending[:0], raw...)
 			return out, nil
 		}
 		if end > maxSSEBufferChars {
 			return nil, errors.New("upstream_event_too_large")
 		}
-		frame := f.pending[:end+width]
+		frame := raw[:end+width]
 		text := strings.ReplaceAll(strings.ReplaceAll(string(frame), "\r\n", "\n"), "\r", "\n")
 		var data []string
 		event := ""
@@ -113,6 +127,7 @@ func (f *providerEventFilter) push(raw []byte) ([]byte, error) {
 			out = append(out, clean...)
 			out = append(out, '\n', '\n')
 		}
-		f.pending = f.pending[end+width:]
+		raw = raw[end+width:]
+		start = 0
 	}
 }
