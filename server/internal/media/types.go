@@ -86,6 +86,9 @@ type ModelRoute struct {
 
 // DurationSupported 判断单个镜头秒数是否可用：区间优先，旧枚举兜底。
 func (m Model) DurationSupported(d int) bool {
+	if m.IsTokonHappyWan() && (d < tokonHappyWanMinDuration(m) || d > tokonHappyWanMaxDuration) {
+		return false
+	}
 	if m.MinDuration > 0 && m.MaxDuration >= m.MinDuration {
 		return d >= m.MinDuration && d <= m.MaxDuration
 	}

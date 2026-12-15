@@ -26,6 +26,7 @@ type CanvasRequest struct {
 	Seed               *int64                 `json:"seed,omitempty"`
 	GenerateAudio      *bool                  `json:"generateAudio,omitempty"`
 	ReturnLastFrame    *bool                  `json:"returnLastFrame,omitempty"`
+	VideoOperation     string                 `json:"videoOperation,omitempty"`
 	Kind               string                 `json:"kind"`
 	ModelID            string                 `json:"modelId"`
 	Prompt             string                 `json:"prompt"`

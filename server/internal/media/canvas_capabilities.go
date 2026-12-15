@@ -16,18 +16,21 @@ type CanvasCapabilities struct {
 	AudioOnlyReference bool     `json:"audioOnlyReference,omitempty"`
 	Seed               bool     `json:"seed,omitempty"`
 	ReturnLastFrame    bool     `json:"returnLastFrame"`
+	VideoExtend        bool     `json:"videoExtend,omitempty"`
 }
 
 // 能力来自明确适配的上游型号；旧目录的两图首尾帧能力不能冒充全能参考。
 func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 	if m.IsTokonHappyWan() {
+		eightFold := tokonHappyWanGroup(m) == tokonHappyWanEightGroup
 		c := &CanvasCapabilities{
 			Modes: []string{"frames", "multimodal"}, MaxImages: tokonHappyWanMaxReferenceImages,
 			MaxAudios: 10, MaxTotalReferences: 70, MaxAudioSeconds: tokonHappyWanMaxDuration,
-			AudioOnlyReference: true,
+			GenerateAudio: eightFold, ReturnLastFrame: eightFold, AudioOnlyReference: true,
 		}
 		if ref := m.VideoReference; ref != nil && ref.InputSecondPricing {
 			c.MaxVideos, c.MaxVideoSeconds = 10, ref.MaxDurationSeconds
+			c.VideoExtend = eightFold
 		}
 		return c
 	}
@@ -122,6 +125,13 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 }
 
 func validateCanvasOptions(m Model, r CanvasRequest) error {
+	if r.VideoOperation != "" {
+		if r.VideoOperation != "extend" || r.Kind != "video" || !m.IsTokonHappyWan() ||
+			tokonHappyWanGroup(m) != tokonHappyWanEightGroup || r.ReferenceMode != "multimodal" ||
+			r.AspectRatio != "auto" || len(r.VideoReferences) != 1 || len(r.AssetIDs)+len(r.AudioAssetIDs) != 0 {
+			return ErrInvalid
+		}
+	}
 	if isToAPIsMagi(m) {
 		return validateMagiInput(m, r, len(r.AssetIDs), len(r.VideoReferences), len(r.AudioAssetIDs))
 	}
@@ -151,7 +161,7 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 			}
 		}
 		if m.IsTokonHappyWan() {
-			minDuration, maxDuration = 2, tokonHappyWanMaxDuration
+			minDuration, maxDuration = tokonHappyWanMinDuration(m), tokonHappyWanMaxDuration
 		}
 		if r.Duration < minDuration || r.Duration > maxDuration {
 			return ErrInvalid
@@ -160,7 +170,7 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 	if c == nil || r.ReferenceMode != "" && !slices.Contains(c.Modes, r.ReferenceMode) {
 		return ErrInvalid
 	}
-	// 旧版画布会随 HappyWan 请求发送这两个开关。保留请求快照，适配器始终使用渠道默认行为。
+	// 旧版画布会随七折请求发送这两个开关，适配器只向支持参数的八折传递。
 	if !m.IsTokonHappyWan() && (r.GenerateAudio != nil && !c.GenerateAudio || r.ReturnLastFrame != nil && !c.ReturnLastFrame) {
 		return ErrInvalid
 	}

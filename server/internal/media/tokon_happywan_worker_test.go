@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -24,8 +26,10 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 		missingInput  bool
 		missingOutput bool
 		retryRejected bool
+		returnTail    bool
 	}{
 		{name: "complete_usage_after_retry", usage: `{"input_video_duration":2.375,"output_video_duration":7.25,"duration":9.625}`, retryRejected: true},
+		{name: "complete_usage_with_tail", usage: `{"input_video_duration":2.375,"output_video_duration":7.25,"duration":9.625}`, returnTail: true},
 		{name: "missing_input", usage: `{"output_video_duration":7.25,"duration":9.625}`, missingInput: true},
 		{name: "missing_output", usage: `{"input_video_duration":2.375,"duration":9.625}`, missingOutput: true},
 	} {
@@ -37,19 +41,23 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 			const submitURL = base + "/api/v1/services/aigc/video-generation/video-synthesis"
 			const queryPath = base + "/api/v1/tasks/" + taskID
 			const resultURL = "https://cdn.tokon.tech/happywan-worker.mp4?signature=fixture"
-			const key = "happywan-eight-fixture"
+			const tailURL = "https://cdn.tokon.tech/happywan-worker.png?signature=fixture"
+			group, key, modelID, minDuration := tokonHappyWanEightGroup, "happywan-eight-fixture", "tokon-happywan-8-720p", 2
+			if tc.retryRejected {
+				group, key, modelID, minDuration = tokonHappyWanSevenGroup, "happywan-seven-fixture", "tokon-happywan-7-720p", 4
+			}
 			const inputMilliseconds, outputMilliseconds = 2_375, 7_250
 			provider, err := f.s.Repo.Store.CreateUpstreamProvider(ctx, store.CreateUpstreamProviderInput{
-				Name: tokonHappyWanEightGroup, BaseURL: base, Protocol: store.ProtocolOpenAIChatCompletions,
+				Name: group, BaseURL: base, Protocol: store.ProtocolOpenAIChatCompletions,
 				APIKeyCiphertext: "fixture-encrypted",
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			model := Model{
-				ID: "tokon-happywan-8-720p", Name: "HappyWan 八折", Kind: "video", Adapter: tokonHappyWanAdapter,
+				ID: modelID, Name: group, Kind: "video", Adapter: tokonHappyWanAdapter,
 				ProviderID: provider.ID, UpstreamModel: tokonHappyWanModel, Resolutions: []string{"720p"},
-				MinDuration: 2, MaxDuration: 45, PriceMicro: 300_000, CostMicro: 240_000, GenerateAudio: tc.retryRejected,
+				MinDuration: minDuration, MaxDuration: 45, PriceMicro: 300_000, CostMicro: 240_000, GenerateAudio: tc.returnTail,
 				PriceVersion: "fixture", BillingUnit: BillingUnitSecond,
 				VideoReference: &VideoReferenceCapability{
 					MaxDurationSeconds: 45, MaxImages: 50, MaxAudioSeconds: 45, InputSecondPricing: true,
@@ -91,11 +99,11 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 				}
 				return ReferenceMetadata{DurationSeconds: 7.25, Width: 1280, Height: 720}, nil
 			}
-			var submits, polls, downloads int
+			var submits, polls, downloads, tailDownloads int
 			var rejectedReservationID string
 			client := &http.Client{Transport: referenceTransport(func(r *http.Request) (*http.Response, error) {
 				wantAuthorization := "Bearer " + key
-				if r.URL.String() == resultURL {
+				if r.URL.String() == resultURL || r.URL.String() == tailURL {
 					wantAuthorization = ""
 				}
 				if got := r.Header.Get("Authorization"); got != wantAuthorization {
@@ -118,9 +126,11 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 							} `json:"media"`
 						} `json:"input"`
 						Parameters struct {
-							Duration   int    `json:"duration"`
-							Resolution string `json:"resolution"`
-							Ratio      string `json:"ratio"`
+							Duration        int    `json:"duration"`
+							Resolution      string `json:"resolution"`
+							Ratio           string `json:"ratio"`
+							Audio           *bool  `json:"audio"`
+							ReturnLastFrame *bool  `json:"return_last_frame"`
 						} `json:"parameters"`
 					}
 					decoder := json.NewDecoder(r.Body)
@@ -129,6 +139,12 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 						body.Parameters.Resolution != "720P" || body.Parameters.Ratio != "16:9" || body.Input.Prompt != "match the reference movement" || len(body.Input.Media) != 1 ||
 						body.Input.Media[0].Type != "reference_video" || !strings.Contains(body.Input.Media[0].URL, "/"+asset.ID+"?") {
 						t.Fatalf("unexpected HappyWan submission: %+v, %v", body, err)
+					}
+					if tc.retryRejected && (body.Parameters.Audio != nil || body.Parameters.ReturnLastFrame != nil) {
+						t.Fatalf("seven-fold channel received unsupported options: %+v", body.Parameters)
+					}
+					if tc.returnTail && (body.Parameters.Audio == nil || *body.Parameters.Audio || body.Parameters.ReturnLastFrame == nil || !*body.Parameters.ReturnLastFrame) {
+						t.Fatalf("eight-fold channel lost explicitly requested options: %+v", body.Parameters)
 					}
 					if tc.retryRejected && submits == 1 {
 						pending, err := f.s.Repo.Store.ListOpenReservations(ctx, 10)
@@ -143,11 +159,23 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"` + taskID + `","task_status":"PENDING"}}`))
 				case "GET " + queryPath:
 					polls++
-					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"` + taskID + `","task_status":"SUCCEEDED","video_url":"` + resultURL + `"},"usage":` + tc.usage + `}`))
+					tail := ""
+					if tc.returnTail {
+						tail = `,"last_frame_url":"` + tailURL + `"`
+					}
+					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"` + taskID + `","task_status":"SUCCEEDED","video_url":"` + resultURL + `"` + tail + `},"usage":` + tc.usage + `}`))
 				case "GET " + resultURL:
 					downloads++
 					response.Header.Set("Content-Type", "video/mp4")
 					response.Body = io.NopCloser(bytes.NewReader(video))
+				case "GET " + tailURL:
+					tailDownloads++
+					var tail bytes.Buffer
+					if err := png.Encode(&tail, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+						t.Fatal(err)
+					}
+					response.Header.Set("Content-Type", "image/png")
+					response.Body = io.NopCloser(&tail)
 				default:
 					return nil, fmt.Errorf("unexpected upstream request %s %s", r.Method, r.URL)
 				}
@@ -166,9 +194,8 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 				Duration: 8, Count: 1, ExpectedQuoteMicro: 8*300_000 + 45*150_000,
 				BoardID: "board", NodeID: "node", WorkspacePath: "/fixture",
 			}
-			if tc.retryRejected {
-				// 旧版画布仍会发送这两个选项，失败后会沿用同一请求快照重试。
-				audio, tail := true, true
+			if tc.returnTail {
+				audio, tail := false, true
 				request.GenerateAudio, request.ReturnLastFrame = &audio, &tail
 			}
 			project, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), request)
@@ -192,6 +219,15 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 				diagnostics := project.ProviderDiagnostics
 				if len(diagnostics) != 1 || diagnostics[0].Code != "BAD_REQUEST" || diagnostics[0].RequestID != "rejected-request" {
 					t.Fatalf("rejection diagnostics were lost: %+v", diagnostics)
+				}
+				// 旧七折任务的失败快照可能曾保存两个开关，重试仍须采用受支持的渠道参数。
+				project, err = f.s.Mutate(ctx, f.team, project.ID, project.Version, func(p *Project) error {
+					audio, tail := true, true
+					p.Canvas.GenerateAudio, p.Canvas.ReturnLastFrame = &audio, &tail
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
 				project, err = f.s.Action(ctx, f.team, project.ID, project.Version, "retry")
 				if err != nil || project.Status != "queued" || project.Shots[0].Attempt != shot.Attempt+1 {
@@ -246,8 +282,11 @@ func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *test
 			if project.Status != "completed" || project.OutputAssetID != shot.OutputAssetID || project.ChargedMicro != wantSale || submits != wantSubmits || polls != 1 || downloads != 1 {
 				t.Fatalf("unexpected completion: status=%s charged=%d, submits=%d polls=%d downloads=%d", project.Status, project.ChargedMicro, submits, polls, downloads)
 			}
-			if tc.retryRejected && (project.Canvas.GenerateAudio == nil || !*project.Canvas.GenerateAudio || project.Canvas.ReturnLastFrame == nil || !*project.Canvas.ReturnLastFrame || !project.Models[0].GenerateAudio || project.Shots[0].LastFrameAssetID != "") {
+			if tc.retryRejected && (project.Canvas.GenerateAudio == nil || !*project.Canvas.GenerateAudio || project.Canvas.ReturnLastFrame == nil || !*project.Canvas.ReturnLastFrame || project.Shots[0].LastFrameAssetID != "") {
 				t.Fatalf("retry changed the frozen settings or fabricated a tail frame: canvas=%+v, models=%+v, shot=%+v", project.Canvas, project.Models, project.Shots[0])
+			}
+			if tc.returnTail && (project.Shots[0].LastFrameAssetID == "" || tailDownloads != 1) {
+				t.Fatalf("eight-fold channel did not archive its tail frame once: asset=%q downloads=%d", project.Shots[0].LastFrameAssetID, tailDownloads)
 			}
 			rows, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team})
 			if err != nil || len(rows) != 1 {

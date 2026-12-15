@@ -68,16 +68,28 @@ func (p Provider) submitTokonHappyWan(ctx context.Context, m Model, r CanvasRequ
 			Media  []happyWanMedia `json:"media,omitempty"`
 		} `json:"input"`
 		Parameters struct {
-			Resolution string `json:"resolution"`
-			Ratio      string `json:"ratio"`
-			Duration   int    `json:"duration"`
+			Resolution        string `json:"resolution"`
+			Ratio             string `json:"ratio"`
+			Duration          int    `json:"duration"`
+			ReferenceTaskType string `json:"reference_task_type,omitempty"`
+			Audio             *bool  `json:"audio,omitempty"`
+			ReturnLastFrame   *bool  `json:"return_last_frame,omitempty"`
 		} `json:"parameters"`
 	}{Model: m.UpstreamModel}
 	body.Input.Prompt, body.Input.Media = r.Prompt, media
-	// Tokon 使用 DashScope 异步路径，但会拒绝原生接口的任务类型、音频、尾帧和水印参数。
+	// 七折会拒绝可选参数。八折按渠道能力发送音频、尾帧和续写参数。
 	body.Parameters.Resolution = strings.ToUpper(r.Resolution)
 	body.Parameters.Ratio = providerVideoRatio(r.AspectRatio)
 	body.Parameters.Duration = r.Duration
+	if tokonHappyWanGroup(m) == tokonHappyWanEightGroup {
+		audio := m.GenerateAudio
+		if r.GenerateAudio != nil {
+			audio = *r.GenerateAudio
+		}
+		body.Parameters.Audio = &audio
+		body.Parameters.ReturnLastFrame = r.ReturnLastFrame
+		body.Parameters.ReferenceTaskType = r.VideoOperation
+	}
 	var out struct {
 		Output struct {
 			TaskID string `json:"task_id"`

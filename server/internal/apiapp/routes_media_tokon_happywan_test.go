@@ -59,11 +59,14 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 	seven := media.Model{
 		ID: "tokon-happywan-7-720p", Name: "HappyWan 七折 720p", Kind: "video",
 		ProviderID: sevenID, Adapter: "tokon-happywan", UpstreamModel: "happywan",
-		Resolutions: []string{"720p"}, MinDuration: 5, MaxDuration: 10, GenerateAudio: true,
+		Resolutions: []string{"720p"}, MinDuration: 2, MaxDuration: 45, GenerateAudio: true,
 		PriceVersion: "fixture", PriceMicro: 100, CostMicro: 90, BillingUnit: media.BillingUnitSecond,
 	}
 	eight := seven
 	eight.ID, eight.Name, eight.ProviderID = "tokon-happywan-8-720p", "HappyWan 八折 720p", eightID
+	sevenPrime, eightPrime := seven, eight
+	sevenPrime.ID, sevenPrime.Name, sevenPrime.UpstreamModel = "tokon-happywan-prime-7-720p", "HappyWan Prime 七折 720p", "happywan-prime"
+	eightPrime.ID, eightPrime.Name, eightPrime.UpstreamModel = "tokon-happywan-prime-8-720p", "HappyWan Prime 八折 720p", "happywan-prime"
 	const consolePath = "/console/api/media/models"
 	save := func(models ...media.Model) int {
 		t.Helper()
@@ -116,12 +119,12 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 		MaxDurationSeconds: 45, MaxImages: 50, MaxAudioSeconds: 45,
 		PriceMicro: 100, CostMicro: 80, InputSecondPricing: true,
 	}
-	if code := save(seven, eight); code != http.StatusOK {
+	if code := save(seven, eight, sevenPrime, eightPrime); code != http.StatusOK {
 		t.Fatalf("valid staged catalog returned %d", code)
 	}
 
 	token := createDeviceTokenForTest(t, f.apiFixture, f.member.ID)
-	aliases, err := ensureMediaAliases(ctx, f.store, []string{seven.ID, eight.ID})
+	aliases, err := ensureMediaAliases(ctx, f.store, []string{seven.ID, eight.ID, sevenPrime.ID, eightPrime.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +148,16 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 				t.Fatalf("invalid public model entry %+v", row)
 			}
 			capabilities, _ := row["canvasCapabilities"].(map[string]any)
-			if capabilities["generateAudio"] != false || capabilities["returnLastFrame"] != false || capabilities["audioOnlyReference"] != true {
+			isEight := model.ProviderID == eightID
+			minimum := float64(4)
+			if isEight {
+				minimum = 2
+			}
+			if capabilities["generateAudio"] != isEight || capabilities["returnLastFrame"] != isEight || capabilities["audioOnlyReference"] != true {
 				t.Fatalf("invalid HappyWan canvas capabilities %+v", capabilities)
+			}
+			if row["minDuration"] != minimum || row["maxDuration"] != float64(45) {
+				t.Fatalf("invalid duration for %s: min=%v max=%v", model.ID, row["minDuration"], row["maxDuration"])
 			}
 			ref, _ := row["videoReference"].(map[string]any)
 			if model.VideoReference != nil && (ref["inputSecondPricing"] != true || ref["maxDurationSeconds"] != float64(45) || ref["costMicro"] != nil) {
@@ -172,9 +183,9 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 		}
 	}
 	patch(sevenID, `{"enabled":true}`)
-	visible(seven)
+	visible(seven, sevenPrime)
 	patch(eightID, `{"enabled":true}`)
-	visible(seven, eight)
+	visible(seven, eight, sevenPrime, eightPrime)
 	for _, legacyVersion := range []string{"", "2"} {
 		rec := f.doForge(http.MethodGet, "/api/v1/media/overview", "", "", map[string]string{
 			"Authorization": "Bearer " + token, "X-Mendao-Canvas-Version": legacyVersion,
@@ -183,7 +194,7 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 			t.Fatalf("legacy canvas version %q should omit HappyWan: %d %s", legacyVersion, rec.Code, rec.Body.String())
 		}
 	}
-	for _, model := range []media.Model{seven, eight} {
+	for _, model := range []media.Model{seven, eight, sevenPrime, eightPrime} {
 		wantKey := "seven-fixture"
 		if model.ProviderID == eightID {
 			wantKey = "eight-fixture"
@@ -205,7 +216,7 @@ func TestTokonHappyWanCatalogUsesEachDiscountGroupKey(t *testing.T) {
 	if _, err := f.store.UpdateUpstreamProvider(ctx, sevenID, store.UpdateUpstreamProviderPatch{BaseURL: &wrongBase}); err != nil {
 		t.Fatal(err)
 	}
-	visible(eight)
+	visible(eight, eightPrime)
 	if _, err := f.deps.Media.Provider(ctx, seven); err == nil {
 		t.Fatal("group credentials resolved for a foreign origin")
 	}

@@ -23,7 +23,7 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 	model := Model{
 		ID: "tokon-happywan-7-480p", Kind: "video", Adapter: tokonHappyWanAdapter,
 		ProviderID: "fixture", UpstreamModel: tokonHappyWanModel, Resolutions: []string{"480p"},
-		MinDuration: 2, MaxDuration: 45, GenerateAudio: true, PriceMicro: 300_000,
+		MinDuration: 4, MaxDuration: 45, PriceMicro: 300_000,
 		BillingUnit: BillingUnitSecond, PriceVersion: "fixture",
 		VideoReference: &VideoReferenceCapability{MaxDurationSeconds: 45, MaxImages: 50, MaxAudioSeconds: 45, PriceMicro: 300_000, InputSecondPricing: true},
 	}
@@ -52,14 +52,25 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 		images, videos, audios             []string
 		media                              []reference
 		audio, returnLastFrame             bool
+		prime                              bool
+		operation                          string
 	}{
 		{name: "text", mode: "frames", aspectRatio: "auto", wireRatio: "adaptive"},
 		{name: "frames", mode: "frames", aspectRatio: "auto", wireRatio: "adaptive", images: images[:2],
 			media: []reference{{"first_frame", images[0]}, {"last_frame", images[1]}}, audio: true, returnLastFrame: true},
 		{name: "70 references", mode: "multimodal", aspectRatio: "16:9", wireRatio: "16:9",
-			images: images, videos: videos, audios: audios, media: multimodal, audio: true},
+			images: images, videos: videos, audios: audios, media: multimodal, audio: true, prime: true},
+		{name: "extend", mode: "multimodal", aspectRatio: "auto", wireRatio: "adaptive", operation: "extend",
+			videos: videos[:1], media: []reference{{"reference_video", videos[0]}}, audio: true, prime: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			model := model
+			if tc.prime {
+				model.ID, model.UpstreamModel = "tokon-happywan-prime-7-480p", tokonHappyWanPrimeModel
+			}
+			if tc.operation != "" {
+				model.ID = "tokon-happywan-prime-8-480p"
+			}
 			client := &http.Client{Transport: referenceTransport(func(req *http.Request) (*http.Response, error) {
 				if req.Header.Get("Authorization") != "Bearer fixture-key" {
 					t.Fatalf("authorization = %q", req.Header.Get("Authorization"))
@@ -77,9 +88,12 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 							Media  []reference `json:"media"`
 						} `json:"input"`
 						Parameters struct {
-							Resolution string `json:"resolution"`
-							Ratio      string `json:"ratio"`
-							Duration   int    `json:"duration"`
+							Resolution        string  `json:"resolution"`
+							Ratio             string  `json:"ratio"`
+							Duration          int     `json:"duration"`
+							ReferenceTaskType *string `json:"reference_task_type"`
+							Audio             *bool   `json:"audio"`
+							ReturnLastFrame   *bool   `json:"return_last_frame"`
 						} `json:"parameters"`
 					}
 					decoder := json.NewDecoder(req.Body)
@@ -87,12 +101,19 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 					if err := decoder.Decode(&body); err != nil {
 						t.Fatal(err)
 					}
-					if body.Model != tokonHappyWanModel || body.Input.Prompt != prompt || !reflect.DeepEqual(body.Input.Media, tc.media) {
+					if body.Model != model.UpstreamModel || body.Input.Prompt != prompt || !reflect.DeepEqual(body.Input.Media, tc.media) {
 						t.Fatalf("unexpected HappyWan input: model=%q prompt=%q media=%+v", body.Model, body.Input.Prompt, body.Input.Media)
 					}
 					p := body.Parameters
 					if p.Resolution != "480P" || p.Ratio != tc.wireRatio || p.Duration != 45 {
 						t.Fatalf("unexpected HappyWan parameters: %+v", p)
+					}
+					if tc.operation == "" && (p.ReferenceTaskType != nil || p.Audio != nil || p.ReturnLastFrame != nil) {
+						t.Fatalf("seven-fold request contains optional parameters: %+v", p)
+					}
+					if tc.operation != "" && (p.ReferenceTaskType == nil || *p.ReferenceTaskType != tc.operation ||
+						p.Audio == nil || !*p.Audio || p.ReturnLastFrame == nil || *p.ReturnLastFrame) {
+						t.Fatalf("unexpected extend parameters: %+v", p)
 					}
 					response.Body = io.NopCloser(strings.NewReader(`{"output":{"task_id":"task-happywan","task_status":"PENDING"},"request_id":"submitted"}`))
 				case "GET " + queryURL:
@@ -107,7 +128,7 @@ func TestTokonHappyWanSubmitAndPollUsesDashScope(t *testing.T) {
 			})}
 			provider := Provider{BaseURL: "https://tokon.tech/v1", Adapter: tokonHappyWanAdapter, Key: "fixture-key", Client: client}
 			request := CanvasRequest{Kind: "video", ReferenceMode: tc.mode, Prompt: prompt, Resolution: "480p", AspectRatio: tc.aspectRatio,
-				Duration: 45, GenerateAudio: &tc.audio, ReturnLastFrame: &tc.returnLastFrame}
+				Duration: 45, GenerateAudio: &tc.audio, ReturnLastFrame: &tc.returnLastFrame, VideoOperation: tc.operation}
 			var taskID string
 			var err error
 			if tc.mode == "multimodal" {
@@ -203,7 +224,7 @@ func TestTokonHappyWanKeepsSubmissionRejectionDetails(t *testing.T) {
 	model := Model{
 		ID: "tokon-happywan-7-720p", Kind: "video", Adapter: tokonHappyWanAdapter,
 		ProviderID: "fixture", UpstreamModel: tokonHappyWanModel, Resolutions: []string{"720p"},
-		MinDuration: 2, MaxDuration: 45, PriceMicro: 30_000_000,
+		MinDuration: 4, MaxDuration: 45, PriceMicro: 30_000_000,
 		BillingUnit: BillingUnitSecond, PriceVersion: "fixture",
 	}
 	request := CanvasRequest{Kind: "video", Prompt: "prompt", Resolution: "720p", AspectRatio: "16:9", Duration: 5}
