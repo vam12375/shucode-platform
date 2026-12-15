@@ -36,6 +36,70 @@ func TestUsageReasoningUnknownRemainsNullable(t *testing.T) {
 	}
 }
 
+type blockingUsageCSVStore struct {
+	store.PlatformStore
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingUsageCSVStore) ListUsageCSV(ctx context.Context, filter store.UsageFilter, max int64, routing bool) ([]store.UsageCSVRow, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+		return nil, fmt.Errorf("超限请求进入了查询")
+	}
+	select {
+	case <-s.release:
+		return s.PlatformStore.ListUsageCSV(ctx, filter, max, routing)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestUsageExportConcurrency(t *testing.T) {
+	f := newAPIFixture(t)
+	cookie := f.loginAdmin()
+	db := &blockingUsageCSVStore{PlatformStore: f.store, started: make(chan struct{}, maxConcurrentUsageExports), release: make(chan struct{})}
+	f.deps.Store = db
+	const path = "/console/api/usage/export"
+	results := make(chan int, maxConcurrentUsageExports+1)
+	for range maxConcurrentUsageExports {
+		go func() { results <- f.do("GET", path, cookie, "").Code }()
+	}
+	for range maxConcurrentUsageExports {
+		select {
+		case <-db.started:
+		case <-time.After(5 * time.Second):
+			close(db.release)
+			t.Fatal("导出未进入查询")
+		}
+	}
+	go func() {
+		rec := f.do("GET", path, cookie, "")
+		if rec.Header().Get("Retry-After") == "" {
+			t.Error("缺少重试提示")
+		}
+		results <- rec.Code
+	}()
+	select {
+	case code := <-results:
+		if code != 429 {
+			t.Errorf("并发已满时返回 %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("并发已满不应排队")
+	}
+	close(db.release)
+	for range maxConcurrentUsageExports {
+		if code := <-results; code != 200 {
+			t.Errorf("导出失败 %d", code)
+		}
+	}
+	if rec := f.do("GET", path, cookie, ""); rec.Code != 200 {
+		t.Fatalf("导出结束后未释放槽位 %d", rec.Code)
+	}
+}
+
 func TestUsageExportRequestIDAndOps(t *testing.T) {
 	f := newAPIFixture(t)
 	adminCookie := f.loginAdmin()

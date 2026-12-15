@@ -198,7 +198,10 @@ func registerModelDisplayRoutes(group *gin.RouterGroup, deps *Deps) {
 }
 
 type usageModelDisplay struct{ Key, Name, Kind string }
-type modelDisplayProjection struct{ models map[string]usageModelDisplay }
+type modelDisplayProjection struct {
+	models  map[string]usageModelDisplay
+	catalog []store.PlatformModelRecord
+}
 
 const modelDisplayProjectionKey = "console.modelDisplayProjection"
 
@@ -211,7 +214,7 @@ func prepareModelDisplay(c *gin.Context, deps *Deps) bool {
 		internalError(c, deps, err)
 		return false
 	}
-	projection := modelDisplayProjection{models: map[string]usageModelDisplay{}}
+	projection := modelDisplayProjection{models: map[string]usageModelDisplay{}, catalog: models}
 	for _, entry := range modelDisplayEntries(models, mediaModels, "") {
 		kind, prefix := entry.Kind, "text:"
 		if kind != "text" {
@@ -304,20 +307,81 @@ func resolveUsageModelFilter(c *gin.Context, deps *Deps, filter *store.UsageFilt
 		return false
 	}
 	key := filter.Model
-	// 只反查当前授权范围，不让对外筛选键突破原团队、成员或时间范围。
+	// 目录内模型和工具可直接从公开键反查，无需为每一页重新汇总整份账本。
 	filter.Model = ""
-	rows, err := deps.Store.AggregateUsage(c.Request.Context(), *filter)
+	filter.Models = []string{}
+	projection := c.MustGet(modelDisplayProjectionKey).(modelDisplayProjection)
+	for id := range projection.models {
+		if usageDisplay(c, id).Key == key {
+			filter.Models = append(filter.Models, id)
+		}
+	}
+	for _, id := range []string{"deepseek:web-search", "deepseek:web-fetch", "media:reference-analysis"} {
+		if usageDisplay(c, id).Key == key {
+			filter.Models = []string{id}
+			return true
+		}
+	}
+	if len(filter.Models) > 0 {
+		return true
+	}
+	// 已删除的历史型号没有目录项，只在本次授权范围内反查去重后的型号。
+	lookup := *filter
+	lookup.Models = nil
+	models, err := deps.Store.ListUsageModels(c.Request.Context(), lookup)
 	if err != nil {
 		internalError(c, deps, err)
 		return false
 	}
-	filter.Models = []string{}
-	for _, row := range rows {
-		if usageDisplay(c, row.Model).Key == key {
-			filter.Models = append(filter.Models, row.Model)
+	for _, id := range models {
+		if usageDisplay(c, id).Key == key {
+			filter.Models = append(filter.Models, id)
 		}
 	}
 	return true
+}
+
+type groupedSeriesPublic struct {
+	GroupID          string `json:"groupId"`
+	ModelDisplayName string `json:"modelDisplayName,omitempty"`
+	seriesPublic
+}
+
+func groupedSeriesForConsole(c *gin.Context, rows []store.UsageSeriesGroupRow, dimension store.UsageSeriesGroupDimension, visibleIDs map[string]bool) []groupedSeriesPublic {
+	type key struct{ model, bucket string }
+	positions := map[key]int{}
+	result := make([]groupedSeriesPublic, 0, len(rows))
+	for _, row := range rows {
+		point := groupedSeriesPublic{GroupID: row.GroupID, seriesPublic: toPublicSeries(row.UsageSeriesRow)}
+		switch dimension {
+		case store.UsageSeriesGroupUser:
+			if consoleAccountID(c, row.GroupID) == "" {
+				continue
+			}
+		case store.UsageSeriesGroupModel:
+			point.GroupID = publicUsageModel(c, row.GroupID)
+			if visibleIDs != nil && !visibleIDs[point.GroupID] {
+				continue
+			}
+			point.ModelDisplayName = usageDisplay(c, row.GroupID).Name
+			// 同一展示模型的不同档位会落入同一时间桶，不能让后一档覆盖前一档。
+			k := key{point.GroupID, point.BucketStart}
+			if index, ok := positions[k]; ok {
+				target := &result[index]
+				target.Requests += point.Requests
+				target.InputTokens += point.InputTokens
+				target.OutputTokens += point.OutputTokens
+				target.CacheReadTokens += point.CacheReadTokens
+				target.CacheCreationTokens += point.CacheCreationTokens
+				target.CreditsMicro += point.CreditsMicro
+				target.LatencyMsSum += point.LatencyMsSum
+				continue
+			}
+			positions[k] = len(result)
+		}
+		result = append(result, point)
+	}
+	return result
 }
 
 func exportUsageModel(c *gin.Context, model string) string {

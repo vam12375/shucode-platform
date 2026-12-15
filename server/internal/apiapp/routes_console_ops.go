@@ -17,6 +17,7 @@ import (
 
 	"github.com/vam12375/shucode-platform/server/internal/contracts"
 	"github.com/vam12375/shucode-platform/server/internal/events"
+	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/netguard"
 	"github.com/vam12375/shucode-platform/server/internal/pricing"
 	"github.com/vam12375/shucode-platform/server/internal/store"
@@ -30,6 +31,7 @@ const (
 	upstreamModelListTimeout  = 15_000
 	anthropicVersionFallback  = "2023-06-01"
 	maxProviderModelsBodySize = 4 << 20
+	maxConcurrentUsageExports = 2
 )
 
 func normalizeUpstreamBaseURL(raw string) string {
@@ -84,6 +86,10 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 	}
 
 	decryptProviderKey := func(c *gin.Context, provider *store.UpstreamProviderRecord) (string, bool) {
+		if media.IsTokonHappyWanProviderName(provider.Name) && !media.IsTokonHappyWanProviderConfig(provider.BaseURL, provider.Protocol) {
+			c.JSON(400, fail(400, "Tokon HappyWan 专用渠道的地址或协议不合法"))
+			return "", false
+		}
 		if provider.APIKeyCiphertext == "" {
 			return "", true
 		}
@@ -148,6 +154,10 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 				return
 			}
 			protocol = parsed
+		}
+		if media.IsTokonHappyWanProviderName(name) && !media.IsTokonHappyWanProviderConfig(normalizedBaseURL, protocol) {
+			c.JSON(400, fail(400, "Tokon HappyWan 专用渠道需要使用 Tokon 地址和 OpenAI Chat Completions 协议"))
+			return
 		}
 		apiKey, hasKey, hasKeyField, okKey := parseNullableTrimmedString(body["apiKey"], 400)
 		if !okKey || (hasKeyField && body["apiKey"] != nil && !hasKey) {
@@ -310,7 +320,8 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			}
 			patch.Enabled = &parsed
 		}
-		if patch.Protocol != nil || (patch.Enabled != nil && *patch.Enabled) {
+		checkingProtocol := patch.Protocol != nil || patch.Enabled != nil && *patch.Enabled
+		if checkingProtocol || patch.Name != nil || patch.BaseURL != nil || patch.ProvideAPIKey {
 			current, err := deps.Store.GetUpstreamProvider(ctx, c.Param("id"))
 			if err != nil {
 				internalError(c, deps, err)
@@ -324,12 +335,27 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			if patch.Protocol != nil {
 				protocol = *patch.Protocol
 			}
-			if err := validateProviderRouteProtocolMutation(ctx, deps, current.ID, protocol); err != nil {
-				if writeRouteProtocolConflict(c, err) {
+			reserved := media.IsTokonHappyWanProviderName(current.Name)
+			if patch.Name != nil && *patch.Name != current.Name && (reserved || media.IsTokonHappyWanProviderName(*patch.Name)) {
+				c.JSON(400, fail(400, "请保留 Tokon HappyWan 专用渠道的分组名称"))
+				return
+			}
+			baseURL := current.BaseURL
+			if patch.BaseURL != nil {
+				baseURL = *patch.BaseURL
+			}
+			if reserved && !media.IsTokonHappyWanProviderConfig(baseURL, protocol) {
+				c.JSON(400, fail(400, "Tokon HappyWan 专用渠道需要使用 Tokon 地址和 OpenAI Chat Completions 协议"))
+				return
+			}
+			if checkingProtocol {
+				if err := validateProviderRouteProtocolMutation(ctx, deps, current.ID, protocol); err != nil {
+					if writeRouteProtocolConflict(c, err) {
+						return
+					}
+					internalError(c, deps, err)
 					return
 				}
-				internalError(c, deps, err)
-				return
 			}
 		}
 		provider, err := deps.Store.UpdateUpstreamProvider(ctx, c.Param("id"), patch)
@@ -559,6 +585,10 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 				return
 			}
 			probeModel = parsed
+		}
+		if probeModel != "" && media.IsTokonHappyWanProviderName(provider.Name) {
+			c.JSON(400, fail(400, "Tokon HappyWan 专用渠道使用模型目录验证连接"))
+			return
 		}
 		apiKey, okKey := decryptProviderKey(c, provider)
 		if !okKey {
@@ -840,12 +870,16 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 
 	// ---- usage ----
 
-	parseUsageQueryFilter := func(c *gin.Context) (store.UsageFilter, bool, bool) {
+	parseUsageQueryFilter := func(c *gin.Context) (store.UsageFilter, bool) {
 		filter := store.UsageFilter{}
 		if value := c.Query("teamId"); value != "" {
 			filter.TeamID = value
 		}
 		if value := c.Query("userId"); value != "" {
+			if !uuidShape(value) {
+				c.JSON(400, fail(400, "userId 不合法"))
+				return filter, false
+			}
 			filter.UserID = value
 		}
 		if value := c.Query("model"); value != "" {
@@ -854,18 +888,28 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 		if value := c.Query("from"); value != "" {
 			if parsed, ok := parseQueryTime(value); ok {
 				filter.From = &parsed
+			} else {
+				c.JSON(400, fail(400, "开始时间不合法"))
+				return filter, false
 			}
 		}
 		if value := c.Query("to"); value != "" {
 			if parsed, ok := parseQueryTime(value); ok {
 				filter.To = &parsed
+			} else {
+				c.JSON(400, fail(400, "结束时间不合法"))
+				return filter, false
 			}
+		}
+		if filter.From != nil && filter.To != nil && filter.To.Before(*filter.From) {
+			c.JSON(400, fail(400, "开始时间不能晚于结束时间"))
+			return filter, false
 		}
 		statusRaw := c.Query("status")
 		if statusRaw != "" {
 			if statusRaw != "ok" && statusRaw != "error" && statusRaw != "aborted" {
 				c.JSON(400, fail(400, "status 只支持 ok / error / aborted"))
-				return filter, false, false
+				return filter, false
 			}
 			filter.Status = store.UsageStatus(statusRaw)
 		}
@@ -873,185 +917,262 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 		if providerRaw != "" {
 			if !uuidShape(providerRaw) {
 				c.JSON(400, fail(400, "providerId 不合法"))
-				return filter, false, false
+				return filter, false
 			}
 			filter.ProviderID = providerRaw
 		}
 		if requestID := strings.TrimSpace(c.Query("requestId")); requestID != "" {
 			if len(requestID) > 200 {
 				c.JSON(400, fail(400, "requestId 过长"))
-				return filter, false, false
+				return filter, false
 			}
 			filter.RequestID = requestID
 		}
 		if !scopeUsageFilter(c, deps, &filter) {
-			return filter, false, false
+			return filter, false
 		}
 		if !resolveUsageModelFilter(c, deps, &filter) {
-			return filter, false, false
+			return filter, false
 		}
-		return filter, true, true
+		return filter, true
 	}
 
-	group.GET("/usage", func(c *gin.Context) {
-		user, ok := requireConsoleUser(c.Request.Context(), deps, c)
-		if !ok {
-			return
-		}
-		ctx := c.Request.Context()
-		limit := int64(100)
-		if rawLimit, okParse := parseLeadingInt(c.Query("limit")); okParse && rawLimit > 0 {
-			if rawLimit > 500 {
-				rawLimit = 500
-			}
-			limit = rawLimit
-		}
-		cursorRaw := c.Query("cursor")
-		cursorCreatedAt, cursorID, cursorOK := decodeUsageCursor(cursorRaw)
-		if cursorRaw != "" && !cursorOK {
-			c.JSON(400, fail(400, "分页游标不合法"))
-			return
-		}
-		baseFilter, okFilter, _ := parseUsageQueryFilter(c)
-		if !okFilter || !prepareModelDisplay(c, deps) {
-			return
-		}
-		optionsFilter := baseFilter
-		optionsFilter.Model = ""
-		optionsFilter.Models = nil
-		optionsRows, err := deps.Store.AggregateUsage(ctx, optionsFilter)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		modelOptions := []gin.H{}
-		for _, row := range aggregateUsageForConsole(c, optionsRows) {
-			modelOptions = append(modelOptions, gin.H{"modelId": row.Model, "displayName": row.ModelDisplayName, "enabled": true})
-		}
-		pageFilter := baseFilter
-		pageLimit := limit + 1
-		pageFilter.Limit = &pageLimit
-		if cursorOK {
-			parsed, okTime := parseQueryTime(cursorCreatedAt)
-			if !okTime {
-				c.JSON(400, fail(400, "分页游标不合法"))
+	// 旧入口组合返回两部分。拆分入口共享范围、展示投影与游标规则，翻页不再重复读取全期汇总。
+	usage := func(summary, detail bool) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			user, ok := requireConsoleUser(c.Request.Context(), deps, c)
+			if !ok {
 				return
 			}
-			pageFilter.CursorCreatedAt = &parsed
-			pageFilter.CursorID = cursorID
-		}
-		// 不按模型筛选时，下拉选项与响应汇总取自同一组数据。
-		aggregates := optionsRows
-		if baseFilter.Model != "" || baseFilter.Models != nil {
-			aggregates, err = deps.Store.AggregateUsage(ctx, baseFilter)
-			if err != nil {
-				internalError(c, deps, err)
+			filter, valid := parseUsageQueryFilter(c)
+			if !valid || !prepareModelDisplay(c, deps) {
 				return
 			}
-		}
-		// 采购成本仅 root 可见；按筛选范围全量汇总，而不是只算当前页。
-		var costSummary *store.UsageCostSummary
-		if user.Role == store.RoleRoot {
-			costSummary, err = deps.Store.AggregateUsageCosts(ctx, baseFilter)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
-		}
-		allRecords, err := deps.Store.ListUsage(ctx, pageFilter)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		hasMore := int64(len(allRecords)) > limit
-		records := allRecords
-		if hasMore {
-			records = allRecords[:limit]
-		}
-		var nextCursor *string
-		if hasMore && len(records) > 0 {
-			last := records[len(records)-1]
-			cursor := encodeUsageCursor(last.CreatedAt, last.ID)
-			nextCursor = &cursor
-		}
-		aggregateRows := aggregateUsageForConsole(c, aggregates)
-		recordRows := make([]any, 0, len(records))
-		for i := range records {
-			recordRows = append(recordRows, usageForConsole(c, &records[i]))
-		}
-		c.JSON(200, okData(gin.H{
-			"aggregates": aggregateRows, "records": recordRows, "nextCursor": nextCursor, "modelOptions": modelOptions,
-			"costSummary": toPublicUsageCostSummary(costSummary),
-		}))
-	})
-
-	group.GET("/usage/series", func(c *gin.Context) {
-		if _, ok := requireConsoleUser(c.Request.Context(), deps, c); !ok {
-			return
-		}
-		ctx := c.Request.Context()
-		granularity := store.SeriesGranularityDay
-		switch c.Query("granularity") {
-		case "", "day":
-		case "hour":
-			granularity = store.SeriesGranularityHour
-		default:
-			c.JSON(400, fail(400, "趋势粒度只支持 day / hour"))
-			return
-		}
-		var bounds [2]*time.Time
-		for index, name := range []string{"from", "to"} {
-			if raw := c.Query(name); raw != "" {
-				parsed, valid := parseQueryTime(raw)
-				if !valid {
-					c.JSON(400, fail(400, "趋势时间范围不合法"))
+			ctx := c.Request.Context()
+			result := gin.H{}
+			if summary {
+				optionsFilter := filter
+				optionsFilter.Model, optionsFilter.Models = "", nil
+				rows, err := deps.Store.AggregateUsage(ctx, optionsFilter)
+				if err != nil {
+					internalError(c, deps, err)
 					return
 				}
-				bounds[index] = &parsed
+				options := aggregateUsageForConsole(c, rows)
+				modelOptions := make([]gin.H, 0, len(options))
+				aggregates := options
+				// 一次拿到的模型选项已经是授权范围内各模型的汇总，可直接按公开键选取。
+				selected := c.Query("model")
+				if selected != "" {
+					aggregates = []aggregatePublic{}
+				}
+				for _, row := range options {
+					modelOptions = append(modelOptions, gin.H{"modelId": row.Model, "displayName": row.ModelDisplayName, "enabled": true})
+					if selected == row.Model {
+						aggregates = append(aggregates, row)
+					}
+				}
+				var costSummary *store.UsageCostSummary
+				if user.Role == store.RoleRoot {
+					costSummary, err = deps.Store.AggregateUsageCosts(ctx, filter)
+					if err != nil {
+						internalError(c, deps, err)
+						return
+					}
+				}
+				result["aggregates"], result["modelOptions"], result["costSummary"] = aggregates, modelOptions, toPublicUsageCostSummary(costSummary)
 			}
-		}
-		if bounds[0] != nil && bounds[1] != nil {
-			// 与实际查询共用即时点解析；重复追加 Z 会让带偏移范围绕过校验。
-			span := bounds[1].Sub(*bounds[0])
-			if span < 0 {
-				c.JSON(400, fail(400, "开始时间不能晚于结束时间"))
-				return
-			}
-			if granularity == store.SeriesGranularityHour && span > 31*24*time.Hour {
-				c.JSON(400, fail(400, "小时粒度最多查询 31 天范围"))
-				return
-			}
-			if span > 3660*24*time.Hour {
-				c.JSON(400, fail(400, "趋势最多查询 3660 天范围"))
-				return
-			}
-		}
-		filter, okFilter, _ := parseUsageQueryFilter(c)
-		if !okFilter {
-			return
-		}
-		series, err := deps.Store.AggregateUsageSeries(ctx, filter, granularity)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		rows := make([]seriesPublic, 0, len(series))
-		for _, row := range series {
-			rows = append(rows, toPublicSeries(row))
-		}
-		c.JSON(200, okData(gin.H{"series": rows}))
-	})
+			if detail {
+				limit := int64(100)
+				if rawLimit, okParse := parseLeadingInt(c.Query("limit")); okParse && rawLimit > 0 {
+					if rawLimit > 500 {
+						rawLimit = 500
+					}
+					limit = rawLimit
+				}
+				cursorRaw := c.Query("cursor")
+				cursorCreatedAt, cursorID, cursorOK := decodeUsageCursor(cursorRaw)
+				if cursorRaw != "" && !cursorOK {
+					c.JSON(400, fail(400, "分页游标不合法"))
+					return
+				}
+				if cursorOK {
+					parsed, okTime := parseQueryTime(cursorCreatedAt)
+					if !okTime {
+						c.JSON(400, fail(400, "分页游标不合法"))
+						return
+					}
+					filter.CursorCreatedAt = &parsed
+					filter.CursorID = cursorID
+				}
+				pageLimit := limit + 1
+				filter.Limit = &pageLimit
+				records, err := deps.Store.ListUsage(c.Request.Context(), filter)
+				if err != nil {
+					internalError(c, deps, err)
+					return
+				}
+				hasMore := int64(len(records)) > limit
+				if hasMore {
+					records = records[:limit]
+				}
+				var nextCursor *string
+				if hasMore && len(records) > 0 {
+					last := records[len(records)-1]
+					cursor := encodeUsageCursor(last.CreatedAt, last.ID)
+					nextCursor = &cursor
+				}
+				rows := make([]any, 0, len(records))
+				for i := range records {
+					rows = append(rows, usageForConsole(c, &records[i]))
+				}
 
+				result["records"], result["nextCursor"] = rows, nextCursor
+			}
+			c.JSON(200, okData(result))
+		}
+	}
+	group.GET("/usage", usage(true, true))
+	group.GET("/usage/summary", usage(true, false))
+	group.GET("/usage/records", usage(false, true))
+
+	usageSeries := func(batch bool) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			user, ok := requireConsoleUser(c.Request.Context(), deps, c)
+			if !ok {
+				return
+			}
+			ctx := c.Request.Context()
+			var dimension store.UsageSeriesGroupDimension
+			if batch {
+				dimension = store.UsageSeriesGroupDimension(c.Query("groupBy"))
+				switch dimension {
+				case store.UsageSeriesGroupTeam:
+					if _, ok := requireRoot(ctx, deps, c); !ok {
+						return
+					}
+				case store.UsageSeriesGroupUser, store.UsageSeriesGroupModel:
+				default:
+					c.JSON(400, fail(400, "趋势分组只支持 model / team / user"))
+					return
+				}
+			}
+			filter, valid := parseUsageQueryFilter(c)
+			if !valid {
+				return
+			}
+			if batch && (filter.From == nil || filter.To == nil) {
+				c.JSON(400, fail(400, "批量趋势必须限定时间范围"))
+				return
+			}
+			granularity := store.SeriesGranularityDay
+			switch c.Query("granularity") {
+			case "", "day":
+			case "hour":
+				granularity = store.SeriesGranularityHour
+			case "total":
+				if dimension != store.UsageSeriesGroupUser {
+					c.JSON(400, fail(400, "仅成员排行支持区间合计"))
+					return
+				}
+				granularity = store.SeriesGranularityTotal
+			default:
+				c.JSON(400, fail(400, "趋势粒度不合法"))
+				return
+			}
+			if filter.From != nil && filter.To != nil {
+				span := filter.To.Sub(*filter.From)
+				if granularity == store.SeriesGranularityHour && span > 31*24*time.Hour {
+					c.JSON(400, fail(400, "小时粒度最多查询 31 天范围"))
+					return
+				}
+				if span > 3660*24*time.Hour {
+					c.JSON(400, fail(400, "趋势最多查询 3660 天范围"))
+					return
+				}
+			}
+			if !batch {
+				series, err := deps.Store.AggregateUsageSeries(ctx, filter, granularity)
+				if err != nil {
+					internalError(c, deps, err)
+					return
+				}
+				rows := make([]seriesPublic, 0, len(series))
+				for _, row := range series {
+					rows = append(rows, toPublicSeries(row))
+				}
+				c.JSON(200, okData(gin.H{"series": rows}))
+				return
+			}
+			groupIDs := c.QueryArray("groupId")
+			if len(groupIDs) > 1000 {
+				c.JSON(400, fail(400, "趋势分组最多 1000 项"))
+				return
+			}
+			for _, id := range groupIDs {
+				if id == "" || len(id) > 200 {
+					c.JSON(400, fail(400, "趋势分组 ID 不合法"))
+					return
+				}
+				if (dimension == store.UsageSeriesGroupTeam || dimension == store.UsageSeriesGroupUser) && !uuidShape(id) {
+					c.JSON(400, fail(400, "趋势分组 ID 不合法"))
+					return
+				}
+			}
+			if dimension == store.UsageSeriesGroupUser && filter.TeamID == "" {
+				c.JSON(400, fail(400, "成员趋势必须限定团队"))
+				return
+			}
+
+			// 租户的模型筛选键可能对应多个内部型号，在授权范围内聚合后按公开键合并、筛选。
+			var visibleIDs map[string]bool
+			if dimension == store.UsageSeriesGroupModel {
+				if !prepareModelDisplay(c, deps) {
+					return
+				}
+				if user.Role != store.RoleRoot && len(groupIDs) > 0 {
+					visibleIDs = make(map[string]bool, len(groupIDs))
+					for _, id := range groupIDs {
+						visibleIDs[id] = true
+					}
+					groupIDs = nil
+				}
+			}
+			rows, err := deps.Store.AggregateUsageSeriesByGroup(ctx, filter, granularity, dimension, groupIDs)
+			if err != nil {
+				internalError(c, deps, err)
+				return
+			}
+			c.JSON(200, okData(gin.H{"series": groupedSeriesForConsole(c, rows, dimension, visibleIDs)}))
+		}
+	}
+	group.GET("/usage/series", usageSeries(false))
+	group.GET("/usage/series/batch", usageSeries(true))
+
+	// 限制同一实例内驻留的导出批次，直到响应写完或中止才归还槽位。
+	exportSlots := make(chan struct{}, maxConcurrentUsageExports)
 	group.GET("/usage/export", func(c *gin.Context) {
 		user, ok := requireConsoleUser(c.Request.Context(), deps, c)
 		if !ok {
 			return
 		}
-		filter, okFilter, _ := parseUsageQueryFilter(c)
-		if !okFilter || !prepareModelDisplay(c, deps) {
+		filter, okFilter := parseUsageQueryFilter(c)
+		if !okFilter {
 			return
 		}
-		records, err := deps.Store.ListUsageForExport(c.Request.Context(), filter, 100_000)
+		select {
+		case exportSlots <- struct{}{}:
+			defer func() { <-exportSlots }()
+		default:
+			c.Header("Retry-After", "5")
+			c.JSON(http.StatusTooManyRequests, fail(http.StatusTooManyRequests, "当前导出任务较多，请稍后重试"))
+			return
+		}
+		if !prepareModelDisplay(c, deps) {
+			return
+		}
+		ctx := c.Request.Context()
+		records, err := deps.Store.ListUsageCSV(ctx, filter, store.MaxUsageExportRows, user.Role == store.RoleRoot)
 		if err != nil {
 			internalError(c, deps, err)
 			return
@@ -1059,7 +1180,7 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 		// 导出是数据外流的主要形式：记录操作者、范围和条数，便于事后审计。
 		exportDetail := map[string]any{
 			"teamId": filter.TeamID, "userId": filter.UserID, "model": filter.Model,
-			"providerId": filter.ProviderID, "count": len(records), "truncated": len(records) >= 100_000,
+			"providerId": filter.ProviderID, "count": len(records), "truncated": len(records) >= store.MaxUsageExportRows,
 		}
 		if filter.TeamID != "" {
 			writeTeamAudit(c.Request.Context(), deps, user, filter.TeamID, "usage.export", "usage", "", exportDetail)
@@ -1071,10 +1192,10 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 		c.Header("content-disposition", `attachment; filename="`+filename+`"`)
 		c.Header("cache-control", "no-store")
 		c.Header("x-usage-export-count", strconv.Itoa(len(records)))
-		c.Header("x-usage-export-limit", "100000")
+		c.Header("x-usage-export-limit", strconv.Itoa(store.MaxUsageExportRows))
 		// 查询上限是 100000；达到上限时无法区分“恰好 10 万条”和“被截断”，
 		// 明确标记为可能截断，由控制台提示用户缩小范围。
-		if len(records) >= 100_000 {
+		if len(records) >= store.MaxUsageExportRows {
 			c.Header("x-usage-export-truncated", "1")
 		}
 		_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
@@ -1083,8 +1204,14 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 		if user.Role == store.RoleRoot {
 			header = append(header, "上游模型", "供应商ID", "客户端IP")
 		}
-		_ = writer.Write(header)
-		for _, record := range records {
+		if err := writer.Write(header); err != nil {
+			return
+		}
+		for i := range records {
+			if ctx.Err() != nil {
+				return
+			}
+			record := &records[i]
 			latency := ""
 			if record.LatencyMs != nil {
 				latency = strconv.FormatInt(*record.LatencyMs, 10)
@@ -1109,70 +1236,95 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 					row[i] = "'" + cell
 				}
 			}
-			_ = writer.Write(row)
+			if err := writer.Write(row); err != nil {
+				return
+			}
 		}
 		writer.Flush()
 	})
 
 	// ---- devices ----
 
+	parseDeviceFilter := func(c *gin.Context, user *store.UserRecord) (store.DeviceTokenFilter, bool) {
+		filter := store.DeviceTokenFilter{}
+		if user.Role != store.RoleRoot {
+			filter.UserID = user.ID
+			return filter, true
+		}
+		if queryUser := c.Query("userId"); queryUser != "" {
+			if !uuidShape(queryUser) {
+				c.JSON(400, fail(400, "用户 ID 不合法"))
+				return filter, false
+			}
+			filter.UserID = queryUser
+			return filter, true
+		}
+		if teamID := c.Query("teamId"); teamID != "" {
+			if !uuidShape(teamID) {
+				c.JSON(400, fail(400, "团队 ID 不合法"))
+				return filter, false
+			}
+			if _, ok := requireTeamAccess(c, deps, teamID, false); !ok {
+				return filter, false
+			}
+			filter.TeamID = teamID
+		}
+		return filter, true
+	}
+
 	group.GET("/devices", func(c *gin.Context) {
 		user, ok := requireConsoleUser(c.Request.Context(), deps, c)
 		if !ok {
 			return
 		}
-		ctx := c.Request.Context()
-		userID := ""
-		if user.Role != store.RoleRoot {
-			userID = user.ID
-		} else if queryUser := c.Query("userId"); queryUser != "" {
-			// root 按用户精确过滤(账号详情抽屉);此时附带 teamId 也会被 scopedPath 注入,故必须优先。
-			if !uuidShape(queryUser) {
-				c.JSON(400, fail(400, "用户 ID 不合法"))
+		filter, valid := parseDeviceFilter(c, user)
+		if !valid {
+			return
+		}
+		if id := c.Query("id"); id != "" {
+			if !uuidShape(id) {
+				c.JSON(400, fail(400, "设备 ID 不合法"))
 				return
 			}
-			userID = queryUser
+			filter.ID = id
 		}
-		tokens, err := deps.Store.ListDeviceTokens(ctx, userID)
+		limit := int64(500)
+		if raw := c.Query("limit"); raw != "" {
+			parsed, okParse := parseLeadingInt(raw)
+			if !okParse || parsed < 1 {
+				c.JSON(400, fail(400, "设备分页大小不合法"))
+				return
+			}
+			limit = min(parsed, int64(500))
+		}
+		cursorRaw := c.Query("cursor")
+		cursorCreatedAt, cursorID, cursorOK := decodeUsageCursor(cursorRaw)
+		if cursorRaw != "" && !cursorOK {
+			c.JSON(400, fail(400, "设备分页游标不合法"))
+			return
+		}
+		if cursorOK {
+			parsed, okTime := parseQueryTime(cursorCreatedAt)
+			if !okTime {
+				c.JSON(400, fail(400, "设备分页游标不合法"))
+				return
+			}
+			filter.CursorCreatedAt = &parsed
+			filter.CursorID = cursorID
+		}
+		filter.Limit = limit + 1
+		tokens, err := deps.Store.ListDeviceTokensPage(c.Request.Context(), filter)
 		if err != nil {
 			internalError(c, deps, err)
 			return
 		}
-		users := []store.UserRecord{*user}
-		if user.Role == store.RoleRoot {
-			users, err = deps.Store.ListUsers(ctx)
-		}
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		emailByID := make(map[string]string, len(users))
-		for _, user := range users {
-			emailByID[user.ID] = user.Email
-		}
-		var teamUsers map[string]bool
-		// teamId 过滤只在未按用户过滤时生效(按用户过滤的组合已足够精确)。
-		if teamID := c.Query("teamId"); user.Role == store.RoleRoot && teamID != "" && userID == "" {
-			if _, ok := requireTeamAccess(c, deps, teamID, false); !ok {
-				return
-			}
-			members, err := deps.Store.ListMembers(ctx, teamID)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
-			teamUsers = make(map[string]bool, len(members))
-			for _, member := range members {
-				teamUsers[member.User.ID] = true
-			}
+		hasMore := int64(len(tokens)) > limit
+		if hasMore {
+			tokens = tokens[:limit]
 		}
 		rows := make([]devicePublic, 0, len(tokens))
-		for i := range tokens {
-			token := tokens[i]
-			if teamUsers != nil && !teamUsers[token.UserID] {
-				continue
-			}
-			email := emailByID[token.UserID]
+		for _, token := range tokens {
+			email := token.UserEmail
 			if email == "" {
 				email = "(已删除)"
 			}
@@ -1182,7 +1334,31 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 				LastUsedAt: isoStringPtr(token.LastUsedAt), RevokedAt: isoStringPtr(token.RevokedAt),
 			})
 		}
-		c.JSON(200, okData(gin.H{"devices": rows}))
+		var nextCursor *string
+		if hasMore && len(tokens) > 0 {
+			last := tokens[len(tokens)-1]
+			cursor := encodeUsageCursor(last.CreatedAt, last.ID)
+			nextCursor = &cursor
+		}
+		c.JSON(200, okData(gin.H{"devices": rows, "nextCursor": nextCursor}))
+	})
+
+	group.GET("/devices/stats", func(c *gin.Context) {
+		user, ok := requireConsoleUser(c.Request.Context(), deps, c)
+		if !ok {
+			return
+		}
+		filter, valid := parseDeviceFilter(c, user)
+		if !valid {
+			return
+		}
+		now := deps.Now()
+		summary, err := deps.Store.SummarizeDeviceTokens(c.Request.Context(), filter, now.Add(-24*time.Hour), shanghaiDailyStart(now, 14), user.Role == store.RoleRoot && c.Query("includeTeams") == "1", c.Query("includeDaily") == "1")
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		c.JSON(200, okData(summary))
 	})
 
 	group.POST("/devices/:id/revoke", func(c *gin.Context) {

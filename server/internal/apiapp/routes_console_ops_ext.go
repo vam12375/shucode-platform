@@ -9,6 +9,7 @@ import (
 
 	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/events"
+	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
@@ -87,6 +88,10 @@ func registerConsoleOpsExtRoutes(router *gin.Engine, deps *Deps) {
 		}
 		if provider == nil {
 			c.JSON(404, fail(404, "供应商不存在"))
+			return
+		}
+		if media.IsTokonHappyWanProviderName(provider.Name) {
+			c.JSON(400, fail(400, "Tokon HappyWan 专用渠道不能用于网关模型路由"))
 			return
 		}
 		// 非字符串或超长映射过去会静默变成空值，使请求转发到错误的真实型号。
@@ -219,6 +224,10 @@ func registerConsoleOpsExtRoutes(router *gin.Engine, deps *Deps) {
 				}
 				if provider == nil {
 					c.JSON(404, fail(404, "供应商不存在"))
+					return
+				}
+				if media.IsTokonHappyWanProviderName(provider.Name) {
+					c.JSON(400, fail(400, "Tokon HappyWan 专用渠道不能用于网关模型路由"))
 					return
 				}
 				if err := validateModelRouteProtocol(ctx, deps, route.ModelID, provider.Protocol, route.ID); err != nil {
@@ -622,6 +631,230 @@ func registerConsoleOpsExtRoutes(router *gin.Engine, deps *Deps) {
 		c.JSON(200, okData(gin.H{"alerts": rows}))
 	})
 
+	group.GET("/ops/dashboard", func(c *gin.Context) {
+		_, ok := requireRoot(c.Request.Context(), deps, c)
+		if !ok {
+			return
+		}
+		if !prepareModelDisplay(c, deps) {
+			return
+		}
+		now := deps.Now()
+		period := c.Query("period")
+		days := 30
+		if period == "7d" {
+			days = 7
+		} else if period != "" && period != "30d" {
+			c.JSON(400, fail(400, "总览周期只支持 7d / 30d"))
+			return
+		}
+		from := shanghaiDailyStart(now, days)
+		to := now
+		if raw := c.Query("from"); raw != "" {
+			parsed, valid := parseQueryTime(raw)
+			if !valid {
+				c.JSON(400, fail(400, "总览开始时间不合法"))
+				return
+			}
+			from = parsed
+		}
+		if raw := c.Query("to"); raw != "" {
+			parsed, valid := parseQueryTime(raw)
+			if !valid {
+				c.JSON(400, fail(400, "总览结束时间不合法"))
+				return
+			}
+			to = parsed
+		}
+		if to.Before(from) || to.Sub(from) > 31*24*time.Hour {
+			c.JSON(400, fail(400, "总览时间范围不合法"))
+			return
+		}
+		ctx := c.Request.Context()
+		global := store.UsageFilter{From: &from, To: &to}
+		ops, err := deps.Store.OpsOverview(ctx, now.Add(-24*time.Hour))
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		topologyOps, err := deps.Store.OpsOverview(ctx, now.Add(-time.Hour))
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		usageRows, err := deps.Store.AggregateUsage(ctx, global)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		aggregates := aggregateUsageForConsole(c, usageRows)
+		trendRows, err := deps.Store.AggregateUsageSeries(ctx, global, store.SeriesGranularityDay)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		modelIDs := make([]string, 0, min(len(aggregates), 6))
+		for _, row := range aggregates[:min(len(aggregates), 6)] {
+			if row.CreditsMicro > 0 {
+				modelIDs = append(modelIDs, row.Model)
+			}
+		}
+		modelTrendRows, err := deps.Store.AggregateUsageSeriesByGroup(ctx, global, store.SeriesGranularityDay, store.UsageSeriesGroupModel, modelIDs)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		hourlyFilter := store.UsageFilter{From: timePtr(now.Add(-24 * time.Hour)), To: &now}
+		hourlyRows, err := deps.Store.AggregateUsageSeries(ctx, hourlyFilter, store.SeriesGranularityHour)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		dailyStart := shanghaiDailyStart(now, 14)
+		dailyFilter := store.UsageFilter{From: &dailyStart, To: &now}
+		dailyRows, err := deps.Store.AggregateUsageSeries(ctx, dailyFilter, store.SeriesGranularityDay)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		flowFilter := store.UsageFilter{From: timePtr(now.Add(-time.Hour)), To: &now}
+		flowRows, err := deps.Store.AggregateUsage(ctx, flowFilter)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		recordLimit := int64(200)
+		pageFilter := global
+		pageFilter.Limit = &recordLimit
+		recentRows, err := deps.Store.ListUsage(ctx, pageFilter)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		opsPoints, err := deps.Store.OpsSeries(ctx, now.Add(-24*time.Hour), 5)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		deviceSummary, err := deps.Store.SummarizeDeviceTokens(ctx, store.DeviceTokenFilter{}, now.Add(-24*time.Hour), dailyStart, false, true)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+
+		teamRecords, err := deps.Store.ListTeams(ctx)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		teams := make([]gin.H, 0, len(teamRecords))
+		for _, entry := range teamRecords {
+			team := toPublicTeam(&entry.Team)
+			teams = append(teams, gin.H{"id": team.ID, "name": team.Name, "quotaCredits": team.QuotaCredits,
+				"usedCredits": team.UsedCredits, "unlimited": team.Unlimited, "memberCount": entry.MemberCount})
+		}
+		// 总览仅 root 可访问，直接复用展示投影已读入的完整模型目录。
+		modelRecords := c.MustGet(modelDisplayProjectionKey).(modelDisplayProjection).catalog
+		providerRecords, err := deps.Store.ListUpstreamProviders(ctx, true)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		providers := make([]gin.H, 0, len(providerRecords))
+		for i := range providerRecords {
+			provider := toPublicProvider(&providerRecords[i])
+			providers = append(providers, gin.H{"id": provider.ID, "name": provider.Name, "enabled": provider.Enabled, "hasKey": provider.HasKey, "disabledMode": provider.DisabledMode})
+		}
+		routes, err := deps.Store.ListUpstreamRoutes(ctx, "", true)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		routesByModel := map[string][]gin.H{}
+		for _, route := range routes {
+			routesByModel[route.ModelID] = append(routesByModel[route.ModelID], gin.H{
+				"providerId": route.ProviderID, "enabled": route.Enabled, "weight": route.Weight, "priority": route.Priority,
+			})
+		}
+		models := make([]gin.H, 0, len(modelRecords))
+		for i := range modelRecords {
+			model := &modelRecords[i]
+			// 空路由池走原单绑定，前端用 null 表示未能读到路由，二者语义不同。
+			if routesByModel[model.ModelID] == nil {
+				routesByModel[model.ModelID] = []gin.H{}
+			}
+			models = append(models, gin.H{
+				"modelId": model.ModelID, "displayName": store.ModelDisplayName(model.ModelID, model.DisplayName),
+				"upstreamProviderId": stringPtrOrNil(model.UpstreamProviderID), "enabled": model.Enabled,
+				"routes": routesByModel[model.ModelID],
+			})
+		}
+		alerts, err := deps.Store.ListAlertEvents(ctx, "open", 5)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		quotaRequests, err := deps.Store.ListQuotaRequests(ctx, "")
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		paymentOrders, err := deps.Store.ListPaymentOrders(ctx, store.PaymentOrderFilter{Limit: 5})
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		alertRows := make([]gin.H, 0, len(alerts))
+		for _, event := range alerts {
+			alertRows = append(alertRows, alertEventPublic(event))
+		}
+		quotaRows := make([]gin.H, 0, len(quotaRequests))
+		for _, request := range quotaRequests {
+			// 旧页面只列待审批项，不能把已审核记录再次计入待办。
+			if request.Status != "pending" {
+				continue
+			}
+			quotaRows = append(quotaRows, gin.H{"id": request.ID, "teamId": request.TeamID, "amountCredits": request.AmountCredits,
+				"reason": request.Reason, "status": request.Status, "createdAt": isoString(request.CreatedAt)})
+		}
+		orderRows := make([]gin.H, 0, len(paymentOrders))
+		for i := range paymentOrders {
+			orderRows = append(orderRows, paymentOrderForConsole(c, &paymentOrders[i]))
+		}
+		publicSeries := func(rows []store.UsageSeriesRow) []seriesPublic {
+			out := make([]seriesPublic, 0, len(rows))
+			for _, row := range rows {
+				out = append(out, toPublicSeries(row))
+			}
+			return out
+		}
+		groupedSeries := make([]gin.H, 0, len(modelTrendRows))
+		for _, row := range modelTrendRows {
+			series := toPublicSeries(row.UsageSeriesRow)
+			groupedSeries = append(groupedSeries, gin.H{"groupId": row.GroupID, "bucketStart": series.BucketStart,
+				"requests": series.Requests, "creditsMicro": series.CreditsMicro})
+		}
+		flowUsage := aggregateUsageForConsole(c, flowRows)
+
+		latencyRecords := make([]gin.H, 0, len(recentRows))
+		for _, row := range recentRows {
+			latencyRecords = append(latencyRecords, gin.H{"teamId": row.TeamID, "latencyMs": row.LatencyMs})
+		}
+		opsPointsPublic := make([]gin.H, 0, len(opsPoints))
+		for _, point := range opsPoints {
+			opsPointsPublic = append(opsPointsPublic, gin.H{"bucketStart": point.BucketStart, "requests": point.Requests,
+				"errors": point.Errors, "creditsMicro": point.CreditsMicro, "p95LatencyMs": point.P95LatencyMs})
+		}
+		c.JSON(200, okData(gin.H{
+			"ops": opsOverviewConsole(ops), "topologyOps": opsOverviewConsole(topologyOps),
+			"topologyUsage": flowUsage, "aggregates": aggregates, "records": latencyRecords,
+			"trend": publicSeries(trendRows), "modelSeries": groupedSeries, "hourly": publicSeries(hourlyRows),
+			"daily": publicSeries(dailyRows), "opsSeries": opsPointsPublic, "devices": deviceSummary.Daily,
+			"teams": teams, "models": models, "providers": providers, "alerts": alertRows,
+			"quota": quotaRows, "orders": orderRows, "updatedAt": isoString(now),
+		}))
+	})
+
 	group.POST("/ops/alerts/:id/resolve", func(c *gin.Context) {
 		admin, ok := requireRoot(c.Request.Context(), deps, c)
 		if !ok {
@@ -643,6 +876,35 @@ func registerConsoleOpsExtRoutes(router *gin.Engine, deps *Deps) {
 		writeAudit(c.Request.Context(), deps, admin, "alert.resolve", "alert_event", c.Param("id"), nil)
 		c.JSON(200, gin.H{"code": 0})
 	})
+}
+
+func timePtr(value time.Time) *time.Time { return &value }
+
+func shanghaiDailyStart(now time.Time, days int) time.Time {
+	local := now.In(time.FixedZone("Asia/Shanghai", 8*60*60))
+	return time.Date(local.Year(), local.Month(), local.Day()-days+1, 0, 0, 0, 0, local.Location()).UTC()
+}
+
+func opsOverviewConsole(overview *store.OpsOverview) gin.H {
+	providerStats := make([]gin.H, 0, len(overview.ProviderStats))
+	for _, stat := range overview.ProviderStats {
+		providerStats = append(providerStats, gin.H{
+			"providerId": stat.ProviderID, "providerName": stat.ProviderName,
+			"requests": stat.Requests, "errors": stat.Errors,
+			"errorRate": stat.ErrorRate, "p95LatencyMs": stat.P95LatencyMs,
+		})
+	}
+	return gin.H{
+		"requests": overview.Requests, "successRequests": overview.SuccessRequests,
+		"errorRequests": overview.ErrorRequests, "abortedRequests": overview.AbortedRequests,
+		"inputTokens": overview.InputTokens, "outputTokens": overview.OutputTokens,
+		"cacheReadTokens": overview.CacheReadTokens, "cacheCreationTokens": overview.CacheCreationTokens,
+		"creditsMicro": overview.CreditsMicro,
+		"p50LatencyMs": overview.P50LatencyMs, "p95LatencyMs": overview.P95LatencyMs,
+		"p99LatencyMs":  overview.P99LatencyMs,
+		"activeDevices": overview.ActiveDevices, "openReservations": overview.OpenReservations,
+		"pendingSettlements": overview.PendingSettlements, "providerStats": providerStats,
+	}
 }
 
 // opsAlertValue 供告警评估器复用。
