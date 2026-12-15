@@ -487,6 +487,30 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 	if shot.Status != "pending" && shot.Status != "image_ready" {
 		return fmt.Errorf("invalid_shot_state")
 	}
+	imageID := shot.Plan.AssetID
+	if shot.ImageAssetID != "" {
+		imageID = shot.ImageAssetID
+	}
+	var imageURLs []string
+	if kind == "image" {
+		var ids []string
+		if isDirect {
+			ids = directRequest.AssetIDs
+		} else if imageID != "" {
+			ids = []string{imageID}
+		}
+		layers := directRequest.ImageOptions != nil && directRequest.ImageOptions.LayerDecomposition
+		imageURLs, e = s.imageReferenceURLs(ctx, p.TeamID, m, ids, layers)
+		if errors.Is(e, ErrAssetNotFound) || errors.Is(e, ErrInvalid) {
+			return s.failVideoReference(ctx, p, index, shot, "canvas_reference_asset_invalid")
+		}
+		if errors.Is(e, errSeedreamReference) {
+			return s.failVideoReference(ctx, p, index, shot, "reference_asset_not_ready")
+		}
+		if e != nil {
+			return e
+		}
+	}
 	var replacementImageIDs []string
 	submissionBrief := p.Brief
 	if kind == "video" && globalReferences {
@@ -637,27 +661,16 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		})
 		return e
 	}
-	imageID := shot.Plan.AssetID
-	if shot.ImageAssetID != "" {
-		imageID = shot.ImageAssetID
-	}
-	image := ""
-	if imageID != "" {
-		image = s.Blobs.URL(p.TeamID, imageID)
-	}
-	if isDirect && len(directRequest.AssetIDs) > 0 {
-		image = s.Blobs.URL(p.TeamID, directRequest.AssetIDs[0])
-	}
 	if kind == "image" {
 		var submission ProviderImageSubmission
 		var e error
 		if isDirect {
-			images := []string{}
-			for _, id := range directRequest.AssetIDs {
-				images = append(images, s.Blobs.URL(p.TeamID, id))
-			}
-			submission, e = provider.SubmitCanvasImage(ctx, m, directRequest, images)
+			submission, e = provider.SubmitCanvasImage(ctx, m, directRequest, imageURLs)
 		} else {
+			image := ""
+			if len(imageURLs) > 0 {
+				image = imageURLs[0]
+			}
 			submission, e = provider.SubmitImage(ctx, m, shot.Plan.ImagePrompt, image, p.Brief.AspectRatio)
 		}
 		if e != nil {
@@ -714,6 +727,10 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		}
 		id, e = provider.SubmitWithReferenceImages(ctx, m, submissionBrief, submissionPlan, images, referenceVideoURL, referenceAudioURL)
 	} else {
+		image := ""
+		if imageID != "" {
+			image = s.Blobs.URL(p.TeamID, imageID)
+		}
 		id, e = provider.SubmitWithReference(ctx, m, p.Brief, submissionPlan, image, referenceVideoURL)
 	}
 	if e != nil {

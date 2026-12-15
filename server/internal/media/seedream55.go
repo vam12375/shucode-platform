@@ -9,9 +9,11 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -31,7 +33,7 @@ func pricedSeedreamImage(m Model) bool {
 }
 
 func seedreamImageMime(mime string) bool {
-	return slices.Contains([]string{"image/png", "image/jpeg", "image/webp", "image/bmp", "image/tiff", "image/gif", "image/heic", "image/heif"}, mime)
+	return seedreamImageExtension(mime) != ""
 }
 
 func seedreamReferenceMime(head []byte, mime string) string {
@@ -49,13 +51,28 @@ func seedreamReferenceMime(head []byte, mime string) string {
 	return mime
 }
 
+// WebP、BMP 等静态图通常没有时长。复用视频探测会在拿到合法宽高后仍拒绝图片。
+func probeSeedreamImageSize(ctx context.Context, path string) (int, int, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+		"-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", path)
+	output := boundedReferenceOutput{limit: 1024}
+	cmd.Stdout = &output
+	if cmd.Run() != nil || output.exceeded {
+		return 0, 0, false
+	}
+	return imagePixelSize(strings.TrimSpace(output.String()))
+}
+
 func (s *Service) validateSeedream55Asset(ctx context.Context, asset Asset, team string, layers bool) error {
 	if !seedreamImageMime(asset.Mime) || layers && asset.Mime != "image/png" && asset.Mime != "image/jpeg" || asset.Size > 30<<20 {
 		return ErrInvalid
 	}
 	w, h := asset.Width, asset.Height
 	if w <= 0 || h <= 0 {
-		file, err := os.Open(s.Blobs.Path(team, asset.ID))
+		path := s.Blobs.Path(team, asset.ID)
+		file, err := os.Open(path)
 		if err != nil {
 			return ErrInvalid
 		}
@@ -64,11 +81,11 @@ func (s *Service) validateSeedream55Asset(ctx context.Context, asset Asset, team
 		if err == nil {
 			w, h = config.Width, config.Height
 		} else {
-			metadata, err := ProbeReference(ctx, s.Blobs.Path(team, asset.ID))
-			if err != nil {
+			var ok bool
+			w, h, ok = probeSeedreamImageSize(ctx, path)
+			if !ok {
 				return ErrInvalid
 			}
-			w, h = metadata.Width, metadata.Height
 		}
 	}
 	minPixels := 196

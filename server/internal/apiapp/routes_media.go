@@ -182,6 +182,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 	s := deps.Media
 	registerMediaLibraryRoutes(router, deps)
 	registerMediaPreviewRoutes(router, deps)
+	registerSeedreamReferenceRoutes(router, deps)
 	registerMediaReferenceRoutes(router, deps)
 	registerReferencePricingRoutes(router, deps)
 	registerMediaAnalysisConfigRoutes(router, deps)
