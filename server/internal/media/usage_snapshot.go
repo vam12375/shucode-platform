@@ -16,6 +16,12 @@ func mediaSnapshotTime(p *Project, fallback time.Time) time.Time {
 }
 
 func mediaUnitUsage(record store.UsageRecord, p *Project, shot Shot, model Model) store.UsageRecord {
+	if model.Kind == "audio" {
+		return batchAudioUsage(record, p, shot, model)
+	}
+	if model.IsTokonHappyWan() {
+		return happyWanUsage(record, p, shot, model)
+	}
 	unit := "image"
 	quantity := int64(1)
 	saleMicro, costMicro := model.PriceMicro, model.CostMicro
@@ -87,6 +93,29 @@ func mediaUnitUsage(record store.UsageRecord, p *Project, shot Shot, model Model
 	estimated := costMicro * quantity
 	record.PriceSnapshot.Cost.Status = "estimated"
 	record.PriceSnapshot.Cost.EstimatedMicro = &estimated
+	return record
+}
+
+func happyWanUsage(record store.UsageRecord, p *Project, shot Shot, m Model) store.UsageRecord {
+	input, output := shot.ProviderInputMilliseconds, shot.ProviderOutputMilliseconds
+	sale := mediaUnitRates(BillingUnitSecond, 0, m.PriceMicro)
+	cost := mediaUnitRates(BillingUnitSecond, 0, m.CostMicro)
+	sale.Quantity = (output + 999) / 1000
+	cost.Quantity = sale.Quantity
+	sale.InputMilliseconds, sale.OutputMilliseconds = input, output
+	cost.InputMilliseconds, cost.OutputMilliseconds = input, output
+	var inputPrice, inputCost int64
+	if ref := m.VideoReference; input > 0 && ref != nil {
+		inputPrice, inputCost = ref.PriceMicro, ref.CostMicro
+		sale.InputPerSecond, cost.InputPerSecond = credits.FormatMicroCredits(inputPrice), credits.FormatMicroCredits(inputCost)
+	}
+	// 参考视频和成片分别按冻结单价计价，合计后统一向上取到最小记账单位。
+	record.CreditsMicro = (output*m.PriceMicro + input*inputPrice + 999) / 1000
+	estimated := (output*m.CostMicro + input*inputCost + 999) / 1000
+	record.PriceSnapshot = &store.UsagePricingSnapshot{
+		SchemaVersion: 1, CapturedAt: mediaSnapshotTime(p, record.CreatedAt), Sale: sale,
+		Cost: store.UsageCostSnapshot{Status: "estimated", PricingVersion: m.PriceVersion, ModelID: m.ID, Rates: &cost, EstimatedMicro: &estimated},
+	}
 	return record
 }
 

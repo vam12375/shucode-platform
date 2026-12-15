@@ -18,6 +18,14 @@ func (s *Service) UploadCanvasMedia(ctx context.Context, team, name, product str
 	return s.UploadCanvasMediaForUser(ctx, team, name, product, reader, AssetActor{})
 }
 func (s *Service) UploadCanvasMediaForUser(ctx context.Context, team, name, product string, reader io.Reader, actor AssetActor) (Asset, error) {
+	return s.uploadCanvasMediaForUser(ctx, team, name, product, reader, actor, 50<<20, maxCanvasReferenceSeconds)
+}
+
+func (s *Service) UploadExtendedCanvasMediaForUser(ctx context.Context, team, name, product string, reader io.Reader, actor AssetActor) (Asset, error) {
+	return s.uploadCanvasMediaForUser(ctx, team, name, product, reader, actor, MaxTokonHappyWanVideoBytes, tokonHappyWanMaxDuration)
+}
+
+func (s *Service) uploadCanvasMediaForUser(ctx context.Context, team, name, product string, reader io.Reader, actor AssetActor, videoLimit int64, maximumSeconds float64) (Asset, error) {
 	buffered := bufio.NewReader(reader)
 	head, _ := buffered.Peek(512)
 	mime := http.DetectContentType(head)
@@ -31,7 +39,7 @@ func (s *Service) UploadCanvasMediaForUser(ctx context.Context, team, name, prod
 			mime = "video/quicktime"
 		}
 		kind = "video"
-		limit = MaxCanvasVideoBytes
+		limit = videoLimit
 	case isWAVHeader(head):
 		kind = "audio"
 		mime = "audio/wav"
@@ -66,7 +74,7 @@ func (s *Service) UploadCanvasMediaForUser(ctx context.Context, team, name, prod
 		}
 		metadata, e := probe(ctx, path)
 		// 上传未选择模型，先容纳已接入型号的最大参考时长；生成准入再按冻结型号限制总时长。
-		if e != nil || !finitePositive(metadata.DurationSeconds) || metadata.DurationSeconds < 2 || metadata.DurationSeconds > maxCanvasReferenceSeconds {
+		if e != nil || !finitePositive(metadata.DurationSeconds) || metadata.DurationSeconds < 2 || metadata.DurationSeconds > maximumSeconds {
 			return Asset{}, fmt.Errorf("canvas_reference_duration_limit")
 		}
 		if kind == "video" && (metadata.Width <= 0 || metadata.Height <= 0 || metadata.Width > 16384 || metadata.Height > 16384) {

@@ -8,6 +8,7 @@ import (
 )
 
 const MaxCanvasVideoBytes int64 = 50 << 20
+const MaxTokonHappyWanVideoBytes int64 = 200 << 20
 const MaxCanvasAudioBytes int64 = 15 << 20
 
 func (s *Service) validateCanvasMultimodal(ctx context.Context, team string, m Model, r CanvasRequest) ([]string, error) {
@@ -70,7 +71,11 @@ func (s *Service) validateCanvasMultimodal(ctx context.Context, team string, m M
 				return nil, e
 			}
 		}
-		if a.Size <= 0 || a.Size > MaxCanvasVideoBytes || !finitePositive(a.DurationSeconds) || a.DurationSeconds < 2 {
+		maxVideoBytes := MaxCanvasVideoBytes
+		if m.IsTokonHappyWan() {
+			maxVideoBytes = MaxTokonHappyWanVideoBytes
+		}
+		if a.Size <= 0 || a.Size > maxVideoBytes || !finitePositive(a.DurationSeconds) || a.DurationSeconds < 2 {
 			return nil, fmt.Errorf("canvas_reference_duration_limit")
 		}
 		if a.Mime != "video/mp4" && a.Mime != "video/quicktime" {
@@ -119,6 +124,10 @@ func referenceContent(prompt string, images, videos, audios []string) []any {
 }
 
 func (p Provider) CanvasMultimodalVideo(ctx context.Context, m Model, r CanvasRequest, images, videos, audios []string) (string, error) {
+	if p.Adapter == tokonHappyWanAdapter {
+		r.ReferenceMode = "multimodal"
+		return p.submitTokonHappyWan(ctx, m, r, images, videos, audios)
+	}
 	if p.Adapter == tokenEasyAdapter {
 		r.ReferenceMode = "multimodal"
 		return p.submitTokenEasy(ctx, m, r, images, videos, audios)

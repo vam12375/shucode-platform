@@ -11,7 +11,6 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/store"
 	"hash/crc32"
 	"log/slog"
-	"net/http"
 	"reflect"
 	"strconv"
 	"time"
@@ -55,7 +54,8 @@ func (s *Service) Create(ctx context.Context, team, user, device, id string, b B
 		if len(b.AssetIDs) == 0 {
 			b.AssetIDs = existing.Brief.AssetIDs
 		}
-		if existing.UserID != user || !reflect.DeepEqual(existing.Brief, b) {
+		// 直出批次的空 Brief 可能与普通项目的空请求相等，跨入口不能据此认定重放。
+		if existing.Agent != nil || existing.UserID != user || !reflect.DeepEqual(existing.Brief, b) {
 			return nil, ErrConflict
 		}
 		return existing, nil
@@ -425,6 +425,8 @@ func (s *Service) action(ctx context.Context, team, id string, version int64, ac
 	return p, nil
 }
 func (s *Service) Run(ctx context.Context) {
+	audio := newAudioWorkers()
+	defer audio.Wait()
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -432,11 +434,17 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.Tick(ctx)
+			s.tick(ctx, audio)
 		}
 	}
 }
+
+// Tick 同步推进单轮任务；长期运行的 Run 共享跨轮次的音频名额。
 func (s *Service) Tick(ctx context.Context) {
+	s.tick(ctx, nil)
+}
+
+func (s *Service) tick(ctx context.Context, audio *audioWorkers) {
 	checks, err := s.Repo.Store.ListDueMediaProjectChecks(ctx, time.Now(), 32)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -444,22 +452,38 @@ func (s *Service) Tick(ctx context.Context) {
 		}
 		return
 	}
+	dispatched := 0
 	for _, check := range checks {
 		if ctx.Err() != nil {
 			return
 		}
 		var p Project
 		now := time.Now()
-		next := now.Add(time.Minute)
 		if err := json.Unmarshal(check.Value, &p); err != nil {
 			// 单条损坏快照不能阻塞本批其余任务；保留调度记录供修复后恢复。
 			slog.Warn("媒体项目快照解析失败", "key", check.Key)
-		} else {
-			next = s.tickProject(ctx, p, now)
+			s.scheduleCheck(ctx, check, now.Add(time.Minute))
+			continue
 		}
-		if err := s.Repo.Store.ScheduleMediaProjectCheck(ctx, check.Key, check.Generation, next); err != nil && ctx.Err() == nil {
-			slog.Warn("保存媒体项目检查时间失败", "key", check.Key, "error", err)
+		if audio != nil && p.needsAudioIO(now) {
+			// 同步上游请求可能持续数分钟。只把执行名额放在内存，项目租约和调度代次仍由存储控制。
+			if dispatched < cap(audio.slots) && audio.tryStart(func() {
+				s.scheduleCheck(ctx, check, s.tickProject(ctx, p, now))
+			}) {
+				dispatched++
+			} else {
+				// 本轮名额已满，重新排到到期队尾，避免连续占满查询窗口而阻塞图片和视频。
+				s.scheduleCheck(ctx, check, now)
+			}
+			continue
 		}
+		s.scheduleCheck(ctx, check, s.tickProject(ctx, p, now))
+	}
+}
+
+func (s *Service) scheduleCheck(ctx context.Context, check store.MediaProjectCheck, next time.Time) {
+	if err := s.Repo.Store.ScheduleMediaProjectCheck(ctx, check.Key, check.Generation, next); err != nil && ctx.Err() == nil {
+		slog.Warn("保存媒体项目检查时间失败", "key", check.Key, "error", err)
 	}
 }
 
@@ -527,18 +551,42 @@ func (s *Service) tickProject(ctx context.Context, p Project, now time.Time) tim
 		return nextArchiveCheck(p, now)
 	}
 	legacy := p.legacyCanvasUsageShot()
-	tokonFlash := p.legacyTokonFlashUsageShot()
+	tokonFlash, tokonModel := p.pendingTokonFlashUsage()
 	settlement := p.confirmedCanvasUsageShot()
-	if legacy < 0 && tokonFlash < 0 && settlement < 0 && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
+	recovering := legacy >= 0 || tokonFlash >= 0 || settlement >= 0
+	if !recovering && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
 		return nextArchiveCheck(p, now)
 	}
 	if p.LeaseOwner != "" && p.LeaseUntil.After(now) {
 		return p.LeaseUntil
 	}
+	if !recovering {
+		// 领租和释放都会写快照并再次唤醒。用本批快照直接回执限频时间，取消已受理任务也要等到期再查询。
+		// 项目写入会推进调度代次，旧回执不会盖掉并发唤醒。长退避期间仍按需提前复核归档。
+		if due := p.workerQueryAt(); due.After(now) {
+			if archive := nextArchiveCheck(p, now); !archive.IsZero() && archive.Before(due) {
+				return archive
+			}
+			return due
+		}
+	}
+	var verifiedSeconds int64
+	if tokonFlash >= 0 && p.Shots[tokonFlash].OutputAssetID != "" {
+		// 先核验归档原件，再用当前版本竞争租约。证据不足时不写回项目，避免反复唤醒核对任务。
+		seconds, err := s.archivedTokonSeconds(ctx, p.TeamID, p.Shots[tokonFlash], tokonModel)
+		if err != nil {
+			return now.Add(time.Minute)
+		}
+		if seconds == 0 {
+			return nextArchiveCheck(p, now)
+		}
+		verifiedSeconds = seconds
+	}
 	claimed, e := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
 		if legacy >= 0 {
 			v.resumeLegacyCanvasVideo(legacy)
 		} else if tokonFlash >= 0 {
+			v.Shots[tokonFlash].ProviderOutputSeconds = verifiedSeconds
 			v.Shots[tokonFlash].Status, v.Shots[tokonFlash].Error = "video_ready", ""
 			v.Status, v.Error = "running", ""
 		}
@@ -564,21 +612,10 @@ func (s *Service) tickProject(ctx context.Context, p Project, now time.Time) tim
 }
 
 func recordWorkerFailure(v *Project, cause error) {
-	index := -1
-	for i, shot := range v.Shots {
-		if shot.Status != "succeeded" {
-			index = i
-			break
-		}
-	}
+	index := v.workerShotIndex()
 	recordProviderDiagnostic(v, index, "worker", providerDiagnosticFrom(cause))
 	v.Error = "media_worker_retrying"
-	allDone := true
-	for _, shot := range v.Shots {
-		if shot.Status != "succeeded" {
-			allDone = false
-		}
-	}
+	allDone := index < 0
 	// 供应商片段已全部完成后只剩合成；取消优先保留稳定产物 ID，供下一次 lease 清理未交付媒体。
 	if allDone && v.CancelRequested {
 		v.Status = "cancelled"
@@ -617,19 +654,10 @@ func (s *Service) workerUpdate(ctx context.Context, p *Project, fn func(*Project
 	}
 	return nil, ErrConflict
 }
-func (s *Service) storeOutput(ctx context.Context, team, rawURL, kind string, fetch func(*http.Request) (*http.Response, error)) (Asset, error) {
-	a, e := s.Blobs.downloadWithID(ctx, team, uuid.NewString(), rawURL, kind, fetch)
+func (s *Service) storeImageOutput(ctx context.Context, team, rawURL string) (Asset, error) {
+	a, e := s.Blobs.Download(ctx, team, rawURL, "image")
 	if e != nil {
 		return a, e
-	}
-	if kind == "video" {
-		probe := s.ReferenceProbe
-		if probe == nil {
-			probe = ProbeReference
-		}
-		if metadata, probeErr := probe(ctx, s.Blobs.Path(team, a.ID)); probeErr == nil {
-			a.DurationSeconds, a.Width, a.Height = metadata.DurationSeconds, metadata.Width, metadata.Height
-		}
 	}
 	e = s.Repo.AddAsset(ctx, team, a)
 	return a, e

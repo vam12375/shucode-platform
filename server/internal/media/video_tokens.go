@@ -65,6 +65,9 @@ func mediaVideoQuoteMicro(model Model, resolution, ratio string, duration int) i
 }
 
 func mediaVideoReferenceQuoteMicro(model Model, reference *VideoReferenceCapability, resolution, ratio string, duration int) int64 {
+	if reference != nil && reference.InputSecondPricing {
+		return model.PriceMicro*int64(duration) + reference.PriceMicro*int64(reference.MaxDurationSeconds)
+	}
 	if model.EffectiveBillingUnit() == BillingUnitRequest {
 		price, _ := model.RequestRates(duration)
 		return price

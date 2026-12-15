@@ -20,6 +20,17 @@ type CanvasCapabilities struct {
 
 // 能力来自明确适配的上游型号；旧目录的两图首尾帧能力不能冒充全能参考。
 func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
+	if m.IsTokonHappyWan() {
+		c := &CanvasCapabilities{
+			Modes: []string{"frames", "multimodal"}, MaxImages: tokonHappyWanMaxReferenceImages,
+			MaxAudios: 10, MaxTotalReferences: 70, MaxAudioSeconds: tokonHappyWanMaxDuration,
+			GenerateAudio: m.GenerateAudio, ReturnLastFrame: true, AudioOnlyReference: true,
+		}
+		if ref := m.VideoReference; ref != nil && ref.InputSecondPricing {
+			c.MaxVideos, c.MaxVideoSeconds = 10, ref.MaxDurationSeconds
+		}
+		return c
+	}
 	if m.Kind == "video" && m.Adapter == tokenEasyAdapter && tokenEasySeedanceModel(m.UpstreamModel) {
 		// 目录的 frames 模式同时承载纯文本、首帧入口；第二张尾帧由 TokenEasy 独立准入校验拒绝。
 		c := &CanvasCapabilities{
@@ -120,6 +131,9 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 	if m.Adapter == tokenEasyAdapter {
 		return validateTokenEasyCanvasInput(m, r, len(r.AssetIDs), len(r.VideoReferences), len(r.AudioAssetIDs))
 	}
+	if m.IsTokonHappyWan() && r.ReferenceMode != "multimodal" && len(r.VideoReferences) != 0 {
+		return ErrInvalid
+	}
 	if r.ReferenceMode == "" && r.GenerateAudio == nil && r.ReturnLastFrame == nil && len(r.AudioAssetIDs) == 0 {
 		return nil
 	}
@@ -136,6 +150,9 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 				minDuration, maxDuration = capability.minDuration, capability.maxDuration
 			}
 		}
+		if m.IsTokonHappyWan() {
+			minDuration, maxDuration = 2, tokonHappyWanMaxDuration
+		}
 		if r.Duration < minDuration || r.Duration > maxDuration {
 			return ErrInvalid
 		}
@@ -149,7 +166,7 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 	if r.ReferenceMode != "multimodal" && len(r.AudioAssetIDs) > 0 {
 		return ErrInvalid
 	}
-	if r.ReferenceMode == "multimodal" && (len(r.AssetIDs) > c.MaxImages || len(r.VideoReferences) > c.MaxVideos || len(r.AudioAssetIDs) > c.MaxAudios || len(r.AssetIDs)+len(r.VideoReferences)+len(r.AudioAssetIDs) > c.MaxTotalReferences || len(r.AudioAssetIDs) > 0 && len(r.AssetIDs)+len(r.VideoReferences) == 0) {
+	if r.ReferenceMode == "multimodal" && (len(r.AssetIDs) > c.MaxImages || len(r.VideoReferences) > c.MaxVideos || len(r.AudioAssetIDs) > c.MaxAudios || len(r.AssetIDs)+len(r.VideoReferences)+len(r.AudioAssetIDs) > c.MaxTotalReferences || len(r.AudioAssetIDs) > 0 && len(r.AssetIDs)+len(r.VideoReferences) == 0 && !c.AudioOnlyReference) {
 		return ErrInvalid
 	}
 	return nil

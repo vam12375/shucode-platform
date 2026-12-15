@@ -27,7 +27,8 @@ func TestLegacyTokonFlashUsageShot(t *testing.T) {
 			p.Brief.VideoModel = ""
 			p.Agent = &AgentGenerationRequest{Kind: "video", ModelID: "flash"}
 		}, want: 1},
-		{name: "already saved", edit: func(p *Project) { p.Shots[1].OutputAssetID = "saved" }, want: -1},
+		{name: "archived candidate", edit: func(p *Project) { p.Shots[1].OutputAssetID = "saved" }, want: 1},
+		{name: "already confirmed", edit: func(p *Project) { p.Shots[1].ProviderOutputSeconds = 30 }, want: -1},
 		{name: "invalid URL", edit: func(p *Project) { p.Shots[1].ResultURL = "not-a-url" }, want: -1},
 		{name: "missing task", edit: func(p *Project) { p.Shots[1].VideoTaskID = "" }, want: -1},
 		{name: "missing reservation", edit: func(p *Project) { p.Shots[1].ReservationID = "" }, want: -1},
@@ -48,8 +49,8 @@ func TestLegacyTokonFlashUsageShot(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&p)
 			}
-			if got := p.legacyTokonFlashUsageShot(); got != tc.want {
-				t.Fatalf("legacyTokonFlashUsageShot = %d, want %d", got, tc.want)
+			if got, _ := p.pendingTokonFlashUsage(); got != tc.want {
+				t.Fatalf("pendingTokonFlashUsage = %d, want %d", got, tc.want)
 			}
 		})
 	}

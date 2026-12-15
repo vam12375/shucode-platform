@@ -108,8 +108,9 @@ type referenceDownload struct {
 	Quality  int
 }
 type ReferenceMetadata struct {
-	DurationSeconds float64
-	Width, Height   int
+	DurationSeconds      float64
+	VideoDurationSeconds float64
+	Width, Height        int
 }
 
 func canonicalReferenceURL(raw string) (string, error) {
@@ -555,7 +556,7 @@ func (s *Service) prepareReference(ctx context.Context, team, name string, reade
 func ProbeReference(ctx context.Context, path string) (ReferenceMetadata, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", path)
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries", "format=duration:stream=codec_type,width,height,duration", "-of", "json", path)
 	output := boundedReferenceOutput{limit: maxReferenceProbeOutput}
 	cmd.Stdout = &output
 	cmd.Stderr = io.Discard
@@ -568,6 +569,7 @@ func ProbeReference(ctx context.Context, path string) (ReferenceMetadata, error)
 		} `json:"format"`
 		Streams []struct {
 			CodecType string `json:"codec_type"`
+			Duration  string `json:"duration"`
 			Width     int    `json:"width"`
 			Height    int    `json:"height"`
 		} `json:"streams"`
@@ -581,7 +583,9 @@ func ProbeReference(ctx context.Context, path string) (ReferenceMetadata, error)
 	}
 	for _, stream := range result.Streams {
 		if stream.CodecType == "video" {
-			return ReferenceMetadata{DurationSeconds: duration, Width: stream.Width, Height: stream.Height}, nil
+			// 封装时长可能取自更长的音轨。保留原素材时长，另取视频轨供成片计量核实。
+			videoDuration, _ := finiteDuration(stream.Duration)
+			return ReferenceMetadata{DurationSeconds: duration, VideoDurationSeconds: videoDuration, Width: stream.Width, Height: stream.Height}, nil
 		}
 	}
 	return ReferenceMetadata{}, fmt.Errorf("invalid_source_video")

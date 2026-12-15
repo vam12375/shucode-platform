@@ -29,7 +29,8 @@ func (r Repository) Models(ctx context.Context) ([]Model, error) {
 	available := models[:0]
 	tokonProviders := map[string]*store.UpstreamProviderRecord{}
 	for _, model := range models {
-		if model.IsTokonSeedance25Flash() || model.TokonSeedream || TokonSeedreamGroup(strings.TrimSpace(model.UpstreamModel)) != "" {
+		upstreamModel := strings.TrimSpace(model.UpstreamModel)
+		if model.IsTokonSeedance25Flash() || model.TokonSeedream || TokonSeedreamGroup(upstreamModel) != "" || model.IsTokonHappyWan() || upstreamModel == tokonHappyWanModel {
 			provider, checked := tokonProviders[model.ProviderID]
 			if !checked {
 				provider, err = r.Store.GetUpstreamProvider(ctx, model.ProviderID)
@@ -39,7 +40,7 @@ func (r Repository) Models(ctx context.Context) ([]Model, error) {
 				tokonProviders[model.ProviderID] = provider
 			}
 			if model.IsTokonSeedance25Flash() && !TokonSeedance25FlashProviderAvailable(provider) ||
-				!TokonSeedreamProviderAvailable(model, provider) {
+				!TokonSeedreamProviderAvailable(model, provider) || !TokonHappyWanProviderAvailable(model, provider) {
 				continue
 			}
 		}

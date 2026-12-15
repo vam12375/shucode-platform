@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -173,6 +174,18 @@ func (p Provider) SubmitWithReference(ctx context.Context, m Model, b Brief, s S
 }
 
 func (p Provider) SubmitWithReferenceImages(ctx context.Context, m Model, b Brief, s ShotPlan, images []string, referenceVideo string, referenceAudio ...string) (string, error) {
+	if p.Adapter == tokonHappyWanAdapter {
+		r := CanvasRequest{Kind: "video", ReferenceMode: b.ReferenceMode, Prompt: s.Prompt, Resolution: b.Resolution, AspectRatio: b.AspectRatio, Duration: s.Duration}
+		var videos []string
+		if referenceVideo != "" {
+			videos = []string{referenceVideo}
+			r.ReferenceMode = "multimodal"
+		}
+		if len(referenceAudio) == 1 && referenceAudio[0] == "" {
+			referenceAudio = nil
+		}
+		return p.submitTokonHappyWan(ctx, m, r, images, videos, referenceAudio)
+	}
 	missingImage := "first_frame_required"
 	if b.ReferenceMode == "multimodal" {
 		missingImage = "reference_images_required"
@@ -233,11 +246,13 @@ func (p Provider) SubmitWithReferenceImages(ctx context.Context, m Model, b Brie
 }
 
 type ProviderResult struct {
-	Status        string                `json:"status"`
-	BillingStatus string                `json:"billingStatus,omitempty"`
-	Duration      int64                 `json:"-"`
-	Error         providerErrorResponse `json:"error"`
-	Content       struct {
+	Status              string                `json:"status"`
+	BillingStatus       string                `json:"billingStatus,omitempty"`
+	Duration            int64                 `json:"-"`
+	InputVideoDuration  json.RawMessage       `json:"-"`
+	OutputVideoDuration json.RawMessage       `json:"-"`
+	Error               providerErrorResponse `json:"error"`
+	Content             struct {
 		VideoURL     string `json:"video_url"`
 		LastFrameURL string `json:"last_frame_url"`
 	} `json:"content"`
@@ -253,6 +268,9 @@ func (p Provider) Query(ctx context.Context, id string) (ProviderResult, error) 
 	var out ProviderResult
 	if p.Adapter == "toapis" {
 		return p.queryToAPIs(ctx, id)
+	}
+	if p.Adapter == tokonHappyWanAdapter {
+		return p.queryTokonHappyWan(ctx, id)
 	}
 	if p.Adapter != "" && p.Adapter != "ark" && p.Adapter != tokenEasyAdapter {
 		return out, ErrInvalid
@@ -270,9 +288,15 @@ func (p Provider) Query(ctx context.Context, id string) (ProviderResult, error) 
 	}
 	diagnostic, e := p.requestDiagnostic(ctx, "GET", path+id, nil, &task)
 	out = task.ProviderResult
-	// 计量字段无效时仍保留成功状态和下载地址，供人工核对实际输出秒数。
-	if len(task.Duration) > 0 {
-		_ = json.Unmarshal(task.Duration, &out.Duration)
+	// 同一整秒值可能以数字、字符串或带零小数返回。不能截断非整数，也不能因计量字段异常丢弃原成片。
+	var duration json.Number
+	if json.Unmarshal(task.Duration, &duration) == nil {
+		whole, fraction, _ := strings.Cut(duration.String(), ".")
+		if strings.Trim(fraction, "0") == "" {
+			if seconds, err := strconv.ParseInt(whole, 10, 64); err == nil {
+				out.Duration = seconds
+			}
+		}
 	}
 	out.Error.Diagnostic = diagnostic
 	return out, e
@@ -304,6 +328,9 @@ func (p Provider) CanvasImage(ctx context.Context, m Model, r CanvasRequest, ima
 	return out.Data[0].URL, nil
 }
 func (p Provider) CanvasVideo(ctx context.Context, m Model, r CanvasRequest, images []string, referenceVideos ...string) (string, error) {
+	if p.Adapter == tokonHappyWanAdapter {
+		return p.submitTokonHappyWan(ctx, m, r, images, referenceVideos, nil)
+	}
 	if err := validateCanvasOptions(m, r); err != nil {
 		return "", err
 	}

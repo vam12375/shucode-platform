@@ -10,15 +10,43 @@ import (
 	"time"
 )
 
-func (s *Service) step(ctx context.Context, p *Project) error {
-	directRequest, isDirect := directGenerationRequest(*p)
-	index := -1
-	for i, shot := range p.Shots {
-		if shot.Status != "succeeded" {
-			index = i
-			break
+func (p *Project) workerShotIndex() int {
+	for i := range p.Shots {
+		if p.Shots[i].Status != "succeeded" {
+			return i
 		}
 	}
+	return -1
+}
+
+// 串行执行只看当前镜头。普通视频不受 MAGI 的限频字段约束，已持久化的结果链接可直接下载。
+func (p *Project) workerQueryAt() time.Time {
+	i := p.workerShotIndex()
+	if i < 0 {
+		return time.Time{}
+	}
+	shot := &p.Shots[i]
+	switch shot.Status {
+	case "image_running":
+		return shot.ImageNextQueryAt
+	case "video_running", "video_ready":
+		if shot.VideoNextQueryAt.IsZero() || (shot.Status == "video_ready" && shot.ResultURL != "") {
+			return time.Time{}
+		}
+		modelID := p.Brief.VideoModel
+		if request, direct := directGenerationRequest(*p); direct {
+			modelID = request.ModelID
+		}
+		if model, err := FindModel(p.Models, modelID, "video"); err == nil && isToAPIsMagi(model) {
+			return shot.VideoNextQueryAt
+		}
+	}
+	return time.Time{}
+}
+
+func (s *Service) step(ctx context.Context, p *Project) error {
+	directRequest, isDirect := directGenerationRequest(*p)
+	index := p.workerShotIndex()
 	if index < 0 {
 		if p.CancelRequested {
 			_, e := s.workerUpdate(ctx, p, func(v *Project) { v.Status = "cancelled" })
@@ -36,7 +64,8 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return s.compose(ctx, p)
 	}
 	shot := p.Shots[index]
-	if !p.CancelRequested && (shot.Status == "pending" || shot.Status == "image_ready") {
+	needsSubmission := shot.Status == "pending" || shot.Status == "image_ready"
+	if !p.CancelRequested && needsSubmission {
 		if p.Plan != nil {
 			// 历史项目仍可读取；只有新的付费提交才复验全部选图的实际输入覆盖。
 			if err := validateSelectedImageUsage(p.Brief, *p.Plan); err != nil {
@@ -84,7 +113,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		tokonSeconds := model.IsTokonSeedance25Flash() && usesVerifiedVideoOutputSeconds(model)
 		outputSeconds := saved.ProviderOutputSeconds
 		if videoID == "" {
-			a, err := s.storeVideoOutput(ctx, p.TeamID, rawURL, saved.VideoTaskID, model)
+			a, metadata, err := s.storeVideoOutput(ctx, p.TeamID, rawURL, saved.VideoTaskID, model)
 			if err != nil {
 				if update(func(v *Shot) { v.Status = "video_ready"; v.Error = "result_download_failed" }) == nil {
 					return ErrConflict
@@ -94,7 +123,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			videoID = a.ID
 			if tokonSeconds && outputSeconds == 0 {
 				// Tokon 的成功响应可能缺少有效 duration；用同一任务归档成片的实测时长核定用量。
-				outputSeconds = measuredTokonOutputSeconds(model, a.DurationSeconds)
+				outputSeconds = measuredTokonOutputSeconds(model, saved.Plan.Duration, metadata)
 			}
 			// 视频先落盘并持久化身份；尾帧网络失败重放只下载尾帧，不重复下载或提交视频。
 			if update(func(v *Shot) {
@@ -113,7 +142,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				})
 				return err
 			}
-			tail, err := s.storeOutput(ctx, p.TeamID, saved.LastFrameResultURL, "image", s.Blobs.Client.Do)
+			tail, err := s.storeImageOutput(ctx, p.TeamID, saved.LastFrameResultURL)
 			if err != nil {
 				if update(func(v *Shot) { v.Status = "video_ready"; v.Error = "last_frame_download_failed" }) == nil {
 					return ErrConflict
@@ -122,7 +151,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}
 			tailID = tail.ID
 		}
-		if tokonSeconds && outputSeconds == 0 {
+		if tokonSeconds && outputSeconds == 0 || model.IsTokonHappyWan() && !validHappyWanUsage(*p, model, saved.ProviderInputMilliseconds, saved.ProviderOutputMilliseconds) {
 			_, err := s.workerUpdate(ctx, p, func(v *Project) {
 				v.Status, v.Error = "reconciliation_required", "provider_usage_missing"
 				shot := &v.Shots[index]
@@ -144,7 +173,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		}
 		return nil
 	}
-	if p.CancelRequested && (shot.Status == "pending" || shot.Status == "image_ready" || shot.Status == "failed") {
+	if p.CancelRequested && (needsSubmission || shot.Status == "failed") {
 		if shot.ReservationID != "" {
 			if e := s.Repo.Store.ReleaseReservationByID(ctx, shot.ReservationID, time.Now()); e != nil {
 				return e
@@ -156,7 +185,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		})
 		return e
 	}
-	if shot.Status == "image_submitting" || shot.Status == "video_submitting" {
+	if shot.Status == "image_submitting" || shot.Status == "video_submitting" || shot.Status == "audio_submitting" {
 		_, e := s.workerUpdate(ctx, p, func(v *Project) {
 			v.Status = "reconciliation_required"
 			v.Error = "provider_submission_unknown"
@@ -190,7 +219,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		modelID = directRequest.ModelID
 	}
 	globalReferences := p.Canvas == nil && p.Brief.ReferenceMode == "multimodal"
-	if !isDirect && (shot.Status == "pending" || shot.Status == "image_ready") && ((kind == "image" && modelID == "") || (kind == "video" && shot.Plan.AssetID == "" && shot.ImageAssetID == "" && !globalReferences)) {
+	if !isDirect && needsSubmission && ((kind == "image" && modelID == "") || (kind == "video" && shot.Plan.AssetID == "" && shot.ImageAssetID == "" && !globalReferences)) {
 		// 旧快照可能绕过新计划校验；缺首帧必须在准入前失败，不能发送空图后误判为未知受理。
 		if shot.ReservationID != "" {
 			if e := s.Repo.Store.ReleaseReservationByID(ctx, shot.ReservationID, time.Now()); e != nil {
@@ -215,7 +244,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return e
 	}
 	submissionPlan := shot.Plan
-	if kind == "video" && (shot.Status == "pending" || shot.Status == "image_ready") {
+	if kind == "video" && needsSubmission {
 		if err := validateBriefReferenceMode(p.Brief); err != nil {
 			return s.failVideoReference(ctx, p, index, shot, "provider_input_unsupported")
 		}
@@ -249,7 +278,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return s.failVideoReference(ctx, p, index, shot, "provider_input_unsupported")
 		}
 	}
-	if kind == "video" && m.Adapter == "toapis" && !isCanvasMultimodal(p) && (shot.Status == "pending" || shot.Status == "image_ready") {
+	if kind == "video" && m.Adapter == "toapis" && !isCanvasMultimodal(p) && needsSubmission {
 		resolution, ratio, images := p.Brief.Resolution, p.Brief.AspectRatio, 1
 		if isDirect {
 			resolution, ratio, images = directRequest.Resolution, directRequest.AspectRatio, len(directRequest.AssetIDs)
@@ -266,8 +295,8 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return s.failVideoReference(ctx, p, index, shot, "provider_input_unsupported")
 		}
 	}
-	if isCanvasMultimodal(p) && (shot.Status == "pending" || shot.Status == "image_ready") {
-		check := *p.Canvas
+	if isCanvasMultimodal(p) && needsSubmission {
+		check := directRequest
 		check.VideoReferences = append([]CanvasVideoReference{}, check.VideoReferences...)
 		for i := range check.VideoReferences {
 			if check.VideoReferences[i].StartSeconds != nil && i < len(shot.CanvasVideoAssetIDs) {
@@ -279,7 +308,9 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		}
 	}
 	var referenceVideoURL, referenceAudioURL string
-	if videoReferenceRequested(p) && !isCanvasMultimodal(p) {
+	// 生图和生成视频前都要复验原片、片段及绑定音频。受理后再读输入既重复探测和哈希，
+	// 也会因输入被删除而错误释放已受理身份，阻断原任务的查询、下载和结算。
+	if needsSubmission && videoReferenceRequested(p) && !isCanvasMultimodal(p) {
 		videoModelID := p.Brief.VideoModel
 		if isDirect {
 			videoModelID = directRequest.ModelID
@@ -310,7 +341,10 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			referenceAudioURL = audio.URL
 		}
 	}
-	if shot.Status == "image_saved" || shot.Status == "video_saved" {
+	if shot.Status == "audio_generated" {
+		return s.saveBatchAudio(ctx, p, index, shot)
+	}
+	if shot.Status == "image_saved" || shot.Status == "video_saved" || shot.Status == "audio_saved" {
 		usage := s.usage(p, shot, m)
 		if e = s.Repo.Store.SettleReservation(ctx, shot.ReservationID, usage); e != nil {
 			return e
@@ -338,7 +372,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return s.saveSeedreamImageOutputs(ctx, p, index, shot)
 		}
 		// 生图返回 URL 已代表供应商完成；下载失败仅重试落盘，成功保存后再结算，不能重复生成。
-		a, err := s.storeOutput(ctx, p.TeamID, shot.ResultURL, "image", s.Blobs.Client.Do)
+		a, err := s.storeImageOutput(ctx, p.TeamID, shot.ResultURL)
 		if err != nil {
 			if update(func(v *Shot) { v.Error = "result_download_failed" }) == nil {
 				return ErrConflict
@@ -465,6 +499,10 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 				v.LastFrameResultURL = result.Content.LastFrameURL
 				v.UsagePending = tokenBilling && tokens <= 0
 				v.ProviderUsageTokens = tokens
+				if m.IsTokonHappyWan() {
+					v.ProviderInputMilliseconds = tokonHappyWanMilliseconds(result.InputVideoDuration)
+					v.ProviderOutputMilliseconds = tokonHappyWanMilliseconds(result.OutputVideoDuration)
+				}
 				if outputSeconds > 0 {
 					v.ProviderOutputSeconds = outputSeconds
 				}
@@ -484,7 +522,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return nil
 		}
 	}
-	if shot.Status != "pending" && shot.Status != "image_ready" {
+	if !needsSubmission {
 		return fmt.Errorf("invalid_shot_state")
 	}
 	imageID := shot.Plan.AssetID
@@ -579,6 +617,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		}
 	}
 	amount := m.PriceMicro
+
 	if seedream55Model(m) {
 		request := directRequest
 		inputs := len(request.AssetIDs)
@@ -604,6 +643,16 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			}
 			amount = mediaVideoReferenceQuoteMicro(videoModel, videoModel.VideoReference, resolution, aspectRatio, shot.Plan.Duration)
 		}
+	}
+	if p.isQuotedGeneration() {
+		// 批次上限在受理时根据实际参考图数量确定，不能套用旧型号按允许最大图数计算的目录基础价。
+		if kind == "audio" || pricedSeedreamImage(m) {
+			amount = shot.QuoteMicro
+		}
+		if amount <= 0 || amount > shot.QuoteMicro {
+			return s.failVideoReference(ctx, p, index, shot, "generation_quote_changed")
+		}
+		amount = shot.QuoteMicro
 	}
 	if shot.ReservationID == "" {
 		shot.ReservationID = uuid.NewString()
@@ -660,6 +709,9 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			v.Shots[index].clearPending()
 		})
 		return e
+	}
+	if kind == "audio" && p.isQuotedGeneration() {
+		return s.submitBatchAudio(ctx, p, index, shot, m, provider)
 	}
 	if kind == "image" {
 		var submission ProviderImageSubmission
@@ -747,19 +799,6 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 	return nil
 }
 
-func measuredTokonOutputSeconds(model Model, duration float64) int64 {
-	if !finitePositive(duration) {
-		return 0
-	}
-	seconds := math.Round(duration)
-	minimum, maximum, ok := SeedanceDurationRange(model)
-	// Tokon 的整秒成片可能带亚秒封装尾差；只在 100ms 内归到相邻整秒。
-	if !ok || seconds < float64(minimum) || seconds > float64(maximum) || math.Abs(duration-seconds) > 0.1 {
-		return 0
-	}
-	return int64(seconds)
-}
-
 func resultUsageTokens(result ProviderResult, totalOnly bool) int64 {
 	if totalOnly {
 		return result.Usage.TotalTokens
@@ -844,6 +883,11 @@ func (s *Service) unknown(ctx context.Context, p *Project, i int) error {
 
 // 上游明确拒绝才关闭身份；超时与 5xx 无法证明未受理，保留身份与锁价核对但不占余额。
 func (s *Service) submissionFailure(ctx context.Context, p *Project, index int, shot Shot, cause error) error {
+	// 音频原先沿用了视频阶段名，导致运维无法区分同步音频与视频提交异常。
+	stage := "video_submit"
+	if shot.Stage == "image" || shot.Stage == "audio" {
+		stage = shot.Stage + "_submit"
+	}
 	switch cause.Error() {
 	case "provider_http_400", "provider_http_401", "provider_http_402", "provider_http_403", "provider_http_404", "provider_http_413", "provider_http_422", "provider_http_429":
 		if e := s.Repo.Store.ReleaseReservationByID(ctx, shot.ReservationID, time.Now()); e != nil {
@@ -854,10 +898,6 @@ func (s *Service) submissionFailure(ctx context.Context, p *Project, index int, 
 			ss.Status = "failed"
 			ss.Error = "provider_rejected"
 			ss.ProviderError = providerErrorFrom(cause)
-			stage := "video_submit"
-			if shot.Stage == "image" {
-				stage = "image_submit"
-			}
 			recordProviderDiagnostic(v, index, stage, providerDiagnosticFrom(cause))
 			ss.clearPending()
 		})
@@ -866,15 +906,12 @@ func (s *Service) submissionFailure(ctx context.Context, p *Project, index int, 
 	_, err := s.workerUpdate(ctx, p, func(v *Project) {
 		v.Status, v.Error = "reconciliation_required", "provider_submission_unknown"
 		v.Shots[index].Status = "reconciliation_required"
-		stage := "video_submit"
-		if shot.Stage == "image" {
-			stage = "image_submit"
-		}
 		recordProviderDiagnostic(v, index, stage, providerDiagnosticFrom(cause))
 	})
 	return err
 }
 
 func isCanvasMultimodal(p *Project) bool {
-	return p.Canvas != nil && p.Canvas.ReferenceMode == "multimodal"
+	request, direct := directGenerationRequest(*p)
+	return direct && request.ReferenceMode == "multimodal"
 }

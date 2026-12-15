@@ -171,7 +171,9 @@ func NormalizeSeedanceDuration(m Model) Model {
 
 type VideoReferenceCapability struct {
 	MaxDurationSeconds int `json:"maxDurationSeconds"`
-	MaxImages          int `json:"maxImages"`
+	// InputSecondPricing charges HappyWan reference-video seconds separately from generated seconds.
+	InputSecondPricing bool `json:"inputSecondPricing,omitempty"`
+	MaxImages          int  `json:"maxImages"`
 	// MaxSegments 是独立复刻允许的平台执行段数；0 与 1 都保持旧版单整片语义。
 	MaxSegments int `json:"maxSegments,omitempty"`
 	// MaxAudioSeconds 是参考音频单段上限；0 表示该型号不接受参考音频。
@@ -437,6 +439,8 @@ type Analysis struct {
 	WorkspaceIdentity string `json:"workspaceIdentity,omitempty"`
 }
 type Shot struct {
+	AudioDurationMS        int64          `json:"audioDurationMs,omitempty"`
+	AudioRequestID         string         `json:"audioRequestId,omitempty"`
 	ImageOutputs           []ImageOutput  `json:"imageOutputs,omitempty"`
 	ImageInputCount        *int           `json:"imageInputCount,omitempty"`
 	ImageChargeMicro       int64          `json:"imageChargeMicro,omitempty"`
@@ -471,26 +475,29 @@ type Shot struct {
 	UsagePending        bool  `json:"usagePending,omitempty"`
 	ProviderUsageTokens int64 `json:"providerUsageTokens,omitempty"`
 	// 按秒模型（如 ToAPIs MAGI-2）按上游终态返回的实际输出秒数结算。
-	ProviderOutputSeconds    int64 `json:"providerOutputSeconds,omitempty"`
-	TokenChargeMicro         int64 `json:"tokenChargeMicro,omitempty"`
-	TokenRateMicroPerMillion int64 `json:"tokenRateMicroPerMillion,omitempty"`
-	TokenCostMicroPerMillion int64 `json:"tokenCostMicroPerMillion,omitempty"`
+	ProviderOutputSeconds      int64 `json:"providerOutputSeconds,omitempty"`
+	ProviderInputMilliseconds  int64 `json:"providerInputMilliseconds,omitempty"`
+	ProviderOutputMilliseconds int64 `json:"providerOutputMilliseconds,omitempty"`
+	TokenChargeMicro           int64 `json:"tokenChargeMicro,omitempty"`
+	TokenRateMicroPerMillion   int64 `json:"tokenRateMicroPerMillion,omitempty"`
+	TokenCostMicroPerMillion   int64 `json:"tokenCostMicroPerMillion,omitempty"`
 }
 
 // AgentGenerationRequest 是 Agent 媒体入口的独立不可变快照；entry=canvas 时受画布策略约束。
 type AgentGenerationRequest struct {
-	RequestID          string   `json:"requestId"`
-	Entry              string   `json:"entry,omitempty"`
-	Intent             string   `json:"intent"`
-	Kind               string   `json:"kind"`
-	Prompt             string   `json:"prompt"`
-	AssetIDs           []string `json:"assetIds"`
-	ModelID            string   `json:"modelId"`
-	Resolution         string   `json:"resolution"`
-	AspectRatio        string   `json:"aspectRatio"`
-	Duration           int      `json:"duration"`
-	Count              int      `json:"count"`
-	ExpectedQuoteMicro int64    `json:"expectedQuoteMicro"`
+	AudioConfig        *SeedAudioConfig `json:"audioConfig,omitempty"`
+	RequestID          string           `json:"requestId"`
+	Entry              string           `json:"entry,omitempty"`
+	Intent             string           `json:"intent"`
+	Kind               string           `json:"kind"`
+	Prompt             string           `json:"prompt"`
+	AssetIDs           []string         `json:"assetIds"`
+	ModelID            string           `json:"modelId"`
+	Resolution         string           `json:"resolution"`
+	AspectRatio        string           `json:"aspectRatio"`
+	Duration           int              `json:"duration"`
+	Count              int              `json:"count"`
+	ExpectedQuoteMicro int64            `json:"expectedQuoteMicro"`
 }
 
 type Project struct {
@@ -623,7 +630,11 @@ func directGenerationRequest(p Project) (CanvasRequest, bool) {
 	}
 	if p.Agent != nil {
 		r := p.Agent
-		return CanvasRequest{Kind: r.Kind, ModelID: r.ModelID, Prompt: r.Prompt, AssetIDs: slices.Clone(r.AssetIDs), Resolution: r.Resolution, AspectRatio: r.AspectRatio, Duration: r.Duration, Count: r.Count, ExpectedQuoteMicro: r.ExpectedQuoteMicro}, true
+		mode := ""
+		if r.Entry == "batch" && r.Kind == "video" && len(r.AssetIDs) > 0 {
+			mode = "multimodal"
+		}
+		return CanvasRequest{ReferenceMode: mode, Kind: r.Kind, ModelID: r.ModelID, Prompt: r.Prompt, AssetIDs: slices.Clone(r.AssetIDs), Resolution: r.Resolution, AspectRatio: r.AspectRatio, Duration: r.Duration, Count: r.Count, ExpectedQuoteMicro: r.ExpectedQuoteMicro}, true
 	}
 	return CanvasRequest{}, false
 }
@@ -652,6 +663,8 @@ func (s *Shot) clearPending() {
 	s.ProviderID = ""
 	s.ProviderUsageTokens = 0
 	s.ProviderOutputSeconds = 0
+	s.ProviderInputMilliseconds = 0
+	s.ProviderOutputMilliseconds = 0
 	s.TokenChargeMicro = 0
 	s.TokenRateMicroPerMillion = 0
 	s.TokenCostMicroPerMillion = 0

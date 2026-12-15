@@ -1,0 +1,191 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/vam12375/shucode-platform/server/internal/store"
+)
+
+func TestTokonHappyWanWorkerArchivesAndSettlesInputAndOutputMilliseconds(t *testing.T) {
+	for _, completeUsage := range []bool{true, false} {
+		t.Run(fmt.Sprintf("upstream_usage_complete_%t", completeUsage), func(t *testing.T) {
+			f := setup(t)
+			ctx := t.Context()
+			const base = "https://tokon.tech"
+			const taskID = "task-happywan-worker"
+			const queryPath = base + "/api/v3/contents/generations/tasks/" + taskID
+			const resultURL = base + "/v1/videos/" + taskID + "/content"
+			const key = "happywan-eight-fixture"
+			const inputMilliseconds, outputMilliseconds = 2_375, 7_250
+			provider, err := f.s.Repo.Store.CreateUpstreamProvider(ctx, store.CreateUpstreamProviderInput{
+				Name: tokonHappyWanEightGroup, BaseURL: base, Protocol: store.ProtocolOpenAIChatCompletions,
+				APIKeyCiphertext: "fixture-encrypted",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := Model{
+				ID: "tokon-happywan-8-720p", Name: "HappyWan 八折", Kind: "video", Adapter: tokonHappyWanAdapter,
+				ProviderID: provider.ID, UpstreamModel: tokonHappyWanModel, Resolutions: []string{"720p"},
+				MinDuration: 2, MaxDuration: 45, PriceMicro: 300_000, CostMicro: 240_000,
+				PriceVersion: "fixture", BillingUnit: BillingUnitSecond,
+				VideoReference: &VideoReferenceCapability{
+					MaxDurationSeconds: 45, MaxImages: 50, MaxAudioSeconds: 45, InputSecondPricing: true,
+					PriceMicro: 150_000, CostMicro: 120_000,
+				},
+			}
+			if err := ValidateModels([]Model{model}); err != nil {
+				t.Fatal(err)
+			}
+			catalog, err := json.Marshal([]Model{model})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.Repo.Store.SetConfigValue(ctx, ConfigKey, catalog); err != nil {
+				t.Fatal(err)
+			}
+			video, err := os.ReadFile("testdata/blue.mp4")
+			if err != nil {
+				t.Fatal(err)
+			}
+			asset := Asset{
+				ID: uuid.NewString(), Name: "reference.mp4", Kind: "video", Mime: "video/mp4",
+				DurationSeconds: 2.375, Size: int64(len(video)), Width: 1280, Height: 720,
+			}
+			assetPath := f.s.Blobs.Path(f.team, asset.ID)
+			if err := os.MkdirAll(filepath.Dir(assetPath), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(assetPath, video, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.Repo.AddAsset(ctx, f.team, asset); err != nil {
+				t.Fatal(err)
+			}
+			f.s.ReferenceProbe = func(_ context.Context, path string) (ReferenceMetadata, error) {
+				data, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(data, video) {
+					t.Fatalf("probe did not receive the archived result: %v", err)
+				}
+				return ReferenceMetadata{DurationSeconds: 7.25, Width: 1280, Height: 720}, nil
+			}
+			var submits, polls, downloads int
+			client := &http.Client{Transport: referenceTransport(func(r *http.Request) (*http.Response, error) {
+				if got := r.Header.Get("Authorization"); got != "Bearer "+key {
+					t.Fatalf("unexpected HappyWan authorization %q", got)
+				}
+				response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+				switch r.Method + " " + r.URL.String() {
+				case "POST " + base + "/api/v3/contents/generations/tasks":
+					submits++
+					var body struct {
+						Duration int `json:"duration"`
+						Content  []struct {
+							Role     string               `json:"role"`
+							VideoURL struct{ URL string } `json:"video_url"`
+						} `json:"content"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Duration != 8 || len(body.Content) != 2 ||
+						body.Content[1].Role != "reference_video" || !strings.Contains(body.Content[1].VideoURL.URL, "/"+asset.ID+"?") {
+						t.Fatalf("unexpected HappyWan submission: %+v, %v", body, err)
+					}
+					response.Body = io.NopCloser(strings.NewReader(`{"id":"` + taskID + `"}`))
+				case "GET " + queryPath:
+					polls++
+					usage := `{"output_video_duration":7.25}`
+					if completeUsage {
+						usage = `{"input_video_duration":2.375,"output_video_duration":7.25}`
+					}
+					response.Body = io.NopCloser(strings.NewReader(`{"status":"succeeded","usage":` + usage + `}`))
+				case "GET " + resultURL:
+					downloads++
+					response.Header.Set("Content-Type", "video/mp4")
+					response.Body = io.NopCloser(bytes.NewReader(video))
+				default:
+					return nil, fmt.Errorf("unexpected upstream request %s %s", r.Method, r.URL)
+				}
+				return response, nil
+			})}
+			f.s.Provider = func(_ context.Context, frozen Model) (Provider, error) {
+				if frozen.ProviderID != provider.ID {
+					return Provider{}, fmt.Errorf("unexpected frozen channel %s", frozen.ProviderID)
+				}
+				return Provider{BaseURL: base, Adapter: tokonHappyWanAdapter, Key: key, Client: client}, nil
+			}
+			request := CanvasRequest{
+				Kind: "video", ModelID: model.ID, ReferenceMode: "multimodal", Prompt: "match the reference movement",
+				VideoReferences: []CanvasVideoReference{{AssetID: asset.ID}}, Resolution: "720p", AspectRatio: "16:9",
+				Duration: 8, Count: 1, ExpectedQuoteMicro: 8*300_000 + 45*150_000,
+				BoardID: "board", NodeID: "node", WorkspacePath: "/fixture",
+			}
+			project, err := f.s.CreateCanvas(ctx, f.team, f.user, "", uuid.NewString(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.s.Tick(ctx)
+			project = current(t, f, project)
+			reservationID := project.Shots[0].ReservationID
+			if reservationID == "" || project.Shots[0].VideoTaskID != taskID || submits != 1 || polls != 0 {
+				t.Fatalf("generation did not persist original task and reservation: submits=%d polls=%d", submits, polls)
+			}
+			for range 5 {
+				f.s.Tick(ctx)
+			}
+			project = current(t, f, project)
+			shot := project.Shots[0]
+			if shot.OutputAssetID == "" || shot.VideoTaskID != taskID || submits != 1 || polls != 1 || downloads != 1 {
+				t.Fatalf("generation did not archive exactly one original video: %+v, submits=%d polls=%d downloads=%d", shot, submits, polls, downloads)
+			}
+			if !completeUsage {
+				if project.Status != "reconciliation_required" || shot.Error != "provider_usage_missing" || project.ChargedMicro != 0 {
+					t.Fatalf("missing usage must preserve the asset without settlement: status=%s, error=%s, charged=%d", project.Status, shot.Error, project.ChargedMicro)
+				}
+				rows, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team})
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("incomplete provider usage affected the ledger: rows=%d, err=%v", len(rows), err)
+				}
+				input := int64(inputMilliseconds)
+				review := Reconciliation{Version: project.Version, Outcome: "video_usage", Reason: "verified provider duration", InputMilliseconds: &input, OutputMilliseconds: outputMilliseconds}
+				changedEvidence := review
+				changedEvidence.OutputMilliseconds++
+				if _, err := f.s.Reconcile(ctx, f.team, project.ID, changedEvidence); !errors.Is(err, ErrConflict) {
+					t.Fatalf("changing verified output returned %v", err)
+				}
+				if _, err := f.s.Reconcile(ctx, f.team, project.ID, review); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 5 {
+				f.s.Tick(ctx)
+			}
+			project = current(t, f, project)
+			const wantSale = 2_531_250
+			const wantCost = 2_025_000
+			if project.Status != "completed" || project.OutputAssetID != shot.OutputAssetID || project.ChargedMicro != wantSale || submits != 1 || polls != 1 || downloads != 1 {
+				t.Fatalf("unexpected completion: status=%s charged=%d, submits=%d polls=%d downloads=%d", project.Status, project.ChargedMicro, submits, polls, downloads)
+			}
+			rows, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team})
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("want one settlement, got %d, %v", len(rows), err)
+			}
+			row := rows[0]
+			snapshot := row.PriceSnapshot
+			if row.RequestID != "media:"+reservationID || row.CreditsMicro != wantSale || snapshot == nil ||
+				snapshot.Sale.InputMilliseconds != inputMilliseconds || snapshot.Sale.OutputMilliseconds != outputMilliseconds ||
+				snapshot.Cost.EstimatedMicro == nil || *snapshot.Cost.EstimatedMicro != wantCost {
+				t.Fatalf("wrong HappyWan billing: %+v, pricing=%+v", row, snapshot)
+			}
+		})
+	}
+}

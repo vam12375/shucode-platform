@@ -41,7 +41,7 @@ func (s *Service) routedModel(ctx context.Context, p *Project, index int, shot S
 		if err != nil {
 			return Model{}, err
 		}
-		if provider == nil || !provider.Enabled || !TokonSeedreamProviderAvailable(model, provider) {
+		if provider == nil || !provider.Enabled || !TokonSeedreamProviderAvailable(model, provider) || !TokonHappyWanProviderAvailable(model, provider) {
 			continue
 		}
 		candidates = append(candidates, routepool.Candidate{ID: route.ProviderID, Priority: route.Priority, Weight: route.Weight})

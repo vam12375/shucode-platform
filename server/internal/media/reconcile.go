@@ -8,17 +8,20 @@ import (
 )
 
 type Reconciliation struct {
-	Version       int64  `json:"version"`
-	Shot          int    `json:"shot"`
-	Outcome       string `json:"outcome"`
-	Value         string `json:"value"`
-	Tokens        int64  `json:"tokens,omitempty"`
-	OutputSeconds int64  `json:"outputSeconds,omitempty"`
-	Reason        string `json:"reason"`
+	AudioDurationMS    int64  `json:"audioDurationMs,omitempty"`
+	Version            int64  `json:"version"`
+	Shot               int    `json:"shot"`
+	Outcome            string `json:"outcome"`
+	Value              string `json:"value"`
+	Tokens             int64  `json:"tokens,omitempty"`
+	OutputSeconds      int64  `json:"outputSeconds,omitempty"`
+	InputMilliseconds  *int64 `json:"inputMilliseconds,omitempty"`
+	OutputMilliseconds int64  `json:"outputMilliseconds,omitempty"`
+	Reason             string `json:"reason"`
 }
 
 func usesVerifiedVideoOutputSeconds(m Model) bool {
-	return isToAPIsMagi(m) || m.IsTokonSeedance25Flash() && m.EffectiveBillingUnit() == BillingUnitSecond
+	return isToAPIsMagi(m) || m.IsTokonHappyWan() || m.IsTokonSeedance25Flash() && m.EffectiveBillingUnit() == BillingUnitSecond
 }
 
 func validVerifiedVideoOutputSeconds(m Model, seconds int64) bool {
@@ -70,6 +73,27 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 		}
 		switch r.Outcome {
 		case "not_accepted":
+			// 即便同步回执缺少请求 ID，已返回的原件或计量也不能按未受理零扣关闭。
+			if shot.Stage == "audio" && (shot.AudioRequestID != "" || shot.AudioDurationMS > 0 || shot.ResultURL != "") {
+				return ErrConflict
+			}
+		case "audio_result":
+			if shot.Stage != "audio" || !p.isQuotedGeneration() || p.Agent.Kind != "audio" || shot.ReservationID == "" || r.AudioDurationMS <= 0 || r.AudioDurationMS > SeedAudioMaxDurationMS {
+				return ErrInvalid
+			}
+			// 换址只修复下载，不能改写之前已经确认的计费时长。
+			if shot.AudioDurationMS != 0 && shot.AudioDurationMS != r.AudioDurationMS {
+				return ErrConflict
+			}
+			if r.Value != "" {
+				shot.ResultURL = r.Value
+			}
+			if !ValidURL(shot.ResultURL) {
+				return ErrInvalid
+			}
+			shot.Status, shot.Error, shot.AudioDurationMS = "audio_generated", "", r.AudioDurationMS
+			p.Status, p.Error = "queued", ""
+			return nil
 		case "video_task":
 			if shot.Stage != "video" || r.Value == "" || len(r.Value) > 300 || strings.ContainsAny(r.Value, "/?#") || r.Tokens < 0 {
 				return ErrInvalid
@@ -79,6 +103,20 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 				return ErrInvalid
 			}
 			if verifiedOutputSeconds {
+				if model.IsTokonHappyWan() {
+					if shot.Error != "provider_usage_missing" || shot.ReservationID == "" || !ValidURL(shot.ResultURL) ||
+						r.InputMilliseconds == nil || !validHappyWanUsage(*p, model, *r.InputMilliseconds, r.OutputMilliseconds) ||
+						r.OutputSeconds != 0 || r.Tokens != 0 {
+						return ErrInvalid
+					}
+					if shot.ProviderInputMilliseconds != 0 && shot.ProviderInputMilliseconds != *r.InputMilliseconds ||
+						shot.ProviderOutputMilliseconds != 0 && shot.ProviderOutputMilliseconds != r.OutputMilliseconds {
+						return ErrConflict
+					}
+					shot.ProviderInputMilliseconds, shot.ProviderOutputMilliseconds = *r.InputMilliseconds, r.OutputMilliseconds
+					shot.Status, shot.Error, p.Status, p.Error = "video_ready", "", "queued", ""
+					return nil
+				}
 				if shot.Error != "provider_usage_missing" || shot.ReservationID == "" || !ValidURL(shot.ResultURL) ||
 					!validVerifiedVideoOutputSeconds(model, r.OutputSeconds) || r.Tokens != 0 {
 					return ErrInvalid
@@ -121,6 +159,9 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 		return nil, err
 	}
 	shot := p.Shots[r.Shot]
+	if r.Outcome == "audio_result" {
+		return p, nil
+	}
 	if r.Outcome == "video_usage" && (shot.Status == "video_ready" || p.Canvas != nil && shot.Status == "video_running") {
 		// 历史待交付结果已由 CAS 写入真实用量，worker 按原保存、结算流程继续。
 		return p, nil

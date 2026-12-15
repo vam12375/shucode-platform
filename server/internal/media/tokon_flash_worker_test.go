@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,16 +21,27 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 	for _, test := range []struct {
 		name, durationField string
 		measured            float64
+		videoSeconds        float64
 		seconds             int64
 		manual              bool
 		legacy              bool
+		archived            bool
 	}{
 		{name: "provider duration", durationField: `,"duration":4`, measured: 7, seconds: 4},
+		{name: "provider duration string", durationField: `,"duration":"30"`, seconds: 30},
+		{name: "provider whole decimal", durationField: `,"duration":30.0`, seconds: 30},
 		{name: "missing duration", measured: 6.98, seconds: 7},
 		{name: "out of range duration", durationField: `,"duration":31`, measured: 7, seconds: 7},
 		{name: "fractional duration", durationField: `,"duration":5.5`, measured: 7, seconds: 7},
 		{name: "unreadable duration", durationField: `,"duration":"unavailable"`, measured: 7, seconds: 7},
 		{name: "legacy reconciliation", measured: 30.08, seconds: 30, legacy: true},
+		{name: "30s container tail", measured: 30.217007, videoSeconds: 30.166667, seconds: 30},
+		{name: "30s fractional frames", measured: 30.166667, videoSeconds: 30.166667, seconds: 30},
+		{name: "long tail without video duration", measured: 30.217007, seconds: 30, manual: true},
+		{name: "30s short by one millisecond", measured: 29.999, seconds: 30},
+		{name: "30s excessive tail", measured: 30.51, seconds: 30, manual: true},
+		{name: "30s truncated output", measured: 29.6, seconds: 30, manual: true},
+		{name: "archived legacy reconciliation", measured: 30.217007, videoSeconds: 30.166667, seconds: 30, archived: true},
 		{name: "no valid evidence", measured: 31, seconds: 7, manual: true},
 		{name: "ambiguous measured duration", measured: 6.80, seconds: 7, manual: true},
 		{name: "probe failure", seconds: 7, manual: true},
@@ -56,7 +69,7 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 				if test.measured == 0 {
 					return ReferenceMetadata{}, errors.New("fixture probe failed")
 				}
-				return ReferenceMetadata{DurationSeconds: test.measured, Width: 1280, Height: 720}, nil
+				return ReferenceMetadata{DurationSeconds: test.measured, VideoDurationSeconds: test.videoSeconds, Width: 1280, Height: 720}, nil
 			}
 			model := Model{
 				ID: "tokon-seedance-2.5-flash-720p", Name: "Tokon Seedance 2.5 Flash", Kind: "video",
@@ -144,17 +157,52 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var originalVideo, originalTail string
+			if test.archived {
+				// 原片和尾帧已保存，旧版因封装尾差未能核定秒数。写回旧状态唤醒调度，
+				// 只允许用原素材补齐计量，不能重发任务或重新下载任一产物。
+				f.s.Tick(ctx) // 原片归档，首次下载尾帧失败
+				f.s.Tick(ctx) // 尾帧归档，尚未结算
+				project = current(t, f, project)
+				shot := project.Shots[0]
+				originalVideo, originalTail = shot.OutputAssetID, shot.LastFrameAssetID
+				if originalVideo == "" || originalTail == "" || shot.ReservationID != reservationID ||
+					shot.VideoTaskID != taskID || project.ChargedMicro != 0 || downloads != 1 || f.imageDownloads.Load() != 2 {
+					t.Fatal("legacy fixture must have both original assets and an unsettled task")
+				}
+				if usage, err := f.s.Repo.Store.ListUsage(ctx, store.UsageFilter{TeamID: f.team}); err != nil || len(usage) != 0 {
+					t.Fatalf("legacy fixture already settled: %d, %v", len(usage), err)
+				}
+				project, err = f.s.Mutate(ctx, f.team, project.ID, project.Version, func(p *Project) error {
+					p.Status, p.Error = "reconciliation_required", "provider_usage_missing"
+					p.Shots[0].Status, p.Shots[0].Error = p.Status, p.Error
+					p.Shots[0].ProviderOutputSeconds = 0
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			for range 7 {
 				f.s.Tick(ctx)
 			}
 			project = current(t, f, project)
 			archivedAssetID := project.Shots[0].OutputAssetID
+			if test.archived && (archivedAssetID != originalVideo || project.Shots[0].LastFrameAssetID != originalTail ||
+				project.Shots[0].VideoTaskID != taskID || project.Shots[0].Status != "succeeded") {
+				t.Fatalf("archived task failed to resume with the original results: %s", project.Shots[0].Status)
+			}
 			if archivedAssetID == "" || submits != 1 || polls != wantPolls || downloads != 1 || f.imageDownloads.Load() != 2 {
 				t.Fatalf("original result was not archived once with a tail retry: %s, submits=%d polls=%d downloads=%d tail attempts=%d",
 					project.Status, submits, polls, downloads, f.imageDownloads.Load())
 			}
 			if test.manual {
 				shot := project.Shots[0]
+				// 无法核实的归档不能反复争租、改版本，或因空转影响人工核对。
+				f.s.Tick(ctx)
+				if next := current(t, f, project); next.Version != project.Version {
+					t.Fatal("ambiguous duration caused a reconciliation loop")
+				}
 				if project.Status != "reconciliation_required" || shot.Error != "provider_usage_missing" ||
 					shot.ReservationID != reservationID || shot.VideoTaskID != taskID || shot.ResultURL != outputURL || shot.LastFrameResultURL != tailURL ||
 					project.ChargedMicro != 0 {
@@ -199,5 +247,62 @@ func TestTokonFlashWorkerSettlesVerifiedSeconds(t *testing.T) {
 				t.Fatalf("wrong verified-second usage: %+v, %v", usage, err)
 			}
 		})
+	}
+}
+
+func TestTokonFlashMeasuredDuration(t *testing.T) {
+	model := Model{Adapter: "ark", Kind: "video", UpstreamModel: tokonSeedance25FlashModel, BillingUnit: BillingUnitSecond}
+	for _, tc := range []struct {
+		container, video float64
+		requested        int
+		want             int64
+	}{
+		{30.217007, 30.166667, 30, 30},
+		{30.217007, 0, 30, 0},
+		{30.217007, 29.6, 30, 0},
+		{30.217007, 29, 30, 0},
+		{30.1, 30.1, 30, 30},
+		{30.25, 30.2, 30, 30},
+		{30.250001, 30.2, 30, 0},
+		{29.8, 29.8, 30, 0},
+		{7.2, 7.16, 30, 0},
+		{7.2, 7.16, 7, 7},
+		{7.01, 7, 30, 7},
+		{3, 3, 4, 0},
+		{31, 31, 30, 0},
+		{0, 0, 30, 0},
+	} {
+		meta := ReferenceMetadata{DurationSeconds: tc.container, VideoDurationSeconds: tc.video}
+		if got := measuredTokonOutputSeconds(model, tc.requested, meta); got != tc.want {
+			t.Errorf("requested=%d container=%f video=%f got %d want %d", tc.requested, tc.container, tc.video, got, tc.want)
+		}
+	}
+}
+
+func TestTokonFlashRealOutputTracks(t *testing.T) {
+	for _, binary := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(binary); err != nil {
+			t.Skipf("%s unavailable", binary)
+		}
+	}
+	// 24 fps 的 30 秒视频多出四帧，音轨更长。另造短片验证不会因相同音轨被判为 30 秒。
+	for _, tc := range []struct {
+		video string
+		want  int64
+	}{{"30.166666", 30}, {"29.6", 0}} {
+		path := filepath.Join(t.TempDir(), "output.mp4")
+		out, err := exec.CommandContext(t.Context(), "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=24:d="+tc.video,
+			"-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=30.217007", "-c:v", "mpeg4", "-c:a", "aac", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("fixture: %v %s", err, out)
+		}
+		meta, err := ProbeReference(t.Context(), path)
+		if err != nil || meta.DurationSeconds < 30.2 || meta.VideoDurationSeconds <= 0 || meta.VideoDurationSeconds >= meta.DurationSeconds {
+			t.Fatalf("unexpected track metadata: %+v, %v", meta, err)
+		}
+		model := Model{Adapter: "ark", Kind: "video", UpstreamModel: tokonSeedance25FlashModel, BillingUnit: BillingUnitSecond}
+		if got := measuredTokonOutputSeconds(model, 30, meta); got != tc.want {
+			t.Fatalf("metadata=%+v got %d want %d", meta, got, tc.want)
+		}
 	}
 }

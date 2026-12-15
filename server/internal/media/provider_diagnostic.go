@@ -104,7 +104,9 @@ func recordProviderDiagnostic(p *Project, index int, stage string, d ProviderDia
 		d.Attempt = shot.Attempt
 		d.TaskID = shot.VideoTaskID
 		d.ProviderID = shot.ProviderID
-		if strings.HasPrefix(stage, "image") || stage == "worker" && shot.Stage == "image" || p.Canvas != nil && p.Canvas.Kind == "image" {
+		if shot.Stage == "audio" || strings.HasPrefix(stage, "audio") {
+			d.Kind, d.TaskID = "audio", shot.AudioRequestID
+		} else if strings.HasPrefix(stage, "image") || stage == "worker" && shot.Stage == "image" || p.Canvas != nil && p.Canvas.Kind == "image" {
 			d.TaskID = shot.ImageTaskID
 			d.Kind = "image"
 		} else {
@@ -118,8 +120,8 @@ func recordProviderDiagnostic(p *Project, index int, stage string, d ProviderDia
 	if d.Kind == "image" {
 		d.ModelID = p.Brief.ImageModel
 	}
-	if p.Canvas != nil {
-		d.ModelID = p.Canvas.ModelID
+	if direct, ok := directGenerationRequest(*p); ok {
+		d.ModelID = direct.ModelID
 	}
 	for _, model := range p.Models {
 		if model.ID == d.ModelID {

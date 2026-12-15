@@ -50,7 +50,16 @@ func ValidateModels(models []Model) error {
 		unit := m.EffectiveBillingUnit()
 		ark25 := m.Adapter == "ark" && seedance25Model(m.UpstreamModel)
 		priceMissing := m.PriceMicro <= 0 && !(m.Kind == "video" && unit == BillingUnitToken && m.TokenPriceMicroPerMillion > 0)
-		if strings.TrimSpace(m.ID) == "" || strings.HasPrefix(m.ID, "mm_") || m.Name == "" || seen[m.ID] || m.ProviderID == "" || m.UpstreamModel == "" || (m.Adapter != "ark" && m.Adapter != "toapis" && m.Adapter != tokenEasyAdapter) || m.PriceVersion == "" || m.PriceMicro < 0 || priceMissing || m.PriceMicro > maxMediaUnitPriceMicro || m.CostMicro < 0 || m.CostMicro > maxMediaUnitPriceMicro {
+		if strings.TrimSpace(m.ID) == "" || strings.HasPrefix(m.ID, "mm_") || m.Name == "" || seen[m.ID] || m.ProviderID == "" || m.UpstreamModel == "" || m.PriceVersion == "" || m.PriceMicro < 0 || priceMissing || m.PriceMicro > maxMediaUnitPriceMicro || m.CostMicro < 0 || m.CostMicro > maxMediaUnitPriceMicro {
+			return ErrInvalid
+		}
+		switch m.Adapter {
+		case "ark", "toapis", tokenEasyAdapter:
+		case tokonHappyWanAdapter:
+			if !validTokonHappyWanModel(m) {
+				return ErrInvalid
+			}
+		default:
 			return ErrInvalid
 		}
 		if m.Kind == "image" && unit != "image" || m.Kind == "video" && unit != BillingUnitSecond && unit != BillingUnitRequest && unit != BillingUnitToken {
@@ -120,6 +129,9 @@ func ValidateModels(models []Model) error {
 		}
 		if m.VideoReference != nil {
 			c := m.VideoReference
+			if c.InputSecondPricing != m.IsTokonHappyWan() {
+				return ErrInvalid
+			}
 			// 2.5 参考输入最多 30 秒，不能沿用平台原片存储的 90 秒上限开放上游不支持的请求。
 			if ark25 && (c.MaxDurationSeconds < 2 || c.MaxDurationSeconds > maxCanvasReferenceSeconds) {
 				return ErrInvalid
@@ -127,6 +139,12 @@ func ValidateModels(models []Model) error {
 			maxReferenceImages := 8
 			if m.Adapter == "toapis" && (m.UpstreamModel == "kling-4.0" || toapisWanModel(m.UpstreamModel) || toapisMagiModel(m.UpstreamModel)) {
 				maxReferenceImages = 10
+			}
+			if m.IsTokonHappyWan() {
+				if c.MaxDurationSeconds < 2 || c.MaxDurationSeconds > tokonHappyWanMaxDuration || c.TokenPriceMicroPerMillion != 0 || c.TokenCostMicroPerMillion != 0 {
+					return ErrInvalid
+				}
+				maxReferenceImages = tokonHappyWanMaxReferenceImages
 			}
 			if m.Kind != "video" || c.MaxDurationSeconds < 1 || c.MaxDurationSeconds > MaxReferenceSeconds || c.MaxImages < 1 || c.MaxImages > maxReferenceImages || c.MaxSegments < 0 || c.MaxSegments > 30 || c.PriceMicro < 0 || c.PriceMicro > maxMediaUnitPriceMicro || c.CostMicro < 0 || c.CostMicro > maxMediaUnitPriceMicro || c.TokenPriceMicroPerMillion < 0 || c.TokenPriceMicroPerMillion > maxMediaTokenRateMicro || c.TokenCostMicroPerMillion < 0 || c.TokenCostMicroPerMillion > maxMediaTokenRateMicro || (c.PriceMicro == 0 && c.TokenPriceMicroPerMillion == 0) {
 				return ErrInvalid
@@ -144,12 +162,16 @@ func ValidateModels(models []Model) error {
 		if m.Kind == "image" && m.GenerateAudio {
 			return ErrInvalid
 		}
+		maxDuration := 30
+		if m.IsTokonHappyWan() {
+			maxDuration = tokonHappyWanMaxDuration
+		}
 		if m.Kind == "video" {
 			if len(m.Resolutions) == 0 {
 				return ErrInvalid
 			}
 			if m.MinDuration > 0 || m.MaxDuration > 0 {
-				if m.MinDuration < 2 || m.MaxDuration > 30 || m.MinDuration > m.MaxDuration {
+				if m.MinDuration < 2 || m.MaxDuration > maxDuration || m.MinDuration > m.MaxDuration {
 					return ErrInvalid
 				}
 			} else if len(m.Durations) == 0 {
@@ -157,7 +179,7 @@ func ValidateModels(models []Model) error {
 			}
 		}
 		for _, d := range m.Durations {
-			if d < 2 || d > 30 {
+			if d < 2 || d > maxDuration {
 				return ErrInvalid
 			}
 		}

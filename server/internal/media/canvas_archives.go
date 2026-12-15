@@ -22,6 +22,10 @@ type CanvasArchiveInput struct {
 }
 
 func generatedArchiveSources(p Project) []string {
+	// 批量成片与独立音频按授权只保存媒体结果，不能触发团队资产库的自动发布。
+	if p.isQuotedGeneration() {
+		return nil
+	}
 	var sources []string
 	if isDirectGeneration(p) {
 		for _, shot := range p.Shots[:min(len(p.Shots), 4)] {
