@@ -3318,7 +3318,7 @@ function MediaFamilyCard({
         {isVideo ? (
           <div className="field">
             <span className="field-label">原生音频</span>
-            {minimax || kling ? <span className="readout">由模型决定</span> : <div className="choice-row">
+            {minimax || kling || tokonHappyWan ? <span className="readout">由模型决定</span> : <div className="choice-row">
               <button
                 className={"choice-chip" + (lead.generateAudio ? " selected" : "")}
                 type="button"
