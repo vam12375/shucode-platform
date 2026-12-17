@@ -187,6 +187,17 @@ func main() {
 		turnstileVerifier = verifier
 	}
 
+	upstreamTransport := netguard.NewTransport(env.AllowPrivateUpstreamNetworks)
+	forbidUpstreamRedirect := func(_ *http.Request, _ []*http.Request) error {
+		return errors.New("上游重定向被禁止")
+	}
+
+	kdfGate := apiapp.NewPasswordKDFGate(env.LoginMaxConcurrent)
+	runCtx, stopBackground := context.WithCancel(ctx)
+	defer stopBackground()
+	apiCache := apiapp.NewAPICache(runCtx, bus, 15*time.Second, 15*time.Second, time.Now)
+	defer apiCache.Close()
+
 	deps := &apiapp.Deps{
 		Store:                platformStore,
 		Env:                  env,
@@ -199,19 +210,25 @@ func main() {
 		LoginIPBurstLimiter:  loginIPBurstLimiter,
 		RootLoginLimiter:     rootLoginLimiter,
 		PublicReadLimiter:    publicReadLimiter,
-		LoginGate:            apiapp.NewLoginGate(env.LoginMaxConcurrent),
+		LoginGate:            kdfGate,
+		PasswordKDFGate:      kdfGate,
+		Cache:                apiCache,
 		ModelProbeLimiter:    modelProbeLimiter,
 		Turnstile:            turnstileVerifier,
 		Logger:               logger,
 		Trusted:              netutil.NewTrustedProxies(env.TrustedProxyIPs),
 		AuditSink:            audit.NewSink(platformStore, env.AuditOutboxDir, logger),
 		HTTPClient: &http.Client{
-			Transport: netguard.NewTransport(env.AllowPrivateUpstreamNetworks),
+			Transport: upstreamTransport,
 			// 管理端探测同样禁止跟随重定向，避免解密后的上游密钥被带到新目标。
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return errors.New("上游重定向被禁止")
-			},
-			Timeout: 60 * time.Second,
+			CheckRedirect: forbidUpstreamRedirect,
+			Timeout:       60 * time.Second,
+		},
+		// 媒体产物（最高 512 MiB 视频）下载与短超时控制面请求共享底层连接池，但放宽整包读取超时。
+		MediaDownloadHTTPClient: &http.Client{
+			Transport:     upstreamTransport,
+			CheckRedirect: forbidUpstreamRedirect,
+			Timeout:       10 * time.Minute,
 		},
 		PaymentHTTPClient: &http.Client{
 			Timeout: 15 * time.Second,
@@ -230,8 +247,6 @@ func main() {
 		logger.Error("种子失败", "error", err)
 	}
 
-	runCtx, stopBackground := context.WithCancel(ctx)
-	defer stopBackground()
 	deps.Media = apiapp.NewMediaService(deps)
 	go deps.Media.Run(runCtx)
 	apiapp.StartAlertEvaluator(runCtx, deps, time.Minute)
@@ -269,10 +284,11 @@ func main() {
 	signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-shutdown
 	logger.Info("收到停止信号，正在退出", "signal", sig.String())
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)
 	stopBackground()
+	apiCache.Close()
 	bus.Close()
 	if redisClient != nil {
 		_ = redisClient.Close()

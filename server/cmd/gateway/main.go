@@ -16,6 +16,7 @@ import (
 
 	"github.com/vam12375/shucode-platform/server/internal/compensation"
 	"github.com/vam12375/shucode-platform/server/internal/crypto"
+	"github.com/vam12375/shucode-platform/server/internal/events"
 	"github.com/vam12375/shucode-platform/server/internal/gwapp"
 	"github.com/vam12375/shucode-platform/server/internal/netguard"
 	"github.com/vam12375/shucode-platform/server/internal/platformenv"
@@ -69,6 +70,7 @@ func main() {
 	}
 
 	var redisClient *redis.Client
+	var configEvents events.Bus
 	if env.RedisURL != "" {
 		options, err := redis.ParseURL(env.RedisURL)
 		if err != nil {
@@ -77,7 +79,20 @@ func main() {
 		}
 		redisClient = redis.NewClient(options)
 		logger.Info("已启用 Redis 共享限流")
+		redisBus, busErr := events.NewRedis(ctx, redisClient)
+		if busErr != nil {
+			logger.Warn("Redis 配置事件总线连接失败，回退进程内事件总线（依赖缓存 TTL 兜底刷新）", "error", busErr)
+			configEvents = events.NewInProc()
+		} else {
+			configEvents = redisBus
+			logger.Info("已启用 Redis 配置事件总线与不可变快照缓存")
+		}
+	} else {
+		configEvents = events.NewInProc()
 	}
+
+	rateLimiter := ratelimit.NewGatewayLimiter(redisClient)
+	configCache := gwapp.NewGatewayConfigCache(ctx, platformStore, env, secretBox, configEvents, 30*time.Second, time.Now)
 
 	settlementCompensator := compensation.NewSettlementCompensator(
 		platformStore, env.PendingSettlementDir, logger, time.Now)
@@ -89,7 +104,9 @@ func main() {
 		Logger:             logger,
 		SecretBox:          secretBox,
 		Trusted:            gwapp.NewTrustedProxies(env.TrustedProxyIPs),
-		RateLimiter:        ratelimit.NewGatewayLimiter(redisClient),
+		RateLimiter:        rateLimiter,
+		ConfigEvents:       configEvents,
+		ConfigCache:        configCache,
 		SettlementFallback: settlementCompensator,
 		AttemptRecorder:    platformStore,
 		HTTPClient: &http.Client{
@@ -153,10 +170,15 @@ func main() {
 	signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-shutdown
 	logger.Info("收到停止信号，正在退出", "signal", sig.String())
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)
 	stopBackground()
+	configCache.Close()
+	if configEvents != nil {
+		configEvents.Close()
+	}
+	rateLimiter.Close()
 	if redisClient != nil {
 		_ = redisClient.Close()
 	}
