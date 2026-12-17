@@ -8,20 +8,20 @@ type backgroundRecordTemplate struct {
 	UsageObservedAt *time.Time `json:"usageObservedAt,omitempty"`
 }
 
-func updateBackgroundUsage(job *BackgroundGenerationJob, record UsageRecord) error {
+func updateBackgroundUsage(job *BackgroundGenerationJob, record UsageRecord) (bool, error) {
 	if record.TeamID != job.TeamID || record.UserID != job.UserID || record.RequestID != job.Record.RequestID {
-		return ErrReservationMismatch
+		return false, ErrReservationMismatch
 	}
 	if record.CreatedAt.IsZero() {
-		return ErrInvalidInput
+		return false, ErrInvalidInput
 	}
 	for _, count := range []int64{record.InputTokens, record.OutputTokens, record.CacheReadTokens, record.CacheCreationTokens} {
 		if count < 0 || count > 9_007_199_254_740_991 {
-			return ErrInvalidInput
+			return false, ErrInvalidInput
 		}
 	}
 	if job.CompletedAt != nil || (job.UsageObservedAt != nil && !record.CreatedAt.After(*job.UsageObservedAt)) {
-		return nil
+		return false, nil
 	}
 	// usage 是一份累计快照，缓存分类可能改变，逐字段 max 会将 fresh 与 cached 重复计费。
 	job.Record.InputTokens = record.InputTokens
@@ -31,7 +31,7 @@ func updateBackgroundUsage(job *BackgroundGenerationJob, record UsageRecord) err
 	job.Record.PriceSnapshot = cloneUsage(record).PriceSnapshot
 	job.Record.CreditsMicro = 0
 	job.UsageObservedAt = copyTime(&record.CreatedAt)
-	return nil
+	return true, nil
 }
 
 func cloneBackgroundGeneration(job BackgroundGenerationJob) BackgroundGenerationJob {

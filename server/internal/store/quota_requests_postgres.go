@@ -57,7 +57,36 @@ func (s *PostgresStore) CreateQuotaRequest(ctx context.Context, record QuotaRequ
 	return tx.Commit(ctx)
 }
 func (s *PostgresStore) ListQuotaRequests(ctx context.Context, teamID string) ([]QuotaRequestRecord, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+quotaRequestCols+` FROM team_quota_requests WHERE ($1::uuid IS NULL OR team_id=$1::uuid) ORDER BY created_at DESC,id DESC`, nullIfEmpty(teamID))
+	var rows pgx.Rows
+	var err error
+	if teamID != "" {
+		rows, err = s.pool.Query(ctx, `SELECT `+quotaRequestCols+` FROM team_quota_requests WHERE team_id=$1::uuid ORDER BY created_at DESC,id DESC`, teamID)
+	} else {
+		rows, err = s.pool.Query(ctx, `SELECT `+quotaRequestCols+` FROM team_quota_requests ORDER BY created_at DESC,id DESC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []QuotaRequestRecord{}
+	for rows.Next() {
+		record, err := scanQuotaRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *record)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) ListPendingQuotaRequests(ctx context.Context, limit int64) ([]QuotaRequestRecord, error) {
+	var rows pgx.Rows
+	var err error
+	if limit > 0 {
+		rows, err = s.pool.Query(ctx, `SELECT `+quotaRequestCols+` FROM team_quota_requests WHERE status='pending' ORDER BY created_at DESC,id DESC LIMIT $1`, limit)
+	} else {
+		rows, err = s.pool.Query(ctx, `SELECT `+quotaRequestCols+` FROM team_quota_requests WHERE status='pending' ORDER BY created_at DESC,id DESC`)
+	}
 	if err != nil {
 		return nil, err
 	}

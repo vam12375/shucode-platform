@@ -101,8 +101,8 @@ func (s *memoryStore) ListAuditLogs(_ context.Context, filter AuditLogFilter) ([
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	limit := clampLimit(filter.Limit)
-	out := make([]AdminAuditLogView, 0, len(s.auditLogs))
-	for _, entry := range s.auditLogs {
+	matched := make([]int, 0)
+	for idx, entry := range s.auditLogs {
 		if filter.TeamID != "" && entry.TeamID != filter.TeamID {
 			continue
 		}
@@ -114,16 +114,22 @@ func (s *memoryStore) ListAuditLogs(_ context.Context, filter AuditLogFilter) ([
 				continue
 			}
 		}
-		entry.ActorEmail = s.actorEmailLocked(entry.ActorUserID)
-		entry.Detail = append([]byte(nil), entry.Detail...)
-		out = append(out, entry)
+		matched = append(matched, idx)
 	}
 	// 游标按(时间,UUID)比较，排序也必须使用同一元组，不能依赖相同时间的插入顺序。
-	sort.SliceStable(out, func(i, j int) bool {
-		return cursorOlder(out[j].CreatedAt, out[j].ID, out[i].CreatedAt, out[i].ID)
+	sort.SliceStable(matched, func(i, j int) bool {
+		a, b := s.auditLogs[matched[i]], s.auditLogs[matched[j]]
+		return cursorOlder(b.CreatedAt, b.ID, a.CreatedAt, a.ID)
 	})
-	if len(out) > limit {
-		out = out[:limit]
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	out := make([]AdminAuditLogView, len(matched))
+	for i, idx := range matched {
+		entry := s.auditLogs[idx]
+		entry.ActorEmail = s.actorEmailLocked(entry.ActorUserID)
+		entry.Detail = append([]byte(nil), entry.Detail...)
+		out[i] = entry
 	}
 	return out, nil
 }
@@ -235,18 +241,28 @@ func (s *memoryStore) ListUsage(_ context.Context, filter UsageFilter) ([]UsageR
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	limit := clampLimit(filter.Limit)
-	out := make([]UsageRecord, 0, len(s.usage))
-	for _, record := range s.usage {
+	// 先按索引筛选并截断，再仅对当前页执行 cloneUsage，避免对全历史逐条深拷贝。
+	matched := make([]int, 0)
+	for idx, record := range s.usage {
 		if usageMatches(record, filter) {
-			out = append(out, cloneUsage(record))
+			matched = append(matched, idx)
 		}
 	}
 	// 排序与游标使用同一元组；同时间仅按插入顺序会在下一页跳过更大的 UUID。
-	sort.SliceStable(out, func(i, j int) bool {
-		return cursorOlder(out[j].CreatedAt, out[j].ID, out[i].CreatedAt, out[i].ID)
+	sort.SliceStable(matched, func(i, j int) bool {
+		a, b := s.usage[matched[i]], s.usage[matched[j]]
+		return cursorOlder(b.CreatedAt, b.ID, a.CreatedAt, a.ID)
 	})
-	if len(out) > limit {
-		out = out[:limit]
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	out := make([]UsageRecord, len(matched))
+	for i, idx := range matched {
+		r := cloneUsage(s.usage[idx])
+		if filter.OmitPriceSnapshot {
+			r.PriceSnapshot = nil
+		}
+		out[i] = r
 	}
 	return out, nil
 }

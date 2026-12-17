@@ -57,6 +57,26 @@ func (s *memoryStore) ListQuotaRequests(_ context.Context, teamID string) ([]Quo
 	})
 	return out, nil
 }
+func (s *memoryStore) ListPendingQuotaRequests(_ context.Context, limit int64) ([]QuotaRequestRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []QuotaRequestRecord{}
+	for _, record := range s.quotaRequests {
+		if record.Status == "pending" {
+			out = append(out, cloneQuotaRequest(record))
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if limit > 0 && int64(len(out)) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
 func (s *memoryStore) ReviewQuotaRequest(_ context.Context, id, reviewerID, decision, note string, at time.Time) (*QuotaRequestRecord, error) {
 	note = strings.TrimSpace(note)
 	if !validQuotaReview(decision, note) {

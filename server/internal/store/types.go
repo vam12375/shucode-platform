@@ -753,6 +753,8 @@ type UsageFilter struct {
 	// 游标 (created_at, id) 元组:取严格更旧于该行的记录,两字段必须同时设置。
 	CursorCreatedAt *time.Time
 	CursorID        string
+	// OmitPriceSnapshot 为 true 时 ListUsage 跳过 price_snapshot JSONB 读取与反序列化，供非 root 列表和轻量统计使用。
+	OmitPriceSnapshot bool
 }
 
 type AuditLogFilter struct {

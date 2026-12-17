@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +13,7 @@ import (
 )
 
 const paymentOrderCols = `id::text,out_trade_no,provider,configuration_id::text,target_type,target_id::text,team_id::text,user_id::text,app_id,seller_id,amount_fen,credit_micro,subject,status,COALESCE(trade_no,''),notify_payload,test_payment,purchase_kind,package_snapshot,created_at,expires_at,paid_at,closed_at,reconcile_after`
+const paymentOrderListCols = `id::text,out_trade_no,provider,configuration_id::text,target_type,target_id::text,team_id::text,user_id::text,app_id,seller_id,amount_fen,credit_micro,subject,status,COALESCE(trade_no,''),NULL::jsonb,test_payment,purchase_kind,package_snapshot,created_at,expires_at,paid_at,closed_at,reconcile_after`
 
 func scanPaymentOrder(row pgx.Row) (*PaymentOrderRecord, error) {
 	var record PaymentOrderRecord
@@ -83,7 +86,43 @@ func (s *PostgresStore) ListPaymentOrders(ctx context.Context, filter PaymentOrd
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+paymentOrderCols+` FROM payment_orders WHERE ($1='' OR team_id=NULLIF($1,'')::uuid) AND ($2='' OR user_id=NULLIF($2,'')::uuid) AND ($3='' OR status=$3) AND ($4::timestamptz IS NULL OR (created_at,id)<($4,NULLIF($5,'')::uuid)) AND ($6='' OR target_type=$6) AND ($7='' OR target_id=NULLIF($7,'')::uuid) ORDER BY created_at DESC,id DESC LIMIT $8`, filter.TeamID, filter.UserID, filter.Status, filter.BeforeCreatedAt, filter.BeforeID, filter.TargetType, filter.TargetID, filter.Limit)
+	// 列表查询省略大字段 notify_payload，并按非空条件动态拼装 WHERE 以命中对应时间/状态索引。
+	var conds []string
+	var args []any
+	if filter.TeamID != "" {
+		args = append(args, filter.TeamID)
+		conds = append(conds, "team_id=$"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.UserID != "" {
+		args = append(args, filter.UserID)
+		conds = append(conds, "user_id=$"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.Status != "" {
+		if filter.Status == PaymentPending {
+			conds = append(conds, "status='pending'")
+		} else {
+			args = append(args, filter.Status)
+			conds = append(conds, "status=$"+strconv.Itoa(len(args)))
+		}
+	}
+	if filter.BeforeCreatedAt != nil {
+		args = append(args, *filter.BeforeCreatedAt, filter.BeforeID)
+		conds = append(conds, "(created_at,id)<($"+strconv.Itoa(len(args)-1)+"::timestamptz,$"+strconv.Itoa(len(args))+"::uuid)")
+	}
+	if filter.TargetType != "" {
+		args = append(args, filter.TargetType)
+		conds = append(conds, "target_type=$"+strconv.Itoa(len(args)))
+	}
+	if filter.TargetID != "" {
+		args = append(args, filter.TargetID)
+		conds = append(conds, "target_id=$"+strconv.Itoa(len(args))+"::uuid")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, filter.Limit)
+	rows, err := s.pool.Query(ctx, `SELECT `+paymentOrderListCols+` FROM payment_orders `+where+` ORDER BY created_at DESC,id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}

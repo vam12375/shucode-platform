@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -43,7 +44,38 @@ func (s *PostgresStore) QueryTeamAssets(ctx context.Context, teamID, actorID str
 	case "size":
 		order = "a.size DESC,a.id DESC"
 	}
-	rows, err := tx.Query(ctx, `SELECT a.id::text,a.name,a.kind,a.mime,a.size,a.created_at,a.uploaded_by_id::text,a.uploaded_by_name,a.sha256,a.blob_id::text,a.tags,(f.asset_id IS NOT NULL) FROM team_assets a LEFT JOIN team_asset_favorites f ON f.team_id=a.team_id AND f.asset_id=a.id AND f.user_id=$2::uuid WHERE a.team_id=$1::uuid AND ($3='' OR strpos(lower(a.name || ' ' || a.uploaded_by_name),lower($3))>0) AND ($4='' OR a.kind=$4) AND ($5='' OR a.uploaded_by_id::text=$5) AND ($6='' OR $6=ANY(a.tags)) AND (NOT $7 OR f.asset_id IS NOT NULL) ORDER BY `+order+` LIMIT $8 OFFSET $9`, teamID, actorID, q.Q, q.Kind, q.UploadedBy, q.Tag, q.FavoritesOnly, q.Limit, q.Offset)
+	// 按非空过滤条件动态拼装 WHERE：修复 uploaded_by_id::text 强转和 =ANY(tags) 导致两个索引完全失效的问题，
+	// 同时在仅看收藏时降级为 INNER JOIN 并避免 prepared statement generic plan 退化。
+	joinKind := "LEFT JOIN"
+	if q.FavoritesOnly {
+		joinKind = "INNER JOIN"
+	}
+	var conds []string
+	args := []any{teamID, actorID}
+	conds = append(conds, "a.team_id=$1::uuid")
+	if q.Q != "" {
+		args = append(args, q.Q)
+		conds = append(conds, "strpos(lower(a.name || ' ' || a.uploaded_by_name),lower($"+strconv.Itoa(len(args))+"))>0")
+	}
+	if q.Kind != "" {
+		args = append(args, q.Kind)
+		conds = append(conds, "a.kind=$"+strconv.Itoa(len(args)))
+	}
+	if q.UploadedBy != "" {
+		args = append(args, q.UploadedBy)
+		conds = append(conds, "a.uploaded_by_id=$"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if q.Tag != "" {
+		args = append(args, q.Tag)
+		conds = append(conds, "a.tags @> ARRAY[$"+strconv.Itoa(len(args))+"]::text[]")
+	}
+	args = append(args, q.Limit, q.Offset)
+	limitIdx := strconv.Itoa(len(args) - 1)
+	offsetIdx := strconv.Itoa(len(args))
+	query := `SELECT a.id::text,a.name,a.kind,a.mime,a.size,a.created_at,a.uploaded_by_id::text,a.uploaded_by_name,a.sha256,a.blob_id::text,a.tags,(f.asset_id IS NOT NULL) FROM team_assets a ` +
+		joinKind + ` team_asset_favorites f ON f.team_id=a.team_id AND f.asset_id=a.id AND f.user_id=$2::uuid WHERE ` +
+		strings.Join(conds, " AND ") + ` ORDER BY ` + order + ` LIMIT $` + limitIdx + ` OFFSET $` + offsetIdx
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return page, err
 	}

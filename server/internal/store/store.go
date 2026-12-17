@@ -97,6 +97,7 @@ type PlatformStore interface {
 	// ---- manual quota requests ----
 	CreateQuotaRequest(ctx context.Context, record QuotaRequestRecord) error
 	ListQuotaRequests(ctx context.Context, teamID string) ([]QuotaRequestRecord, error)
+	ListPendingQuotaRequests(ctx context.Context, limit int64) ([]QuotaRequestRecord, error)
 	ReviewQuotaRequest(ctx context.Context, id, reviewerID, decision, note string, at time.Time) (*QuotaRequestRecord, error)
 
 	// ---- device tokens ----
@@ -171,6 +172,7 @@ type PlatformStore interface {
 	// ---- upstream routes(渠道池) ----
 	ModelProtocolBindings(ctx context.Context, modelIDs []string) (map[string][]ModelProtocolBinding, error)
 	ListUpstreamRoutes(ctx context.Context, modelID string, includeDisabled bool) ([]UpstreamRouteRecord, error)
+	GetUpstreamRoute(ctx context.Context, id string) (*UpstreamRouteRecord, error)
 	CreateUpstreamRoute(ctx context.Context, input CreateUpstreamRouteInput) (*UpstreamRouteRecord, error)
 	UpdateUpstreamRoute(ctx context.Context, id string, patch UpdateUpstreamRoutePatch) (*UpstreamRouteRecord, error)
 	DeleteUpstreamRoute(ctx context.Context, id string) (bool, error)
@@ -193,6 +195,7 @@ type PlatformStore interface {
 	SetConfigValue(ctx context.Context, key string, value []byte) error
 	ListDueMediaProjectChecks(ctx context.Context, now time.Time, perQueueLimit int) ([]MediaProjectCheck, error)
 	ScheduleMediaProjectCheck(ctx context.Context, key string, generation int64, next time.Time) error
+	ScheduleMediaProjectCheckForVersion(ctx context.Context, key string, version int64, next time.Time) error
 	CompareAndSwapConfigValue(ctx context.Context, key string, expected, value []byte) (bool, error)
 
 	// ---- user preferences ----

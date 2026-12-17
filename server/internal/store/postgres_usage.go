@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -134,20 +135,33 @@ func (s *PostgresStore) InsertAuditLog(ctx context.Context, entry InsertAuditLog
 }
 
 func (s *PostgresStore) ListAuditLogs(ctx context.Context, filter AuditLogFilter) ([]AdminAuditLogView, error) {
+	// 按实际过滤条件动态构建 WHERE，避免 pgx generic plan 退化导致索引失效。
+	var conds []string
+	var args []any
+	if filter.ActorUserID != "" {
+		args = append(args, filter.ActorUserID)
+		conds = append(conds, "a.actor_user_id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.TeamID != "" {
+		args = append(args, filter.TeamID)
+		conds = append(conds, "a.team_id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.CursorCreatedAt != nil && filter.CursorID != "" {
+		args = append(args, *filter.CursorCreatedAt, filter.CursorID)
+		conds = append(conds, "(a.created_at, a.id) < ($"+strconv.Itoa(len(args)-1)+"::timestamptz, $"+strconv.Itoa(len(args))+"::uuid)")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, int64(clampLimit(filter.Limit)))
 	rows, err := s.pool.Query(ctx, `
 		SELECT a.id::text, COALESCE(a.team_id::text,''), a.actor_user_id::text, a.action, a.target_type, a.target_id, a.detail, a.created_at, u.email
 		FROM admin_audit_logs a
 		LEFT JOIN users u ON u.id = a.actor_user_id
-		WHERE ($1::uuid IS NULL OR a.actor_user_id = $1::uuid)
-			AND ($5::uuid IS NULL OR a.team_id=$5::uuid)
-			AND (
-				$2::timestamptz IS NULL
-				OR (a.created_at, a.id) < ($2::timestamptz, $3::uuid)
-			)
+		`+where+`
 		ORDER BY a.created_at DESC, a.id DESC
-		LIMIT $4`,
-		emptyToNil(filter.ActorUserID), nullableTime(filter.CursorCreatedAt), nullIfEmpty(filter.CursorID),
-		int64(clampLimit(filter.Limit)), nullIfEmpty(filter.TeamID))
+		LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +290,11 @@ const usageCols = `id::text, request_id, user_id::text, team_id::text, COALESCE(
 	credits_micro, status, error_type, client_ip, latency_ms, COALESCE(provider_id::text, '') AS provider_id, created_at, price_snapshot,
 	COALESCE(reasoning_effort, ''), reasoning_budget_tokens, COALESCE(api_key_id::text, '')`
 
+const usageColsNoPriceSnapshot = `id::text, request_id, user_id::text, team_id::text, COALESCE(billing_binding_id::text, '') AS billing_binding_id, COALESCE(device_token_id::text, '') AS device_token_id,
+	model, upstream_model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+	credits_micro, status, error_type, client_ip, latency_ms, COALESCE(provider_id::text, '') AS provider_id, created_at, NULL::bytea,
+	COALESCE(reasoning_effort, ''), reasoning_budget_tokens, COALESCE(api_key_id::text, '')`
+
 func scanUsage(rows pgx.Rows) (*UsageRecord, error) {
 	var (
 		u             UsageRecord
@@ -333,35 +352,60 @@ func usageLowerBound(from *time.Time) any {
 	return from.Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
 }
 
-// listUsageWhere:TS postgres.ts 的 WHERE 拼装(可选条件全部用 NULL 短路)。
-// 与 TS 的一致性口径:空字符串一律视为「未过滤」(api 层已做白名单/UUID 校验,
-// 不会传空串;TS 两个实现在空串行为上本就不一致,此处取内存语义为规范)。
+// listUsageWhere:按实际非空过滤条件动态拼装 WHERE，消除 pgx 缓存执行计划下的 generic plan 索引退化，
+// 并允许 api_key_id 命中带 WHERE api_key_id IS NOT NULL 的部分覆盖索引。
+// 始终返回以 WHERE 开头的子句（无条件时为 WHERE TRUE），供调用方直接追加 AND 条件。
 func listUsageWhere(filter UsageFilter) (string, []any) {
-	args := []any{
-		usageLowerBound(filter.From), nullableTime(filter.To),
-		emptyToNil(filter.TeamID), emptyToNil(filter.UserID),
-		emptyToNil(filter.Model), emptyToNil(filter.ProviderID),
-		nullableUsageStatus(filter.Status),
-		nullableTime(filter.CursorCreatedAt), nullIfEmpty(filter.CursorID),
-		nullIfEmpty(filter.RequestID),
-		filter.Models,
-		nullIfEmpty(filter.APIKeyID),
+	var conds []string
+	var args []any
+	if filter.From != nil {
+		args = append(args, usageLowerBound(filter.From))
+		conds = append(conds, "created_at >= $"+strconv.Itoa(len(args))+"::timestamptz")
 	}
-	return `
-		WHERE ($1::timestamptz IS NULL OR created_at >= $1::timestamptz)
-			AND ($2::timestamptz IS NULL OR created_at <= $2::timestamptz)
-			AND ($3::uuid IS NULL OR team_id = $3::uuid)
-			AND ($4::uuid IS NULL OR user_id = $4::uuid)
-			AND ($5::text IS NULL OR model = $5)
-			AND ($6::uuid IS NULL OR provider_id = $6::uuid)
-			AND ($7::text IS NULL OR status = $7)
-			AND (
-				$8::timestamptz IS NULL
-				OR (created_at, id) < ($8::timestamptz, $9::uuid)
-			)
-			AND ($10::text IS NULL OR request_id = $10)
-			AND ($11::text[] IS NULL OR model = ANY($11::text[]))
-			AND ($12::uuid IS NULL OR api_key_id = $12::uuid)`, args
+	if filter.To != nil {
+		args = append(args, *filter.To)
+		conds = append(conds, "created_at <= $"+strconv.Itoa(len(args))+"::timestamptz")
+	}
+	if filter.TeamID != "" {
+		args = append(args, filter.TeamID)
+		conds = append(conds, "team_id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.UserID != "" {
+		args = append(args, filter.UserID)
+		conds = append(conds, "user_id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.Model != "" {
+		args = append(args, filter.Model)
+		conds = append(conds, "model = $"+strconv.Itoa(len(args)))
+	}
+	if filter.ProviderID != "" {
+		args = append(args, filter.ProviderID)
+		conds = append(conds, "provider_id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.Status != "" {
+		args = append(args, string(filter.Status))
+		conds = append(conds, "status = $"+strconv.Itoa(len(args)))
+	}
+	if filter.CursorCreatedAt != nil {
+		args = append(args, *filter.CursorCreatedAt, nullIfEmpty(filter.CursorID))
+		conds = append(conds, "(created_at, id) < ($"+strconv.Itoa(len(args)-1)+"::timestamptz, $"+strconv.Itoa(len(args))+"::uuid)")
+	}
+	if filter.RequestID != "" {
+		args = append(args, filter.RequestID)
+		conds = append(conds, "request_id = $"+strconv.Itoa(len(args)))
+	}
+	if filter.Models != nil {
+		args = append(args, filter.Models)
+		conds = append(conds, "model = ANY($"+strconv.Itoa(len(args))+"::text[])")
+	}
+	if filter.APIKeyID != "" {
+		args = append(args, filter.APIKeyID)
+		conds = append(conds, "api_key_id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if len(conds) == 0 {
+		return "WHERE TRUE", args
+	}
+	return "WHERE " + strings.Join(conds, " AND "), args
 }
 
 func listUsageQuery(filter UsageFilter, limit int64, columns string) (string, []any) {
@@ -412,7 +456,11 @@ func (s *PostgresStore) ListUsageCSV(ctx context.Context, filter UsageFilter, ma
 }
 
 func (s *PostgresStore) ListUsage(ctx context.Context, filter UsageFilter) ([]UsageRecord, error) {
-	query, args := listUsageQuery(filter, int64(clampLimit(filter.Limit)), usageCols)
+	cols := usageCols
+	if filter.OmitPriceSnapshot {
+		cols = usageColsNoPriceSnapshot
+	}
+	query, args := listUsageQuery(filter, int64(clampLimit(filter.Limit)), cols)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err

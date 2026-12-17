@@ -30,6 +30,8 @@ type ConversationShareStore interface {
 	PrepareConversationShare(context.Context, ConversationShare) (*ConversationShare, error)
 	GetConversationShare(ctx context.Context, id string) (*ConversationShare, error)
 	GetPublishedConversationShare(ctx context.Context, code string) (*ConversationShare, error)
+	// GetPublishedConversationShareMeta 只读取已发布分享的元数据（跳过 rows_json/integrity_json），用于附件鉴权与有效期校验。
+	GetPublishedConversationShareMeta(ctx context.Context, code string) (*ConversationShare, error)
 	ConfirmConversationShare(ctx context.Context, id, ownerID string, rows, integrity json.RawMessage, at time.Time) (*ConversationShare, error)
 }
 

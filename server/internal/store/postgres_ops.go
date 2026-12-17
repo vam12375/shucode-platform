@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,13 +38,26 @@ func scanUpstreamRoute(rows pgx.Rows) (*UpstreamRouteRecord, error) {
 }
 
 func (s *PostgresStore) ListUpstreamRoutes(ctx context.Context, modelID string, includeDisabled bool) ([]UpstreamRouteRecord, error) {
+	// 按实参动态拼装 WHERE，避免 ($1 IS NULL OR r.model_id=$1) 在 generic plan 下放弃 model_id 索引。
+	var conds []string
+	var args []any
+	if modelID != "" {
+		args = append(args, modelID)
+		conds = append(conds, "r.model_id = $1")
+	}
+	if !includeDisabled {
+		conds = append(conds, "(r.enabled AND p.enabled)")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+upstreamRouteCols+`
 		FROM upstream_routes r
 		JOIN upstream_providers p ON p.id = r.provider_id
-		WHERE ($1::text IS NULL OR r.model_id = $1)
-			AND ($2::boolean OR (r.enabled AND p.enabled))
-		ORDER BY r.priority ASC, r.created_at ASC`, nullIfEmpty(modelID), includeDisabled)
+		`+where+`
+		ORDER BY r.priority ASC, r.created_at ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +105,10 @@ func (s *PostgresStore) ModelProtocolBindings(ctx context.Context, modelIDs []st
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) getUpstreamRoute(ctx context.Context, id string) (*UpstreamRouteRecord, error) {
+func (s *PostgresStore) GetUpstreamRoute(ctx context.Context, id string) (*UpstreamRouteRecord, error) {
+	if !canonicalUUID(id) {
+		return nil, nil
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+upstreamRouteCols+`
 		FROM upstream_routes r JOIN upstream_providers p ON p.id = r.provider_id
@@ -126,19 +144,34 @@ func (s *PostgresStore) CreateUpstreamRoute(ctx context.Context, input CreateUps
 			}
 		}
 	}
-	var id string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO upstream_routes (model_id, provider_id, upstream_model, priority, weight, enabled)
-		VALUES ($1, $2::uuid, $3, $4, $5, $6)
-		RETURNING id::text`,
-		input.ModelID, input.ProviderID, input.UpstreamModel, input.Priority, input.Weight, input.Enabled).Scan(&id)
+	rows, err := tx.Query(ctx, `
+		WITH r AS (
+			INSERT INTO upstream_routes (model_id, provider_id, upstream_model, priority, weight, enabled)
+			VALUES ($1, $2::uuid, $3, $4, $5, $6)
+			RETURNING *
+		)
+		SELECT `+upstreamRouteCols+`
+		FROM r JOIN upstream_providers p ON p.id = r.provider_id`,
+		input.ModelID, input.ProviderID, input.UpstreamModel, input.Priority, input.Weight, input.Enabled)
 	if err != nil {
 		return nil, err
+	}
+	var saved *UpstreamRouteRecord
+	if rows.Next() {
+		saved, err = scanUpstreamRoute(rows)
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if rowsErr != nil {
+		return nil, rowsErr
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return s.getUpstreamRoute(ctx, id)
+	return saved, nil
 }
 
 func (s *PostgresStore) UpdateUpstreamRoute(ctx context.Context, id string, patch UpdateUpstreamRoutePatch) (*UpstreamRouteRecord, error) {
@@ -177,25 +210,42 @@ func (s *PostgresStore) UpdateUpstreamRoute(ctx context.Context, id string, patc
 			return nil, err
 		}
 	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE upstream_routes SET
-			upstream_model = COALESCE($2, upstream_model),
-			priority = COALESCE($3::integer, priority),
-			weight = COALESCE($4::integer, weight),
-			enabled = COALESCE($5::boolean, enabled),
-			updated_at = now()
-		WHERE id = $1::uuid`,
+	rows, err := tx.Query(ctx, `
+		WITH r AS (
+			UPDATE upstream_routes SET
+				upstream_model = COALESCE($2, upstream_model),
+				priority = COALESCE($3::integer, priority),
+				weight = COALESCE($4::integer, weight),
+				enabled = COALESCE($5::boolean, enabled),
+				updated_at = now()
+			WHERE id = $1::uuid
+			RETURNING *
+		)
+		SELECT `+upstreamRouteCols+`
+		FROM r JOIN upstream_providers p ON p.id = r.provider_id`,
 		id, patch.UpstreamModel, patch.Priority, patch.Weight, patch.Enabled)
 	if err != nil {
 		return nil, err
 	}
-	if tag.RowsAffected() == 0 {
+	var saved *UpstreamRouteRecord
+	if rows.Next() {
+		saved, err = scanUpstreamRoute(rows)
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
+	if saved == nil {
 		return nil, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return s.getUpstreamRoute(ctx, id)
+	return saved, nil
 }
 
 func (s *PostgresStore) DeleteUpstreamRoute(ctx context.Context, id string) (bool, error) {
@@ -268,11 +318,12 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 		ttl = 30 * time.Minute
 	}
 	expiresAt := createdAt.Add(ttl)
-	// 团队行锁使准入读取已提交的账本；准入不会占款，并发请求可基于同一正余额获准。
-	active, err := lockActiveTeam(ctx, tx, input.TeamID)
+	// 团队行锁使准入读取已提交的账本；一次 FOR UPDATE 取回启停状态与当前额度，避免锁内二次查 teams。
+	teamState, err := lockActiveTeam(ctx, tx, input.TeamID)
 	if err != nil {
 		return "", err
 	}
+	active := teamState.active
 	var apiKeyUsedAt time.Time
 	var admittedKey *APIKeyRecord
 	if input.APIKeyID != "" {
@@ -315,18 +366,24 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 	if !active {
 		return ReserveDeniedInactive, nil
 	}
-	if input.ReserveAllAvailable {
-		var available string
-		var unlimited bool
-		if err := tx.QueryRow(ctx, `SELECT GREATEST(quota_credits-used_credits-reserved_credits, 0)::text, unlimited FROM teams WHERE id=$1::uuid`, input.TeamID).Scan(&available, &unlimited); err != nil {
+	if input.ReserveAllAvailable && !teamState.unlimited {
+		quotaMicro, err := parseMicroString(teamState.quotaCredits)
+		if err != nil {
 			return "", err
 		}
-		if !unlimited {
-			input.Micro, err = parseMicroString(available)
-			if err != nil {
-				return "", err
-			}
+		usedMicro, err := parseMicroString(teamState.usedCredits)
+		if err != nil {
+			return "", err
 		}
+		resMicro, err := parseMicroString(teamState.reservedCredits)
+		if err != nil {
+			return "", err
+		}
+		avail := quotaMicro - usedMicro - resMicro
+		if avail < 0 {
+			avail = 0
+		}
+		input.Micro = avail
 	}
 	if admittedKey != nil {
 		// 重放身份已在上方返回；这里只约束新请求，限额读取已提交的结算用量。
@@ -350,12 +407,7 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 	}
 	reservedMicro := input.Micro
 	if input.Postpaid {
-		var used, quota string
-		var unlimited bool
-		if err := tx.QueryRow(ctx, `SELECT used_credits::text,quota_credits::text,unlimited FROM teams WHERE id=$1::uuid`, input.TeamID).Scan(&used, &quota, &unlimited); err != nil {
-			return "", err
-		}
-		allowed, err := teamCreditAdmissionAllowed(used, quota, unlimited, input.Micro)
+		allowed, err := teamCreditAdmissionAllowed(teamState.usedCredits, teamState.quotaCredits, teamState.unlimited, input.Micro)
 		if err != nil {
 			return "", err
 		}
@@ -386,7 +438,8 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 		return "", err
 	}
 	if input.Postpaid {
-		if input.APIKeyID != "" {
+		// 60s 写节流：同一 API Key 60s 内免除重复 UPDATE last_used_at，减少锁内写放大。
+		if admittedKey != nil && (admittedKey.LastUsedAt == nil || apiKeyUsedAt.Sub(*admittedKey.LastUsedAt) >= touchThrottleWindow) {
 			if _, err := tx.Exec(ctx, `UPDATE personal_api_keys SET last_used_at = $2 WHERE id = $1::uuid`, input.APIKeyID, apiKeyUsedAt); err != nil {
 				return "", err
 			}
@@ -418,15 +471,37 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 }
 
 func findReservationForAdmission(ctx context.Context, tx pgx.Tx, id string, input ReserveQuotaInput) (QuotaReservationRecord, error) {
+	// 按 APIKeyID 是否为空分拆两条精确命中主键及部分唯一索引的 UNION ALL 查询，
+	// 消除 OR + ($4 IS NULL AND api_key_id IS NULL) 导致部分唯一索引失效的问题，并保持按 id 命中优先。
 	var existing QuotaReservationRecord
-	err := tx.QueryRow(ctx, `
-		SELECT team_id::text, COALESCE(user_id::text,''), request_id, COALESCE(billing_binding_id::text,''),
-			COALESCE(billing_device_token_id::text,''), COALESCE(api_key_id::text,'')
-		FROM quota_reservations
-		WHERE id = $1::uuid OR (team_id = $2::uuid AND request_id = $3 AND
-			(api_key_id = $4::uuid OR ($4::uuid IS NULL AND api_key_id IS NULL)))
-		ORDER BY (id = $1::uuid) DESC LIMIT 1`, id, input.TeamID, input.RequestID, nullIfEmpty(input.APIKeyID)).
-		Scan(&existing.TeamID, &existing.UserID, &existing.RequestID, &existing.BillingBindingID, &existing.DeviceTokenID, &existing.APIKeyID)
+	var err error
+	if input.APIKeyID == "" {
+		err = tx.QueryRow(ctx, `
+			SELECT team_id::text, COALESCE(user_id::text,''), request_id, COALESCE(billing_binding_id::text,''),
+				COALESCE(billing_device_token_id::text,''), COALESCE(api_key_id::text,'')
+			FROM (
+				SELECT 1 AS prio, team_id, user_id, request_id, billing_binding_id, billing_device_token_id, api_key_id
+				FROM quota_reservations WHERE id = $1::uuid
+				UNION ALL
+				SELECT 2 AS prio, team_id, user_id, request_id, billing_binding_id, billing_device_token_id, api_key_id
+				FROM quota_reservations WHERE team_id = $2::uuid AND request_id = $3 AND api_key_id IS NULL
+			) matched
+			ORDER BY prio ASC LIMIT 1`, id, input.TeamID, input.RequestID).
+			Scan(&existing.TeamID, &existing.UserID, &existing.RequestID, &existing.BillingBindingID, &existing.DeviceTokenID, &existing.APIKeyID)
+	} else {
+		err = tx.QueryRow(ctx, `
+			SELECT team_id::text, COALESCE(user_id::text,''), request_id, COALESCE(billing_binding_id::text,''),
+				COALESCE(billing_device_token_id::text,''), COALESCE(api_key_id::text,'')
+			FROM (
+				SELECT 1 AS prio, team_id, user_id, request_id, billing_binding_id, billing_device_token_id, api_key_id
+				FROM quota_reservations WHERE id = $1::uuid
+				UNION ALL
+				SELECT 2 AS prio, team_id, user_id, request_id, billing_binding_id, billing_device_token_id, api_key_id
+				FROM quota_reservations WHERE api_key_id = $4::uuid AND request_id = $3 AND team_id = $2::uuid
+			) matched
+			ORDER BY prio ASC LIMIT 1`, id, input.TeamID, input.RequestID, input.APIKeyID).
+			Scan(&existing.TeamID, &existing.UserID, &existing.RequestID, &existing.BillingBindingID, &existing.DeviceTokenID, &existing.APIKeyID)
+	}
 	return existing, err
 }
 
@@ -661,7 +736,14 @@ func (s *PostgresStore) ExpireStaleReservations(ctx context.Context, before time
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	for teamID, micro := range perTeam {
+	// 按 teamID 升序加锁更新，消除 Go map 随机遍历顺序在并发回收/多团队写操作间触发的死锁（40P01）。
+	teamIDs := make([]string, 0, len(perTeam))
+	for teamID := range perTeam {
+		teamIDs = append(teamIDs, teamID)
+	}
+	slices.Sort(teamIDs)
+	for _, teamID := range teamIDs {
+		micro := perTeam[teamID]
 		if _, err := tx.Exec(ctx, `
 			UPDATE teams SET reserved_credits = GREATEST(reserved_credits - $2::numeric, 0)
 			WHERE id = $1::uuid`, teamID, creditMicroString(micro)); err != nil {
@@ -758,15 +840,20 @@ func (s *PostgresStore) UpdateBackgroundGenerationUsage(ctx context.Context, res
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	job, err := scanBackgroundGeneration(tx.QueryRow(ctx, `SELECT `+backgroundGenerationCols+` FROM gateway_background_generations WHERE reservation_id=$1::uuid FOR UPDATE`, reservationID))
+	// 用量观察更新不消费 final_response，跳过读取可能数 MB 的 bytea 列。
+	job, err := scanBackgroundGeneration(tx.QueryRow(ctx, `SELECT `+backgroundGenerationMetaCols+` FROM gateway_background_generations WHERE reservation_id=$1::uuid FOR UPDATE`, reservationID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrReservationNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := updateBackgroundUsage(job, record); err != nil {
+	changed, err := updateBackgroundUsage(job, record)
+	if err != nil {
 		return nil, err
+	}
+	if !changed {
+		return job, nil
 	}
 	encoded, err := json.Marshal(backgroundRecordTemplate{UsageRecord: job.Record, UsageObservedAt: job.UsageObservedAt})
 	if err != nil {
@@ -809,6 +896,10 @@ const backgroundGenerationCols = `reservation_id::text, response_id, provider_id
 	record_template, charge_rates, limited, next_poll_at, attempts, last_error, created_at,
 	COALESCE(final_response, ''::bytea), COALESCE(final_status, 0), COALESCE(final_content_type, ''), completed_at`
 
+const backgroundGenerationMetaCols = `reservation_id::text, response_id, provider_id::text, base_url, team_id::text, user_id::text,
+	record_template, charge_rates, limited, next_poll_at, attempts, last_error, created_at,
+	''::bytea, COALESCE(final_status, 0), COALESCE(final_content_type, ''), completed_at`
+
 func (s *PostgresStore) FindBackgroundGeneration(ctx context.Context, teamID, responseID string) (*BackgroundGenerationJob, error) {
 	job, err := scanBackgroundGeneration(s.pool.QueryRow(ctx,
 		`SELECT `+backgroundGenerationCols+` FROM gateway_background_generations WHERE team_id=$1::uuid AND response_id=$2`,
@@ -828,10 +919,12 @@ func (s *PostgresStore) ClaimBackgroundGenerations(ctx context.Context, now, lea
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// 使用与部分索引 gateway_background_generations_due_idx 完全一致的字面量谓词，确保 PG 在 generic plan 下也能命中部分索引。
 	rows, err := tx.Query(ctx, `
 		WITH due AS (
 			SELECT reservation_id FROM gateway_background_generations
-			WHERE completed_at IS NULL AND next_poll_at <= $1 AND COALESCE(last_error,'') NOT IN ($4,$5)
+			WHERE completed_at IS NULL AND next_poll_at <= $1
+				AND COALESCE(last_error,'') NOT IN ('`+BackgroundEndpointUnverified+`','`+BackgroundSettledResultUnavailable+`')
 			ORDER BY next_poll_at
 			FOR UPDATE SKIP LOCKED
 			LIMIT $2
@@ -839,7 +932,7 @@ func (s *PostgresStore) ClaimBackgroundGenerations(ctx context.Context, now, lea
 		UPDATE gateway_background_generations j
 		SET next_poll_at=$3, attempts=j.attempts+1
 		FROM due WHERE j.reservation_id=due.reservation_id
-		RETURNING `+strings.ReplaceAll(backgroundGenerationCols, "reservation_id::text", "j.reservation_id::text"), now, limit, leaseUntil, BackgroundEndpointUnverified, BackgroundSettledResultUnavailable)
+		RETURNING `+strings.ReplaceAll(backgroundGenerationMetaCols, "reservation_id::text", "j.reservation_id::text"), now, limit, leaseUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -952,6 +1045,29 @@ func (s *PostgresStore) ListPendingSettlements(ctx context.Context, filter Pendi
 	if limit > 500 {
 		limit = 500
 	}
+	// 对 pending/failed 使用字面量状态谓词，让 PostgreSQL 规划器直接匹配 pending_settlements_active_idx 部分索引。
+	var conds []string
+	var args []any
+	switch filter.Status {
+	case PendingSettlementPending:
+		conds = append(conds, "status = 'pending'")
+	case PendingSettlementFailed:
+		conds = append(conds, "status = 'failed'")
+	case "":
+		// 不过滤状态
+	default:
+		args = append(args, string(filter.Status))
+		conds = append(conds, "status = $"+strconv.Itoa(len(args)))
+	}
+	if filter.DueBefore != nil {
+		args = append(args, *filter.DueBefore)
+		conds = append(conds, "next_attempt_at <= $"+strconv.Itoa(len(args))+"::timestamptz")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, limit)
 	rows, err := s.pool.Query(ctx, `
 		SELECT reservation_id::text, request_id, user_id::text, team_id::text,
 			COALESCE(billing_binding_id::text, ''), COALESCE(device_token_id::text, ''), model, upstream_model,
@@ -962,10 +1078,9 @@ func (s *PostgresStore) ListPendingSettlements(ctx context.Context, filter Pendi
 			next_attempt_at, created_at, updated_at, COALESCE(reasoning_effort, ''), reasoning_budget_tokens, COALESCE(background_response_id,''),
 			COALESCE(api_key_id::text, '')
 		FROM pending_settlements
-		WHERE ($1::text = '' OR status = $1)
-			AND ($2::timestamptz IS NULL OR next_attempt_at <= $2::timestamptz)
+		`+where+`
 		ORDER BY next_attempt_at ASC, created_at ASC
-		LIMIT $3`, string(filter.Status), nullableTime(filter.DueBefore), limit)
+		LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1013,9 +1128,17 @@ func (s *PostgresStore) RecordPendingSettlementFailure(ctx context.Context, rese
 
 func (s *PostgresStore) CountPendingSettlements(ctx context.Context, status PendingSettlementStatus) (int64, error) {
 	var count int64
-	err := s.pool.QueryRow(ctx, `
-		SELECT count(*)::bigint FROM pending_settlements
-		WHERE ($1::text = '' OR status = $1)`, string(status)).Scan(&count)
+	var err error
+	switch status {
+	case PendingSettlementPending:
+		err = s.pool.QueryRow(ctx, `SELECT count(*)::bigint FROM pending_settlements WHERE status = 'pending'`).Scan(&count)
+	case PendingSettlementFailed:
+		err = s.pool.QueryRow(ctx, `SELECT count(*)::bigint FROM pending_settlements WHERE status = 'failed'`).Scan(&count)
+	case "":
+		err = s.pool.QueryRow(ctx, `SELECT count(*)::bigint FROM pending_settlements`).Scan(&count)
+	default:
+		err = s.pool.QueryRow(ctx, `SELECT count(*)::bigint FROM pending_settlements WHERE status = $1`, string(status)).Scan(&count)
+	}
 	return count, err
 }
 
@@ -1362,11 +1485,20 @@ func (s *PostgresStore) ListAlertEvents(ctx context.Context, status string, limi
 	if limit > 500 {
 		limit = 500
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+alertEventCols+`
-		FROM admin_alert_events e LEFT JOIN admin_alert_rules r ON r.id = e.rule_id
-		WHERE ($1::text IS NULL OR e.status = $1)
-		ORDER BY e.created_at DESC LIMIT $2`, nullIfEmpty(status), limit)
+	var rows pgx.Rows
+	var err error
+	if status != "" {
+		rows, err = s.pool.Query(ctx, `
+			SELECT `+alertEventCols+`
+			FROM admin_alert_events e LEFT JOIN admin_alert_rules r ON r.id = e.rule_id
+			WHERE e.status = $1
+			ORDER BY e.created_at DESC LIMIT $2`, status, limit)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT `+alertEventCols+`
+			FROM admin_alert_events e LEFT JOIN admin_alert_rules r ON r.id = e.rule_id
+			ORDER BY e.created_at DESC LIMIT $1`, limit)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -67,7 +67,8 @@ func (s *PostgresStore) HoldBackgroundGenerationForReview(ctx context.Context, r
 		return err
 	}
 	defer tx.Rollback(ctx)
-	job, err := scanBackgroundGeneration(tx.QueryRow(ctx, "SELECT "+backgroundGenerationCols+" FROM gateway_background_generations WHERE reservation_id=$1 FOR UPDATE", reservationID))
+	// 人工核对状态转换不消费 final_response，跳过读取可能高达数 MB 的 bytea 列。
+	job, err := scanBackgroundGeneration(tx.QueryRow(ctx, "SELECT "+backgroundGenerationMetaCols+" FROM gateway_background_generations WHERE reservation_id=$1 FOR UPDATE", reservationID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

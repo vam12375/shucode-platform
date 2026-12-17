@@ -24,6 +24,17 @@ func (s *memoryStore) routeView(route UpstreamRouteRecord) UpstreamRouteRecord {
 	return route
 }
 
+func (s *memoryStore) GetUpstreamRoute(_ context.Context, id string) (*UpstreamRouteRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	route, ok := s.upstreamRoutes[id]
+	if !ok {
+		return nil, nil
+	}
+	view := s.routeView(route)
+	return &view, nil
+}
+
 func (s *memoryStore) ListUpstreamRoutes(_ context.Context, modelID string, includeDisabled bool) ([]UpstreamRouteRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -293,8 +304,10 @@ func (s *memoryStore) reserveQuota(_ context.Context, input ReserveQuotaInput) (
 	s.reservations[id] = reservation
 	if input.APIKeyID != "" {
 		lastUsedAt := time.Now()
-		apiKey.LastUsedAt = &lastUsedAt
-		s.apiKeys[input.APIKeyID] = apiKey
+		if apiKey.LastUsedAt == nil || lastUsedAt.Sub(*apiKey.LastUsedAt) >= touchThrottleWindow {
+			apiKey.LastUsedAt = &lastUsedAt
+			s.apiKeys[input.APIKeyID] = apiKey
+		}
 	}
 	if !input.Postpaid {
 		reserved, _ := credits.ParseCreditsToMicro(team.ReservedCredits)
@@ -548,11 +561,15 @@ func (s *memoryStore) UpdateBackgroundGenerationUsage(_ context.Context, reserva
 	if !ok {
 		return nil, ErrReservationNotFound
 	}
-	if err := updateBackgroundUsage(&job, record); err != nil {
+	changed, err := updateBackgroundUsage(&job, record)
+	if err != nil {
 		return nil, err
 	}
-	s.backgroundJobs[reservationID] = cloneBackgroundGeneration(job)
+	if changed {
+		s.backgroundJobs[reservationID] = cloneBackgroundGeneration(job)
+	}
 	copy := cloneBackgroundGeneration(job)
+	copy.FinalResponse = nil
 	return &copy, nil
 }
 

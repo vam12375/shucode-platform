@@ -50,7 +50,9 @@ func (s *memoryStore) ListDeviceTokens(_ context.Context, userID string) ([]Devi
 		if userID != "" && token.UserID != userID {
 			continue
 		}
-		out = append(out, *cloneDeviceToken(&token))
+		t := *cloneDeviceToken(&token)
+		t.TokenHash, t.TokenCiphertext = "", ""
+		out = append(out, t)
 	}
 	// Postgres:id 按用户过滤则全量返回,否则 LIMIT 500;均按创建时间倒序。
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
@@ -179,7 +181,11 @@ func (s *memoryStore) TouchDeviceToken(_ context.Context, id string, at time.Tim
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if token, ok := s.deviceTokens[id]; ok {
-		token.LastUsedAt = &at
+		if token.LastUsedAt != nil && at.Sub(*token.LastUsedAt) < touchThrottleWindow {
+			return nil
+		}
+		copyAt := at
+		token.LastUsedAt = &copyAt
 		s.deviceTokens[id] = token
 	}
 	return nil
@@ -355,6 +361,7 @@ func (s *memoryStore) ListReleases(_ context.Context) ([]ReleaseRecord, error) {
 	defer s.mu.Unlock()
 	out := make([]ReleaseRecord, 0, len(s.releases))
 	for _, item := range s.releases {
+		item.Content = nil
 		out = append(out, item)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Revision > out[j].Revision })

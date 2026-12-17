@@ -19,13 +19,23 @@ func lockTeam(ctx context.Context, tx pgx.Tx, teamID string) (bool, error) {
 	return err == nil, err
 }
 
-func lockActiveTeam(ctx context.Context, tx pgx.Tx, teamID string) (bool, error) {
-	var active bool
-	err := tx.QueryRow(ctx, `SELECT disabled_at IS NULL FROM teams WHERE id=$1::uuid FOR UPDATE`, teamID).Scan(&active)
+type lockedTeamState struct {
+	active          bool
+	usedCredits     string
+	quotaCredits    string
+	reservedCredits string
+	unlimited       bool
+}
+
+// lockActiveTeam 一次 FOR UPDATE 查询同时取回启停状态与当前额度，避免 reserveQuota/AdmitUsage 锁内二次查 teams。
+func lockActiveTeam(ctx context.Context, tx pgx.Tx, teamID string) (lockedTeamState, error) {
+	var state lockedTeamState
+	err := tx.QueryRow(ctx, `SELECT disabled_at IS NULL, used_credits::text, quota_credits::text, reserved_credits::text, unlimited FROM teams WHERE id=$1::uuid FOR UPDATE`, teamID).
+		Scan(&state.active, &state.usedCredits, &state.quotaCredits, &state.reservedCredits, &state.unlimited)
 	if queryErrNoRows(err) {
-		return false, nil
+		return lockedTeamState{}, nil
 	}
-	return active, err
+	return state, err
 }
 func lockMemberUser(ctx context.Context, tx pgx.Tx, userID string) error {
 	var id string

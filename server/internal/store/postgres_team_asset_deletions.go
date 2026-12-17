@@ -109,11 +109,21 @@ func (s *PostgresStore) ListTeamAssetDeletionRequests(ctx context.Context, teamI
 	if !canonicalUUID(teamID) || !canonicalUUID(actorID) || (beforeAt == nil && beforeID != "") || (beforeAt != nil && !canonicalUUID(beforeID)) {
 		return TeamAssetDeletionPage{}, false, ErrInvalidInput
 	}
-	tx, role, _, err := s.beginTeamAssetActor(ctx, teamID, actorID)
+	// 删除申请列表为纯读快照，改用 ReadOnly RepeatableRead 事务替代 teams FOR UPDATE，
+	// 避免查看列表时阻塞同团队的并发计费、上传与审批。
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return TeamAssetDeletionPage{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	var role TeamMemberRole
+	err = tx.QueryRow(ctx, `SELECT m.role FROM team_members m JOIN users u ON u.id=m.user_id JOIN teams t ON t.id=m.team_id WHERE m.team_id=$1::uuid AND m.user_id=$2::uuid AND m.disabled_at IS NULL AND u.disabled_at IS NULL AND t.disabled_at IS NULL`, teamID, actorID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TeamAssetDeletionPage{}, false, ErrTeamAssetForbidden
+	}
+	if err != nil {
+		return TeamAssetDeletionPage{}, false, err
+	}
 	canReview := IsTeamAdmin(role)
 	page := TeamAssetDeletionPage{Records: []TeamAssetDeletionRecord{}}
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM team_asset_deletion_requests WHERE team_id=$1::uuid AND ($3::boolean OR requested_by_id=$2::uuid) AND status='pending'`, teamID, actorID, canReview).Scan(&page.PendingCount); err != nil {

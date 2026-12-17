@@ -59,6 +59,22 @@ func (s *memoryStore) GetPublishedConversationShare(_ context.Context, code stri
 	return cloneConversationShare(share), nil
 }
 
+func (s *memoryStore) GetPublishedConversationShareMeta(_ context.Context, code string) (*ConversationShare, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.conversationShareCodes[code]
+	if !ok {
+		return nil, nil
+	}
+	share := s.conversationShares[id]
+	if share.Rows == nil {
+		return nil, nil
+	}
+	share.Rows = nil
+	share.Integrity = nil
+	return &share, nil
+}
+
 func (s *memoryStore) ConfirmConversationShare(_ context.Context, id, ownerID string, rows, integrity json.RawMessage, at time.Time) (*ConversationShare, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

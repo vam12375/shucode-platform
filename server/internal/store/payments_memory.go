@@ -58,7 +58,7 @@ func (s *memoryStore) ListPaymentOrders(_ context.Context, filter PaymentOrderFi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := []PaymentOrderRecord{}
+	matched := []PaymentOrderRecord{}
 	for _, record := range s.paymentOrders {
 		if filter.TargetType != "" && record.TargetType != filter.TargetType || filter.TargetID != "" && record.TargetID != filter.TargetID || filter.TeamID != "" && record.TeamID != filter.TeamID || filter.UserID != "" && record.UserID != filter.UserID || filter.Status != "" && record.Status != filter.Status {
 			continue
@@ -66,16 +66,22 @@ func (s *memoryStore) ListPaymentOrders(_ context.Context, filter PaymentOrderFi
 		if filter.BeforeCreatedAt != nil && (record.CreatedAt.After(*filter.BeforeCreatedAt) || record.CreatedAt.Equal(*filter.BeforeCreatedAt) && record.ID >= filter.BeforeID) {
 			continue
 		}
-		out = append(out, *clonePaymentOrder(record))
+		matched = append(matched, record)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID > out[j].ID
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].CreatedAt.Equal(matched[j].CreatedAt) {
+			return matched[i].ID > matched[j].ID
 		}
-		return out[i].CreatedAt.After(out[j].CreatedAt)
+		return matched[i].CreatedAt.After(matched[j].CreatedAt)
 	})
-	if len(out) > int(filter.Limit) {
-		out = out[:int(filter.Limit)]
+	if len(matched) > int(filter.Limit) {
+		matched = matched[:int(filter.Limit)]
+	}
+	out := make([]PaymentOrderRecord, len(matched))
+	for i, record := range matched {
+		c := *clonePaymentOrder(record)
+		c.NotifyPayload = nil
+		out[i] = c
 	}
 	return out, nil
 }

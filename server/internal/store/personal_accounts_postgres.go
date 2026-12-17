@@ -45,15 +45,22 @@ func (s *PostgresStore) GetPersonalAccount(ctx context.Context, userID string) (
 	if !canonicalUUID(userID) {
 		return nil, ErrInvalidInput
 	}
-	var id string
-	err := s.pool.QueryRow(ctx, `SELECT team_id::text FROM personal_accounts WHERE user_id=$1::uuid`, userID).Scan(&id)
-	if queryErrNoRows(err) {
-		return nil, nil
-	}
+	// 单条 JOIN 替代原先查 personal_accounts + GetTeam 两次往返。
+	rows, err := s.pool.Query(ctx, `
+		SELECT t.id::text, t.name, t.quota_credits::text, t.used_credits::text, t.reserved_credits::text, t.unlimited,
+			t.rpm_limit, t.tpm_limit, t.concurrency_limit, t.created_at, t.disabled_at
+		FROM personal_accounts p
+		JOIN teams t ON t.id = p.team_id
+		WHERE p.user_id = $1::uuid
+		LIMIT 1`, userID)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetTeam(ctx, id)
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	return scanTeamTeamRow(rows)
 }
 
 func (s *PostgresStore) GetBillingMode(ctx context.Context, userID string) (string, error) {

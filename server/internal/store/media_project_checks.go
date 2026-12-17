@@ -93,6 +93,34 @@ func (s *memoryStore) ScheduleMediaProjectCheck(ctx context.Context, key string,
 	return nil
 }
 
+func (s *memoryStore) ScheduleMediaProjectCheckForVersion(ctx context.Context, key string, version int64, next time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, exists := s.config[key]
+	if !exists {
+		return nil
+	}
+	var meta struct {
+		Version int64 `json:"version"`
+	}
+	if json.Unmarshal(raw, &meta) != nil || meta.Version != version {
+		return nil
+	}
+	if _, ok := s.mediaProjectChecks[key]; !ok {
+		return nil
+	}
+	if next.IsZero() {
+		delete(s.mediaProjectChecks, key)
+	} else {
+		s.mediaProjectGeneration++
+		s.mediaProjectChecks[key] = memoryMediaProjectCheck{dueAt: next, generation: s.mediaProjectGeneration}
+	}
+	return nil
+}
+
 func (s *PostgresStore) ListDueMediaProjectChecks(ctx context.Context, now time.Time, perQueueLimit int) ([]MediaProjectCheck, error) {
 	// 首次升级按独立批次恢复历史记录。大量旧项目既不会挡住刚写入的任务，也能在持续有实时任务时完成回填。
 	rows, err := s.pool.Query(ctx, `SELECT due.project_key, due.generation, config.value FROM (
@@ -124,5 +152,23 @@ func (s *PostgresStore) ScheduleMediaProjectCheck(ctx context.Context, key strin
 		return err
 	}
 	_, err := s.pool.Exec(ctx, `UPDATE media_project_checks SET due_at=$3,generation=DEFAULT,backfill=false WHERE project_key=$1 AND generation=$2`, key, generation, next)
+	return err
+}
+
+// ScheduleMediaProjectCheckForVersion 供 worker 自身推进项目版本后回写退避/移出队列：
+// 仅当 platform_config 中的项目 version 未被并发操作（如取消/修订）推进时生效，避免旧 generation 导致退避静默失效。
+func (s *PostgresStore) ScheduleMediaProjectCheckForVersion(ctx context.Context, key string, version int64, next time.Time) error {
+	if next.IsZero() {
+		_, err := s.pool.Exec(ctx, `
+			DELETE FROM media_project_checks c
+			USING platform_config p
+			WHERE c.project_key = $1 AND p.key = $1 AND (p.value->>'version')::bigint = $2`, key, version)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE media_project_checks c
+		SET due_at = $3, generation = DEFAULT, backfill = false
+		FROM platform_config p
+		WHERE c.project_key = $1 AND p.key = $1 AND (p.value->>'version')::bigint = $2`, key, version, next)
 	return err
 }

@@ -10,6 +10,7 @@ import (
 )
 
 const conversationShareColumns = `id, owner_id::text, request_id, title, access_mode, payload_sha256, artifact_count, code, created_at, expires_at, rows_json, integrity_json`
+const conversationShareMetaColumns = `id, owner_id::text, request_id, title, access_mode, payload_sha256, artifact_count, code, created_at, expires_at, NULL::jsonb, NULL::jsonb`
 
 func scanConversationShare(row pgx.Row) (*ConversationShare, error) {
 	var share ConversationShare
@@ -45,6 +46,10 @@ func (s *PostgresStore) GetConversationShare(ctx context.Context, id string) (*C
 
 func (s *PostgresStore) GetPublishedConversationShare(ctx context.Context, code string) (*ConversationShare, error) {
 	return scanConversationShare(s.pool.QueryRow(ctx, `SELECT `+conversationShareColumns+` FROM conversation_shares WHERE code=$1 AND rows_json IS NOT NULL`, code))
+}
+
+func (s *PostgresStore) GetPublishedConversationShareMeta(ctx context.Context, code string) (*ConversationShare, error) {
+	return scanConversationShare(s.pool.QueryRow(ctx, `SELECT `+conversationShareMetaColumns+` FROM conversation_shares WHERE code=$1 AND rows_json IS NOT NULL`, code))
 }
 
 func (s *PostgresStore) ConfirmConversationShare(ctx context.Context, id, ownerID string, rows, integrity json.RawMessage, at time.Time) (*ConversationShare, error) {

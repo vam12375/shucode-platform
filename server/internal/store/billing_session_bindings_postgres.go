@@ -161,7 +161,27 @@ func resolveBillingSessionBindingQuery(ctx context.Context, query billingBinding
 	if !canonicalUUID(id) || !canonicalUUID(userID) || !canonicalUUID(deviceID) {
 		return nil, ErrBillingBindingForbidden
 	}
-	b, err := scanBillingBinding(query.QueryRow(ctx, `SELECT `+billingBindingCols+` FROM billing_session_bindings WHERE id=$1::uuid`, id))
+	// 将原先 3 次串行查库合并为单条 LEFT JOIN 查询，严格保持既有错误判定优先级（NotFound -> ActorMismatch -> DeviceMismatch -> Forbidden）。
+	var (
+		b           BillingSessionBinding
+		authorized  bool
+		tokenExists bool
+		revoked     *time.Time
+	)
+	err := query.QueryRow(ctx, `
+		SELECT b.id::text, b.session_id, b.workspace_identity, b.remote_session_id, b.parent_session_id,
+			b.billing_account_id::text, b.billing_account_type, b.billing_account_name, b.actor_user_id::text,
+			b.device_token_id::text, b.created_at,
+			(d.binding_id IS NOT NULL), (t.id IS NOT NULL), t.revoked_at
+		FROM billing_session_bindings b
+		LEFT JOIN billing_session_binding_devices d ON d.binding_id = b.id AND d.device_token_id = $3::uuid
+		LEFT JOIN device_tokens t ON t.id = $3::uuid AND t.user_id = $2::uuid
+		WHERE b.id = $1::uuid`, id, userID, deviceID).Scan(
+		&b.ID, &b.SessionID, &b.WorkspaceIdentity, &b.RemoteSessionID, &b.ParentSessionID,
+		&b.BillingAccountID, &b.BillingAccountType, &b.BillingAccountName, &b.ActorUserID,
+		&b.DeviceTokenID, &b.CreatedAt,
+		&authorized, &tokenExists, &revoked,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrBillingBindingNotFound
 	}
@@ -171,21 +191,11 @@ func resolveBillingSessionBindingQuery(ctx context.Context, query billingBinding
 	if b.ActorUserID != userID {
 		return nil, ErrBillingBindingActorMismatch
 	}
-	var authorized bool
-	if err := query.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM billing_session_binding_devices WHERE binding_id=$1::uuid AND device_token_id=$2::uuid)`, id, deviceID).Scan(&authorized); err != nil {
-		return nil, err
-	}
 	if !authorized {
 		return nil, ErrBillingBindingDeviceMismatch
 	}
-	var revoked *time.Time
-	if err := query.QueryRow(ctx, `SELECT revoked_at FROM device_tokens WHERE id=$1::uuid AND user_id=$2::uuid`, deviceID, userID).Scan(&revoked); queryErrNoRows(err) {
-		return nil, ErrBillingBindingForbidden
-	} else if err != nil {
-		return nil, err
-	}
-	if revoked != nil {
+	if !tokenExists || revoked != nil {
 		return nil, ErrBillingBindingForbidden
 	}
-	return b, nil
+	return &b, nil
 }

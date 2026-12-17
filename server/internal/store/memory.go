@@ -212,7 +212,9 @@ func (s *memoryStore) ListUsers(_ context.Context) ([]UserRecord, error) {
 	defer s.mu.Unlock()
 	out := make([]UserRecord, 0, len(s.users))
 	for _, user := range s.users {
-		out = append(out, *cloneUser(&user))
+		u := *cloneUser(&user)
+		u.PasswordHash = ""
+		out = append(out, u)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
@@ -295,6 +297,9 @@ func (s *memoryStore) TouchSession(_ context.Context, tokenHash string, at time.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if session, ok := s.sessions[tokenHash]; ok {
+		if at.Sub(session.LastSeenAt) < touchThrottleWindow {
+			return nil
+		}
 		session.LastSeenAt = at
 		s.sessions[tokenHash] = session
 	}
@@ -498,7 +503,9 @@ func (s *memoryStore) ListMembers(_ context.Context, teamID string) ([]TeamMembe
 		if role == "" {
 			role = MemberRoleMember
 		}
-		out = append(out, TeamMemberView{User: *cloneUser(&user), Role: role, CreatedAt: joinedAt, MemberDisabledAt: copyTime(s.memberDisabled[key]), MonthlyBudgetCredits: s.memberBudgets[key]})
+		u := *cloneUser(&user)
+		u.PasswordHash = ""
+		out = append(out, TeamMemberView{User: u, Role: role, CreatedAt: joinedAt, MemberDisabledAt: copyTime(s.memberDisabled[key]), MonthlyBudgetCredits: s.memberBudgets[key]})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil

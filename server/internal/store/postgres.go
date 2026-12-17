@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,13 +25,109 @@ type PostgresStore struct {
 	pool *pgxpool.Pool
 }
 
-func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error) {
+const (
+	defaultPostgresMaxConns         int32 = 25
+	defaultPostgresMinConns         int32 = 2
+	defaultPostgresConnectTimeout         = 5 * time.Second
+	defaultPostgresLifetimeJitter         = 5 * time.Minute
+	defaultPostgresLockTimeout            = "5s"
+	defaultPostgresIdleInTxTimeout        = "30s"
+	defaultPostgresStatementTimeout       = "60s"
+)
+
+func parsePostgresPoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	// 与 postgres.js max:10 对齐,临界区并发行为才有可比性。
-	cfg.MaxConns = 10
+	// 原实现在 ParseConfig 后硬编码 cfg.MaxConns=10 会覆盖 DSN 参数并在高并发/大盘查询下迅速打满池；
+	// 优先尊重 DATABASE_URL 显式指定的 pool_max_conns / pool_min_conns，其次读取 DB_MAX_CONNS / DB_MIN_CONNS，
+	// 未指定时使用合理默认值，并补充连接与锁/事务/语句超时保护。
+	if !hasConnParam(databaseURL, "pool_max_conns") {
+		if v, ok := parsePositiveInt32Env("DB_MAX_CONNS"); ok {
+			cfg.MaxConns = v
+		} else {
+			cfg.MaxConns = defaultPostgresMaxConns
+		}
+	}
+	if !hasConnParam(databaseURL, "pool_min_conns") {
+		minConns := defaultPostgresMinConns
+		if v, ok := parseNonNegativeInt32Env("DB_MIN_CONNS"); ok {
+			minConns = v
+		}
+		if minConns > cfg.MaxConns {
+			minConns = cfg.MaxConns
+		}
+		cfg.MinConns = minConns
+	}
+	if !hasConnParam(databaseURL, "pool_max_conn_lifetime_jitter") && cfg.MaxConnLifetimeJitter == 0 {
+		cfg.MaxConnLifetimeJitter = defaultPostgresLifetimeJitter
+	}
+	if cfg.ConnConfig.ConnectTimeout == 0 {
+		cfg.ConnConfig.ConnectTimeout = defaultPostgresConnectTimeout
+	}
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	if _, ok := cfg.ConnConfig.RuntimeParams["lock_timeout"]; !ok {
+		cfg.ConnConfig.RuntimeParams["lock_timeout"] = defaultPostgresLockTimeout
+	}
+	if _, ok := cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]; !ok {
+		cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = defaultPostgresIdleInTxTimeout
+	}
+	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
+		cfg.ConnConfig.RuntimeParams["statement_timeout"] = defaultPostgresStatementTimeout
+	}
+	return cfg, nil
+}
+
+func hasConnParam(databaseURL, key string) bool {
+	trimmed := strings.TrimSpace(databaseURL)
+	if strings.HasPrefix(trimmed, "postgres://") || strings.HasPrefix(trimmed, "postgresql://") {
+		if parsed, err := url.Parse(trimmed); err == nil {
+			if parsed.Query().Has(key) {
+				return true
+			}
+		}
+	}
+	for _, field := range strings.Fields(trimmed) {
+		k, _, ok := strings.Cut(field, "=")
+		if ok && k == key {
+			return true
+		}
+	}
+	return false
+}
+
+func parsePositiveInt32Env(name string) (int32, bool) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return int32(n), true
+}
+
+func parseNonNegativeInt32Env(name string) (int32, bool) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return int32(n), true
+}
+
+func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error) {
+	cfg, err := parsePostgresPoolConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -155,7 +254,8 @@ func (s *PostgresStore) CreateUser(ctx context.Context, input UserInput) (*UserR
 }
 
 func (s *PostgresStore) ListUsers(ctx context.Context) ([]UserRecord, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+userCols+` FROM users ORDER BY created_at ASC`)
+	// 列表接口不读取 password_hash，避免冗余传输敏感凭证。
+	rows, err := s.pool.Query(ctx, `SELECT id::text, email, '', display_name, role, disabled_at, created_at FROM users ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -302,8 +402,14 @@ func (s *PostgresStore) FindSession(ctx context.Context, tokenHash string) (*Ses
 	return &r, nil
 }
 
+// touchThrottleWindow:高频鉴权对 sessions.last_seen_at / device_tokens.last_used_at / personal_api_keys.last_used_at 的 60s 写节流窗口。
+const touchThrottleWindow = 60 * time.Second
+
 func (s *PostgresStore) TouchSession(ctx context.Context, tokenHash string, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `UPDATE sessions SET last_seen_at = $2::timestamptz WHERE token_hash = $1`, tokenHash, at)
+	// 60s 写节流：同一会话 60s 内重复请求不再获取行写锁、不产生 WAL 与死元组。
+	_, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET last_seen_at = $2::timestamptz
+		WHERE token_hash = $1 AND last_seen_at <= $2::timestamptz - interval '60 seconds'`, tokenHash, at)
 	return err
 }
 
@@ -558,9 +664,10 @@ func auditActorID(entry *InsertAuditLogInput) string {
 }
 
 func (s *PostgresStore) ListMembers(ctx context.Context, teamID string) ([]TeamMemberView, error) {
+	// 成员列表不读取 u.password_hash。
 	rows, err := s.pool.Query(ctx, `
 		SELECT m.role, m.created_at, m.disabled_at, COALESCE(m.monthly_budget_credits::text, ''),
-			u.id::text, u.email, u.password_hash, u.display_name, u.role, u.disabled_at, u.created_at
+			u.id::text, u.email, u.display_name, u.role, u.disabled_at, u.created_at
 		FROM team_members m
 		JOIN users u ON u.id = m.user_id
 		WHERE m.team_id = $1::uuid
@@ -576,7 +683,7 @@ func (s *PostgresStore) ListMembers(ctx context.Context, teamID string) ([]TeamM
 			memRole  string
 			userRole string
 		)
-		if err := rows.Scan(&memRole, &v.CreatedAt, &v.MemberDisabledAt, &v.MonthlyBudgetCredits, &v.User.ID, &v.User.Email, &v.User.PasswordHash, &v.User.DisplayName, &userRole, &v.User.DisabledAt, &v.User.CreatedAt); err != nil {
+		if err := rows.Scan(&memRole, &v.CreatedAt, &v.MemberDisabledAt, &v.MonthlyBudgetCredits, &v.User.ID, &v.User.Email, &v.User.DisplayName, &userRole, &v.User.DisabledAt, &v.User.CreatedAt); err != nil {
 			return nil, err
 		}
 		v.User.Role = UserRole(userRole)

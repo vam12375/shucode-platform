@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,15 +63,18 @@ func (s *PostgresStore) FindDeviceTokenByID(ctx context.Context, id string) (*De
 	return scanDeviceToken(rows)
 }
 
+const deviceTokenListCols = `id::text, user_id::text, name, platform, '', '', token_hint, created_at, last_used_at, revoked_at`
+
 func (s *PostgresStore) ListDeviceTokens(ctx context.Context, userID string) ([]DeviceTokenRecord, error) {
 	var rows pgx.Rows
 	var err error
+	// 列表接口跳过 token_hash 与 token_ciphertext，避免冗余读取敏感凭据。
 	if userID != "" {
 		rows, err = s.pool.Query(ctx,
-			`SELECT `+deviceTokenCols+` FROM device_tokens WHERE user_id = $1::uuid ORDER BY created_at DESC`, userID)
+			`SELECT `+deviceTokenListCols+` FROM device_tokens WHERE user_id = $1::uuid ORDER BY created_at DESC, id DESC`, userID)
 	} else {
 		rows, err = s.pool.Query(ctx,
-			`SELECT `+deviceTokenCols+` FROM device_tokens ORDER BY created_at DESC LIMIT 500`)
+			`SELECT `+deviceTokenListCols+` FROM device_tokens ORDER BY created_at DESC, id DESC LIMIT 500`)
 	}
 	if err != nil {
 		return nil, err
@@ -95,16 +99,37 @@ const deviceTokenScope = `
 		))`
 
 func (s *PostgresStore) ListDeviceTokensPage(ctx context.Context, filter DeviceTokenFilter) ([]DeviceTokenRecord, error) {
+	// 按非空过滤条件动态拼装 WHERE，避免 generic plan 退化导致无法命中 (user_id, created_at DESC, id DESC) / (created_at DESC, id DESC) 索引。
+	var conds []string
+	var args []any
+	if filter.UserID != "" {
+		args = append(args, filter.UserID)
+		conds = append(conds, "d.user_id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	if filter.TeamID != "" {
+		args = append(args, filter.TeamID)
+		conds = append(conds, "EXISTS (SELECT 1 FROM team_members m WHERE m.team_id = $"+strconv.Itoa(len(args))+"::uuid AND m.user_id = d.user_id)")
+	}
+	if filter.CursorCreatedAt != nil && filter.CursorID != "" {
+		args = append(args, *filter.CursorCreatedAt, filter.CursorID)
+		conds = append(conds, "(d.created_at, d.id) < ($"+strconv.Itoa(len(args)-1)+"::timestamptz, $"+strconv.Itoa(len(args))+"::uuid)")
+	}
+	if filter.ID != "" {
+		args = append(args, filter.ID)
+		conds = append(conds, "d.id = $"+strconv.Itoa(len(args))+"::uuid")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, filter.pageLimit())
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.id::text, d.user_id::text, COALESCE(u.email, '(已删除)'), d.name,
 			COALESCE(d.platform, ''), d.token_hint, d.created_at, d.last_used_at, d.revoked_at
 		FROM device_tokens d
-		LEFT JOIN users u ON u.id = d.user_id `+deviceTokenScope+`
-			AND ($3::timestamptz IS NULL OR $4::uuid IS NULL OR (d.created_at, d.id) < ($3, $4))
-			AND ($5::uuid IS NULL OR d.id = $5)
+		LEFT JOIN users u ON u.id = d.user_id `+where+`
 		ORDER BY d.created_at DESC, d.id DESC
-		LIMIT $6`, nullIfEmpty(filter.UserID), nullIfEmpty(filter.TeamID), filter.CursorCreatedAt,
-		nullIfEmpty(filter.CursorID), nullIfEmpty(filter.ID), filter.pageLimit())
+		LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +196,10 @@ func (s *PostgresStore) SummarizeDeviceTokens(ctx context.Context, filter Device
 }
 
 func (s *PostgresStore) TouchDeviceToken(ctx context.Context, id string, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `UPDATE device_tokens SET last_used_at = $2::timestamptz WHERE id = $1::uuid`, id, at)
+	// 60s 写节流：同一设备 60s 内的并发/连续请求不竞争行锁，不产生死元组。
+	_, err := s.pool.Exec(ctx, `
+		UPDATE device_tokens SET last_used_at = $2::timestamptz
+		WHERE id = $1::uuid AND (last_used_at IS NULL OR last_used_at <= $2::timestamptz - interval '60 seconds')`, id, at)
 	return err
 }
 
@@ -385,7 +413,8 @@ func (s *PostgresStore) InsertRelease(ctx context.Context, input InsertReleaseIn
 }
 
 func (s *PostgresStore) ListReleases(ctx context.Context) ([]ReleaseRecord, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+releaseCols+` FROM builtin_releases ORDER BY revision DESC`)
+	// 版本列表只返回元信息，不拉取每个历史版本的巨型 content JSONB。
+	rows, err := s.pool.Query(ctx, `SELECT revision, NULL::jsonb, published_at, published_by::text, is_active FROM builtin_releases ORDER BY revision DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -854,6 +883,7 @@ func (s *PostgresStore) ReportUpstreamFailure(ctx context.Context, id, reason st
 }
 
 func (s *PostgresStore) ReportUpstreamSuccess(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE upstream_providers SET consecutive_failures = 0 WHERE id = $1::uuid`, id)
+	// 仅在存在连续失败计数时清零，避免健康状态下所有并发请求竞争同一供应商行写锁并产生无意义 WAL 与死元组。
+	_, err := s.pool.Exec(ctx, `UPDATE upstream_providers SET consecutive_failures = 0 WHERE id = $1::uuid AND consecutive_failures > 0`, id)
 	return err
 }
