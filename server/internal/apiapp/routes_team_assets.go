@@ -86,6 +86,7 @@ func registerTeamAssetRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
+		extendUploadReadDeadline(c)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, teamassets.MaxAssetBytes+teamAssetMultipartOverhead)
 		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
 			var tooLarge *http.MaxBytesError

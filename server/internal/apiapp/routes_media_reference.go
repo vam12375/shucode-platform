@@ -34,6 +34,7 @@ func registerMediaReferenceRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
+		extendUploadReadDeadline(c)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, media.MaxReferenceBytes+(1<<20))
 		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
 			c.JSON(413, fail(413, "source_video_too_large"))
@@ -60,32 +61,49 @@ func registerMediaReferenceRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
-		// kind 缺省为 video，保持既有客户端行为不变；音频上限更小，按 kind 选择读体上限。
-		kind := c.Request.FormValue("kind")
-		if kind == "" {
-			kind = "video"
-		}
-		bodyLimit := int64(media.MaxVideo)
-		if kind == "audio" {
-			bodyLimit = media.MaxAudio
-		} else if kind != "video" {
+		// 修复：不能在设置 MaxBytesReader 之前调用 c.Request.FormValue("kind")，
+		// 否则 net/http 会先以无上限体和 32 MiB 内存阈值触发 ParseMultipartForm，导致后续 MaxBytesReader 彻底失效并撑爆 /tmp tmpfs。
+		// 这里先只读 URL query 选择初始硬上限并立即套用 MaxBytesReader，解析完表单后再校验 multipart 字段里的 kind 与精确大小上限。
+		extendUploadReadDeadline(c)
+		queryKind := c.Query("kind")
+		if queryKind != "" && queryKind != "video" && queryKind != "audio" {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "reference_clip_kind_invalid"))
 			return
 		}
+		bodyLimit := int64(media.MaxVideo)
+		if queryKind == "audio" {
+			bodyLimit = media.MaxAudio
+		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bodyLimit+(1<<20))
 		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
-			c.JSON(http.StatusRequestEntityTooLarge, fail(http.StatusRequestEntityTooLarge, "video_reference_clip_size_limit"))
+			code := "video_reference_clip_size_limit"
+			if queryKind == "audio" {
+				code = "video_reference_audio_size_limit"
+			}
+			c.JSON(http.StatusRequestEntityTooLarge, fail(http.StatusRequestEntityTooLarge, code))
 			return
 		}
 		if c.Request.MultipartForm != nil {
 			defer c.Request.MultipartForm.RemoveAll()
 		}
-		file, _, err := c.Request.FormFile("file")
+		kind := c.Request.FormValue("kind")
+		if kind == "" {
+			kind = "video"
+		}
+		if kind != "video" && kind != "audio" {
+			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "reference_clip_kind_invalid"))
+			return
+		}
+		file, header, err := c.Request.FormFile("file")
 		if err != nil {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "video_reference_clip_required"))
 			return
 		}
 		defer file.Close()
+		if kind == "audio" && header.Size > media.MaxAudio {
+			c.JSON(http.StatusRequestEntityTooLarge, fail(http.StatusRequestEntityTooLarge, "video_reference_audio_size_limit"))
+			return
+		}
 		start, startErr := strconv.ParseFloat(c.Request.FormValue("startSeconds"), 64)
 		end, endErr := strconv.ParseFloat(c.Request.FormValue("endSeconds"), 64)
 		if c.Request.FormValue("sourceAssetId") == "" || c.Request.FormValue("sourceChecksum") == "" || startErr != nil || endErr != nil || math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(end) || math.IsInf(end, 0) {

@@ -10,10 +10,25 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/vam12375/shucode-platform/server/internal/alipay"
+	"github.com/vam12375/shucode-platform/server/internal/crypto"
 )
 
 const paymentConfigKey = "payments:alipay:current"
 const paymentConfigVersionPrefix = "payments:alipay:version:"
+const maxCachedAlipayClients = 32
+
+type paymentClientCacheKey struct {
+	id                   string
+	appID                string
+	sellerID             string
+	gateway              string
+	privateKeyCiphertext string
+	publicKeyCiphertext  string
+	notifyURL            string
+	returnURL            string
+	secretBox            *crypto.SecretBox
+	httpClient           *http.Client
+}
 
 type paymentConfiguration struct {
 	ID                   string `json:"id"`
@@ -97,6 +112,27 @@ func paymentClient(deps *Deps, config paymentConfiguration) (*alipay.Client, err
 	if deps.SecretBox == nil {
 		return nil, errors.New("payment encryption unavailable")
 	}
+	notify, ret := paymentURLs(deps)
+	cacheKey := paymentClientCacheKey{
+		id:                   config.ID,
+		appID:                config.AppID,
+		sellerID:             config.SellerID,
+		gateway:              config.Gateway,
+		privateKeyCiphertext: config.PrivateKeyCiphertext,
+		publicKeyCiphertext:  config.PublicKeyCiphertext,
+		notifyURL:            notify,
+		returnURL:            ret,
+		secretBox:            deps.SecretBox,
+		httpClient:           deps.PaymentHTTPClient,
+	}
+	if config.ID != "" {
+		deps.paymentClientsMu.Lock()
+		cached := deps.paymentClients[cacheKey]
+		deps.paymentClientsMu.Unlock()
+		if cached != nil {
+			return cached, nil
+		}
+	}
 	private, err := deps.SecretBox.Decrypt(config.PrivateKeyCiphertext)
 	if err != nil {
 		return nil, errors.New("payment key unavailable")
@@ -109,12 +145,26 @@ func paymentClient(deps *Deps, config paymentConfiguration) (*alipay.Client, err
 	if config.Gateway == "sandbox" {
 		gateway = "https://openapi-sandbox.dl.alipaydev.com/gateway.do"
 	}
-	notify, ret := paymentURLs(deps)
 	client := deps.PaymentHTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: paymentQueryTimeout}
 	}
-	return alipay.New(alipay.Config{AppID: config.AppID, SellerID: config.SellerID, PrivateKey: private, PublicKey: public, NotifyURL: notify, ReturnURL: ret, GatewayURL: gateway}, client)
+	built, err := alipay.New(alipay.Config{AppID: config.AppID, SellerID: config.SellerID, PrivateKey: private, PublicKey: public, NotifyURL: notify, ReturnURL: ret, GatewayURL: gateway}, client)
+	if err != nil {
+		return nil, err
+	}
+	// alipay.Client 构造后完全不可变且并发安全；按配置版本与密钥密文缓存，避免每次下单/查单/回调重跑 AES 解密与 RSA Validate。
+	if config.ID != "" {
+		deps.paymentClientsMu.Lock()
+		if deps.paymentClients == nil {
+			deps.paymentClients = make(map[paymentClientCacheKey]*alipay.Client, 4)
+		} else if len(deps.paymentClients) >= maxCachedAlipayClients {
+			clear(deps.paymentClients)
+		}
+		deps.paymentClients[cacheKey] = built
+		deps.paymentClientsMu.Unlock()
+	}
+	return built, nil
 }
 
 func publicPaymentConfig(deps *Deps, config paymentConfiguration) gin.H {
@@ -157,10 +207,13 @@ func registerPaymentConfigRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
-		config, err := loadPaymentConfig(ctx, deps, "")
-		if err != nil {
-			c.JSON(503, fail(503, "支付配置不可用"))
-			return
+		// 直接反序列化已读取的 oldRaw，消除对同一 key 的二次 DB 读取。
+		config := paymentConfiguration{Gateway: "production"}
+		if len(oldRaw) > 0 {
+			if json.Unmarshal(oldRaw, &config) != nil || config.ID == "" {
+				c.JSON(503, fail(503, "支付配置不可用"))
+				return
+			}
 		}
 		enabled, eOK := body["enabled"].(bool)
 		app, aOK := body["appId"].(string)

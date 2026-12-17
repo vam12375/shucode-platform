@@ -9,6 +9,117 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
+// analysisBatchContext 一次性加载分析模型评估所需的全部只读元数据，消除循环内 N×(Release+Routes+Providers+Protocols) N+1。
+type analysisBatchContext struct {
+	compiled      *compiledReleaseCapabilities
+	routesByModel map[string][]store.UpstreamRouteRecord
+	providersByID map[string]store.UpstreamProviderRecord
+	providerAvail map[string]bool
+	protocols     map[string]store.UpstreamProtocol
+}
+
+func loadAnalysisBatchContext(ctx context.Context, deps *Deps, modelIDs []string) (*analysisBatchContext, error) {
+	active, err := deps.Store.GetActiveRelease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	compiled, err := loadCompiledReleaseCapabilities(active)
+	if err != nil {
+		return nil, err
+	}
+	routes, err := deps.Store.ListUpstreamRoutes(ctx, "", true)
+	if err != nil {
+		return nil, err
+	}
+	providers, err := deps.Store.ListUpstreamProviders(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	protocols, err := gatewayModelProtocols(ctx, deps, modelIDs)
+	if err != nil {
+		return nil, err
+	}
+	routesByModel := make(map[string][]store.UpstreamRouteRecord)
+	for _, r := range routes {
+		routesByModel[r.ModelID] = append(routesByModel[r.ModelID], r)
+	}
+	providersByID := make(map[string]store.UpstreamProviderRecord, len(providers))
+	for _, p := range providers {
+		providersByID[p.ID] = p
+	}
+	return &analysisBatchContext{
+		compiled:      compiled,
+		routesByModel: routesByModel,
+		providersByID: providersByID,
+		providerAvail: make(map[string]bool, len(providers)),
+		protocols:     protocols,
+	}, nil
+}
+
+func (b *analysisBatchContext) isProviderAvailable(deps *Deps, providerID string) bool {
+	if avail, checked := b.providerAvail[providerID]; checked {
+		return avail
+	}
+	p, ok := b.providersByID[providerID]
+	avail := ok && analysisProviderAvailable(deps, &p)
+	b.providerAvail[providerID] = avail
+	return avail
+}
+
+func (b *analysisBatchContext) unavailableReason(deps *Deps, model store.PlatformModelRecord, vision bool) (string, error) {
+	config, err := effectiveAnalysisModelCapabilitiesCompiled(deps, b.compiled, model)
+	if err != nil {
+		return "", err
+	}
+	if reason := analysisCapabilitiesReason(config, vision); reason != "" {
+		return reason, nil
+	}
+	routes := b.routesByModel[model.ModelID]
+	available := false
+	for _, route := range routes {
+		if !route.Enabled {
+			continue
+		}
+		if b.isProviderAvailable(deps, route.ProviderID) {
+			available = true
+			break
+		}
+	}
+	if len(routes) == 0 && model.UpstreamProviderID != "" {
+		available = b.isProviderAvailable(deps, model.UpstreamProviderID)
+	}
+	if !available {
+		return "upstream_unavailable", nil
+	}
+	if _, protocolAvailable := b.protocols[model.ModelID]; !protocolAvailable {
+		return "upstream_unavailable", nil
+	}
+	return "", nil
+}
+
+func analysisCapabilitiesReason(config *modelCapabilityConfig, vision bool) string {
+	if config == nil || config.Properties.ContextWindow <= 0 || config.OptionSpecs.MaxOutputTokens.Max <= 0 || !config.Properties.InputFormat.SupportsText || !config.Properties.OutputFormat.SupportsText {
+		return "model_config_invalid"
+	}
+	if vision && !config.Properties.InputFormat.SupportsImage {
+		return "vision_required"
+	}
+	reasoning := config.OptionSpecs.ReasoningLevel
+	high := false
+	if reasoning != nil && strings.TrimSpace(reasoning.Map) != "" {
+		for _, value := range reasoning.Values {
+			if value == "high" {
+				high = true
+				break
+			}
+		}
+	}
+	if !high {
+		return "high_reasoning_required"
+	}
+	return ""
+}
+
 func registerMediaSourceRoutes(router *gin.Engine, deps *Deps) {
 	router.POST("/api/v1/media/reference-analyses", func(c *gin.Context) {
 		auth, membership, ok := mediaIdentity(c, deps)
@@ -46,13 +157,23 @@ func registerMediaSourceRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
-		result := make([]contracts.VideoAnalysisModel, 0, len(models))
-		defaultID := ""
+		allowedModels := make([]store.PlatformModelRecord, 0, len(models))
+		allowedIDs := make([]string, 0, len(models))
 		for _, model := range models {
-			if !model.Enabled || !store.TeamModelAllowed(policy, model.ModelID) {
-				continue
+			if model.Enabled && store.TeamModelAllowed(policy, model.ModelID) {
+				allowedModels = append(allowedModels, model)
+				allowedIDs = append(allowedIDs, model.ModelID)
 			}
-			reason, err := analysisModelUnavailableReason(ctx, deps, model, true)
+		}
+		batch, err := loadAnalysisBatchContext(ctx, deps, allowedIDs)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		result := make([]contracts.VideoAnalysisModel, 0, len(allowedModels))
+		defaultID := ""
+		for _, model := range allowedModels {
+			reason, err := batch.unavailableReason(deps, model, true)
 			if err != nil {
 				internalError(c, deps, err)
 				return
@@ -101,36 +222,49 @@ func registerMediaSourceRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
+		candidates := make([]store.PlatformModelRecord, 0, len(models))
+		candidateIDs := make([]string, 0, len(models))
 		for _, model := range models {
 			if !model.Enabled || !store.TeamModelAllowed(policy, model.ModelID) || (selectedID != "" && selectedID != model.ModelID) {
 				continue
 			}
-			allowed, err := analysisModelAvailable(ctx, deps, model, rawVision == "1")
+			candidates = append(candidates, model)
+			candidateIDs = append(candidateIDs, model.ModelID)
+		}
+		if len(candidates) == 0 {
+			c.JSON(503, fail(503, "platform_analysis_model_unavailable"))
+			return
+		}
+		batch, err := loadAnalysisBatchContext(ctx, deps, candidateIDs)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		vision := rawVision == "1"
+		for _, model := range candidates {
+			reason, err := batch.unavailableReason(deps, model, vision)
 			if err != nil {
 				internalError(c, deps, err)
 				return
 			}
-			if !allowed {
+			if reason != "" {
 				continue
 			}
-			protocol, available, err := gatewayProtocolForModel(ctx, deps, model)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
+			protocol, available := batch.protocols[model.ModelID]
 			if !available {
 				continue
 			}
 			envelope := buildUserConfigEnvelope(BuildUserConfigInput{
 				UserID: auth.User.ID, TeamID: membership.Team.ID, DeviceTokenID: auth.Device.ID,
-				GatewayAPI:     gatewayAPI{Type: deps.Env.GatewayAPIType, BaseURL: deps.Env.GatewayAPIBaseURL},
-				Models:         []userConfigModel{{ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol, ConfigMode: model.ConfigMode, Config: canonicalModelConfig(model.ModelConfig)}},
-				DefaultModelID: model.ModelID, ProviderName: "Mendao Video Analysis",
+				GatewayAPI:          gatewayAPI{Type: deps.Env.GatewayAPIType, BaseURL: deps.Env.GatewayAPIBaseURL},
+				Models:              []userConfigModel{{ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol, ConfigMode: model.ConfigMode, Config: canonicalModelConfig(model.ModelConfig)}},
+				DefaultModelID:      model.ModelID,
+				ProviderName:        "Mendao Video Analysis",
 				ProvisioningVersion: version,
 			})
 
 			setSourceAnalysisReasoning(envelope)
-			c.JSON(200, okData(gin.H{"envelope": withPlatformAccessToken(envelope, auth.PlaintextToken)}))
+			c.JSON(200, okData(gin.H{"envelope": withPlatformAccessToken(envelope, auth.resolvePlaintextToken(deps))}))
 			return
 		}
 		c.JSON(503, fail(503, "platform_analysis_model_unavailable"))
@@ -147,24 +281,8 @@ func analysisModelUnavailableReason(ctx context.Context, deps *Deps, model store
 	if err != nil {
 		return "", err
 	}
-	if config == nil || config.Properties.ContextWindow <= 0 || config.OptionSpecs.MaxOutputTokens.Max <= 0 || !config.Properties.InputFormat.SupportsText || !config.Properties.OutputFormat.SupportsText {
-		return "model_config_invalid", nil
-	}
-	if vision && !config.Properties.InputFormat.SupportsImage {
-		return "vision_required", nil
-	}
-	reasoning := config.OptionSpecs.ReasoningLevel
-	high := false
-	if reasoning != nil && strings.TrimSpace(reasoning.Map) != "" {
-		for _, value := range reasoning.Values {
-			if value == "high" {
-				high = true
-				break
-			}
-		}
-	}
-	if !high {
-		return "high_reasoning_required", nil
+	if reason := analysisCapabilitiesReason(config, vision); reason != "" {
+		return reason, nil
 	}
 	// 能力和真实连接决定资格，不能再按供应商品牌或上游型号名称筛选。
 	routes, err := deps.Store.ListUpstreamRoutes(ctx, model.ModelID, true)
@@ -172,19 +290,21 @@ func analysisModelUnavailableReason(ctx context.Context, deps *Deps, model store
 		return "", err
 	}
 	available := false
-	for _, route := range routes {
-		if !route.Enabled {
-			continue
-		}
-		provider, err := deps.Store.GetUpstreamProvider(ctx, route.ProviderID)
+	if len(routes) > 0 {
+		providers, err := loadProvidersByID(ctx, deps)
 		if err != nil {
 			return "", err
 		}
-		if analysisProviderAvailable(deps, provider) {
-			available = true
+		for _, route := range routes {
+			if !route.Enabled {
+				continue
+			}
+			if p, ok := providers[route.ProviderID]; ok && analysisProviderAvailable(deps, &p) {
+				available = true
+				break
+			}
 		}
-	}
-	if len(routes) == 0 && model.UpstreamProviderID != "" {
+	} else if model.UpstreamProviderID != "" {
 		provider, err := deps.Store.GetUpstreamProvider(ctx, model.UpstreamProviderID)
 		if err != nil {
 			return "", err

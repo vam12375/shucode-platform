@@ -138,3 +138,48 @@ func TestReferenceClipUploadIsTeamScopedAndIdempotent(t *testing.T) {
 		t.Fatalf("replay created duplicate internal assets: %d", internal)
 	}
 }
+
+func TestReferenceClipsEnforcesMaxBytesBeforeFormParsing(t *testing.T) {
+	f, token, _ := newUserConfigPolicyFixture(t)
+	f.deps.Media.Blobs.Root = t.TempDir()
+
+	// query kind 非法应在读请求体前立即返回 400。
+	reqBadQuery := httptest.NewRequest("POST", "/api/v1/media/reference-clips?kind=bad", bytes.NewBufferString("ignored"))
+	reqBadQuery.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	f.engine.ServeHTTP(w, reqBadQuery)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "reference_clip_kind_invalid") {
+		t.Fatalf("invalid query kind: %d %s", w.Code, w.Body.String())
+	}
+
+	// query kind=audio 超过 MaxAudio+1MiB 必须被 MaxBytesReader 拦截返回 413。
+	oversizedAudio := make([]byte, media.MaxAudio+(2<<20))
+	reqTooLargeQuery := httptest.NewRequest("POST", "/api/v1/media/reference-clips?kind=audio", bytes.NewReader(oversizedAudio))
+	reqTooLargeQuery.Header.Set("Authorization", "Bearer "+token)
+	reqTooLargeQuery.Header.Set("Content-Type", "multipart/form-data; boundary=testboundary")
+	w = httptest.NewRecorder()
+	f.engine.ServeHTTP(w, reqTooLargeQuery)
+	if w.Code != 413 || !strings.Contains(w.Body.String(), "video_reference_audio_size_limit") {
+		t.Fatalf("oversized audio query upload: %d %s", w.Code, w.Body.String())
+	}
+
+	// multipart 字段中声明 kind=audio 且文件超 MaxAudio 时也必须返回 413。
+	body := new(bytes.Buffer)
+	writer := multipart.NewWriter(body)
+	_ = writer.WriteField("kind", "audio")
+	_ = writer.WriteField("sourceAssetId", "src")
+	_ = writer.WriteField("sourceChecksum", strings.Repeat("a", 64))
+	_ = writer.WriteField("startSeconds", "0")
+	_ = writer.WriteField("endSeconds", "1")
+	part, _ := writer.CreateFormFile("file", "clip.wav")
+	_, _ = part.Write(make([]byte, media.MaxAudio+16))
+	_ = writer.Close()
+	reqTooLargeForm := httptest.NewRequest("POST", "/api/v1/media/reference-clips", body)
+	reqTooLargeForm.Header.Set("Authorization", "Bearer "+token)
+	reqTooLargeForm.Header.Set("Content-Type", writer.FormDataContentType())
+	w = httptest.NewRecorder()
+	f.engine.ServeHTTP(w, reqTooLargeForm)
+	if w.Code != 413 || !strings.Contains(w.Body.String(), "video_reference_audio_size_limit") {
+		t.Fatalf("oversized audio form upload: %d %s", w.Code, w.Body.String())
+	}
+}

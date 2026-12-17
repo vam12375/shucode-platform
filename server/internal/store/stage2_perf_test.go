@@ -54,7 +54,7 @@ func runStage2StoreOptimizations(t *testing.T, ctx context.Context, s PlatformSt
 		t.Fatalf("ListMembers: err=%v members=%+v", err, members)
 	}
 
-	// 2. TouchSession 与 TouchDeviceToken 60s 写节流。
+	// 2. 会话活动时间单调更新，设备使用时间保留 60s 写节流。
 	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	if err := s.CreateSession(ctx, SessionRecord{
 		TokenHash: "sess-throttle-hash", UserID: user.ID,
@@ -62,12 +62,16 @@ func runStage2StoreOptimizations(t *testing.T, ctx context.Context, s PlatformSt
 	}); err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	if err := s.TouchSession(ctx, "sess-throttle-hash", t0.Add(30*time.Second)); err != nil {
+	t30 := t0.Add(30 * time.Second)
+	if err := s.TouchSession(ctx, "sess-throttle-hash", t30); err != nil {
 		t.Fatalf("TouchSession 30s: %v", err)
 	}
+	if err := s.TouchSession(ctx, "sess-throttle-hash", t0); err != nil {
+		t.Fatalf("TouchSession out of order: %v", err)
+	}
 	sess, err := s.FindSession(ctx, "sess-throttle-hash")
-	if err != nil || !sess.LastSeenAt.Equal(t0) {
-		t.Fatalf("expected 30s TouchSession throttled: got %v want %v (err=%v)", sess.LastSeenAt, t0, err)
+	if err != nil || !sess.LastSeenAt.Equal(t30) {
+		t.Fatalf("expected latest TouchSession persisted: got %v want %v (err=%v)", sess.LastSeenAt, t30, err)
 	}
 	t60 := t0.Add(60 * time.Second)
 	if err := s.TouchSession(ctx, "sess-throttle-hash", t60); err != nil {

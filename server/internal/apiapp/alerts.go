@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -152,7 +153,11 @@ func sendAlertWebhook(ctx context.Context, deps *Deps, name, metric, message str
 		deps.Logger.Warn("告警 webhook 推送失败", "error", err)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() {
+		// 排空有限响应体后再关闭，避免破坏 HTTP/1.1 Keep-Alive 连接复用。
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		deps.Logger.Warn("告警 webhook 返回非 2xx", "status", resp.StatusCode)
 	}

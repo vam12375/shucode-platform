@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/vam12375/shucode-platform/server/internal/contracts"
-	"github.com/vam12375/shucode-platform/server/internal/crypto"
 	"github.com/vam12375/shucode-platform/server/internal/events"
 	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/pricing"
@@ -103,7 +102,11 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(400, fail(400, "请求参数不合法（系统管理员密码至少 12 位）"))
 			return
 		}
-		hash, err := crypto.HashPassword(password)
+		hash, busy, err := hashPasswordWithGate(deps, password)
+		if busy {
+			writePasswordKDFBusy(c)
+			return
+		}
 		if err != nil {
 			internalError(c, deps, err)
 			return
@@ -742,7 +745,11 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(403, fail(403, "没有创建管理员的权限"))
 			return
 		}
-		hash, err := crypto.HashPassword(password)
+		hash, busy, err := hashPasswordWithGate(deps, password)
+		if busy {
+			writePasswordKDFBusy(c)
+			return
+		}
 		if err != nil {
 			internalError(c, deps, err)
 			return
@@ -874,7 +881,11 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 			}
 		}
 		if hasPassword {
-			hash, err := crypto.HashPassword(password)
+			hash, busy, err := hashPasswordWithGate(deps, password)
+			if busy {
+				writePasswordKDFBusy(c)
+				return
+			}
 			if err != nil {
 				internalError(c, deps, err)
 				return
@@ -1263,16 +1274,21 @@ func registerConsoleRoutes(router *gin.Engine, deps *Deps) {
 		for i, entry := range pricingEntries {
 			pricingMap[entry.ModelID] = i
 		}
+		// 预先一次批量读取全部模型构建查重表，消除最多 500 次循环 GetModel N+1。
+		existingModels, err := deps.Store.ListModels(ctx, true)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		existingSet := make(map[string]struct{}, len(existingModels))
+		for _, m := range existingModels {
+			existingSet[m.ModelID] = struct{}{}
+		}
 		created := []string{}
 		priced := []string{}
 		skipped := []string{}
 		for _, modelID := range requested {
-			existing, err := deps.Store.GetModel(ctx, modelID)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
-			if existing != nil {
+			if _, exists := existingSet[modelID]; exists {
 				skipped = append(skipped, modelID)
 				continue
 			}

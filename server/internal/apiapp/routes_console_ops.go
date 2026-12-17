@@ -659,7 +659,11 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			}))
 			return
 		}
-		defer resp.Body.Close()
+		defer func() {
+			// 2xx 探测路径不消费响应体，排空有限尾部再关闭以复用上游 Keep-Alive 连接。
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+		}()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			detailBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
 			detail := redactSecretString(string(detailBytes), apiKey)
@@ -799,6 +803,10 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(409, fail(409, "定价库已被他人修改，请刷新页面后重试"))
 			return
 		}
+		// 通知网关与控制面失效模型成本定价缓存。
+		if deps.ConfigEvents != nil {
+			deps.ConfigEvents.Emit(events.DomainPlatformConfig)
+		}
 		writeAudit(ctx, deps, admin, "pricing.update", "", "", map[string]any{"entries": len(entries)})
 		c.JSON(200, okData(saved))
 	})
@@ -810,18 +818,16 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		ctx := c.Request.Context()
-		helpRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyHelp)
+		values, err := deps.Store.GetConfigValues(ctx, []string{
+			contracts.PlatformConfigKeyHelp,
+			contracts.PlatformConfigKeyForceUpdate,
+		})
 		if err != nil {
 			internalError(c, deps, err)
 			return
 		}
-		forceRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyForceUpdate)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		help, _ := jsonDecode(helpRaw)
-		force, _ := jsonDecode(forceRaw)
+		help, _ := jsonDecode(values[contracts.PlatformConfigKeyHelp])
+		force, _ := jsonDecode(values[contracts.PlatformConfigKeyForceUpdate])
 		c.JSON(200, okData(gin.H{
 			"help": help, "forceUpdate": force,
 			"releaseManifestEnabled": deps.Env.ReleaseManifestEnabled,
@@ -1007,6 +1013,10 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 				}
 				pageLimit := limit + 1
 				filter.Limit = &pageLimit
+				// 非 root 用量视图不展示价格/成本快照，直接跳过 price_snapshot JSONB 读取与反序列化。
+				if user.Role != store.RoleRoot {
+					filter.OmitPriceSnapshot = true
+				}
 				records, err := deps.Store.ListUsage(c.Request.Context(), filter)
 				if err != nil {
 					internalError(c, deps, err)

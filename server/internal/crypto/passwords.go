@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -17,11 +18,16 @@ import (
 // 新哈希采用 OWASP 推荐的 N=2^14/r=8/p=5（16 MiB、5 轮，避免单次登录占用 128 MiB）；
 // 存量哈希仍按自身参数验证，登录成功后渐进重哈希。
 const (
-	scryptDefaultN = 1 << 14
-	scryptDefaultR = 8
-	scryptDefaultP = 5
-	scryptKeyLen   = 64
-	saltLen        = 16
+	scryptDefaultN     = 1 << 14
+	scryptDefaultR     = 8
+	scryptDefaultP     = 5
+	scryptKeyLen       = 64
+	saltLen            = 16
+	scryptMaxN         = 1 << 18
+	scryptMaxR         = 16
+	scryptMaxP         = 16
+	scryptMaxMemoryB   = 128 << 20 // 128 MiB 单次验证上限，防极端或损坏参数打爆 512m 容器
+	scryptMaxHashBytes = 128
 )
 
 func HashPassword(password string) (string, error) {
@@ -64,15 +70,18 @@ func VerifyPassword(password, stored string) bool {
 		return false
 	}
 	n, err := strconv.Atoi(parts[1])
-	if err != nil || n <= 0 {
+	if err != nil || n <= 1 || n > scryptMaxN || (n&(n-1)) != 0 {
 		return false
 	}
 	r, err := strconv.Atoi(parts[2])
-	if err != nil || r <= 0 {
+	if err != nil || r <= 0 || r > scryptMaxR {
 		return false
 	}
 	p, err := strconv.Atoi(parts[3])
-	if err != nil || p <= 0 {
+	if err != nil || p <= 0 || p > scryptMaxP {
+		return false
+	}
+	if uint64(128)*uint64(r)*uint64(n) > scryptMaxMemoryB {
 		return false
 	}
 	salt, err := base64.StdEncoding.DecodeString(parts[4])
@@ -80,7 +89,7 @@ func VerifyPassword(password, stored string) bool {
 		return false
 	}
 	expected, err := base64.StdEncoding.DecodeString(parts[5])
-	if err != nil || len(expected) == 0 {
+	if err != nil || len(expected) == 0 || len(expected) > scryptMaxHashBytes {
 		return false
 	}
 	derived, err := scrypt.Key([]byte(password), salt, n, r, p, len(expected))
@@ -97,7 +106,7 @@ func VerifyPassword(password, stored string) bool {
 // 访问凭据(设备 token / 会话 token)一律只存 sha256 十六进制哈希。
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
-	return fmt.Sprintf("%x", sum)
+	return hex.EncodeToString(sum[:])
 }
 
 func GenerateDeviceToken() string {
@@ -121,7 +130,7 @@ func GenerateSessionToken() string {
 func GeneratePollToken() string {
 	buf := make([]byte, 32)
 	mustRandom(buf)
-	return fmt.Sprintf("%x", buf)
+	return hex.EncodeToString(buf)
 }
 
 // DeviceTokenHint 展示位:TS 为 token.slice(-4),不足 4 位时原样返回。

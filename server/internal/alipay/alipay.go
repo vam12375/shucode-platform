@@ -264,7 +264,10 @@ func (c *Client) Query(ctx context.Context, outTradeNo string) (*Trade, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("alipay: gateway http status %d", resp.StatusCode)
 	}
@@ -338,7 +341,10 @@ func (c *Client) Close(ctx context.Context, outTradeNo string) (*Trade, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("alipay: gateway http status %d", resp.StatusCode)
 	}

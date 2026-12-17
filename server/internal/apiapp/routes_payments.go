@@ -79,6 +79,10 @@ func paymentClientForOrder(ctx context.Context, deps *Deps, order *store.Payment
 }
 
 func writePaymentCheckout(c *gin.Context, deps *Deps, order *store.PaymentOrderRecord, mobile bool) {
+	writePaymentCheckoutWithClient(c, deps, order, mobile, nil)
+}
+
+func writePaymentCheckoutWithClient(c *gin.Context, deps *Deps, order *store.PaymentOrderRecord, mobile bool, client *alipay.Client) {
 	if order.Status != store.PaymentPending {
 		c.JSON(200, okData(gin.H{"order": paymentOrderForConsole(c, order), "payUrl": ""}))
 		return
@@ -88,10 +92,13 @@ func writePaymentCheckout(c *gin.Context, deps *Deps, order *store.PaymentOrderR
 		writePaymentOrderExpired(c)
 		return
 	}
-	client, err := paymentClientForOrder(c.Request.Context(), deps, order)
-	if err != nil {
-		c.JSON(503, fail(503, "支付配置版本不可用，暂时无法生成收银台链接"))
-		return
+	if client == nil {
+		var err error
+		client, err = paymentClientForOrder(c.Request.Context(), deps, order)
+		if err != nil {
+			c.JSON(503, fail(503, "支付配置版本不可用，暂时无法生成收银台链接"))
+			return
+		}
 	}
 	payURL, err := client.PagePayURL(order.OutTradeNo, order.Subject, order.AmountFen, mobile, order.ExpiresAt)
 	if errors.Is(err, alipay.ErrOrderExpired) {
@@ -306,7 +313,7 @@ func registerPaymentRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(503, fail(503, "支付宝充值暂未启用"))
 			return
 		}
-		_, err = paymentClient(deps, config)
+		client, err := paymentClient(deps, config)
 		if err != nil {
 			c.JSON(503, fail(503, "支付宝配置不完整"))
 			return
@@ -325,7 +332,11 @@ func registerPaymentRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
-		writePaymentCheckout(c, deps, saved, mobile)
+		var reusableClient *alipay.Client
+		if saved.ConfigurationID == config.ID && saved.AppID == config.AppID && saved.SellerID == config.SellerID {
+			reusableClient = client
+		}
+		writePaymentCheckoutWithClient(c, deps, saved, mobile, reusableClient)
 	})
 
 	registerPaymentReadRoutes(router, deps)

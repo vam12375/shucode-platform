@@ -221,11 +221,15 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 				c.JSON(429, fail(429, "尝试次数过多"))
 				return
 			}
-			if !crypto.VerifyPassword(current, user.PasswordHash) {
+			validCurrent, hash, busy, err := changePasswordWithGate(deps, current, user.PasswordHash, password)
+			if busy {
+				writePasswordKDFBusy(c)
+				return
+			}
+			if !validCurrent {
 				c.JSON(403, fail(403, "当前密码不正确"))
 				return
 			}
-			hash, err := crypto.HashPassword(password)
 			if err != nil {
 				internalError(c, deps, err)
 				return
@@ -750,7 +754,11 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 				c.JSON(400, fail(400, "请填写显示名及至少10位密码"))
 				return
 			}
-			passwordHash, err := crypto.HashPassword(password)
+			passwordHash, busy, err := hashPasswordWithGate(deps, password)
+			if busy {
+				writePasswordKDFBusy(c)
+				return
+			}
 			if err != nil {
 				internalError(c, deps, err)
 				return

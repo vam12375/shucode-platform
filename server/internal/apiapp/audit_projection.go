@@ -11,6 +11,14 @@ func prepareAccountPrivacy(c *gin.Context, deps *Deps) bool {
 	if _, exists := c.Get(privateAccountKey); exists {
 		return true
 	}
+	// root 用户全局唯一且不可删除或降级，进程内缓存非空 root ID 避免每个非 root 请求都查一次 users 表。
+	deps.rootIDMu.RLock()
+	cachedID := deps.rootID
+	deps.rootIDMu.RUnlock()
+	if cachedID != "" {
+		c.Set(privateAccountKey, cachedID)
+		return true
+	}
 	account, err := deps.Store.FindRootUser(c.Request.Context())
 	if err != nil {
 		internalError(c, deps, err)
@@ -19,6 +27,9 @@ func prepareAccountPrivacy(c *gin.Context, deps *Deps) bool {
 	id := ""
 	if account != nil {
 		id = account.ID
+		deps.rootIDMu.Lock()
+		deps.rootID = id
+		deps.rootIDMu.Unlock()
 	}
 	c.Set(privateAccountKey, id)
 	return true

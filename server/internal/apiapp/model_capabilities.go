@@ -2,10 +2,12 @@ package apiapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 
@@ -173,17 +175,52 @@ func normalizeReasoningLevel(level *modelReasoningLevel) error {
 	return nil
 }
 
-func analyzeModelCapabilities(ctx context.Context, deps *Deps, modelID string) (modelCapabilityAnalysis, error) {
-	analysis := modelCapabilityAnalysis{
-		ModelID: modelID,
-		Config:  emptyModelCapabilityConfig(),
+type compiledReleaseRule struct {
+	modelRE   *regexp.Regexp
+	apiTypeRE *regexp.Regexp
+	baseURLRE *regexp.Regexp
+	config    map[string]any
+}
+
+type compiledReleaseCapabilities struct {
+	revision          int64
+	contentDigest     [32]byte
+	modelRules        []compiledReleaseRule
+	modelAPIRules     []compiledReleaseRule
+	providerSiteRules []compiledReleaseRule
+}
+
+var (
+	compiledReleaseMu    sync.RWMutex
+	compiledReleaseCache *compiledReleaseCapabilities
+)
+
+func compileCapabilityPattern(pattern string, ignoreCase bool) *regexp.Regexp {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return nil
 	}
-	active, err := deps.Store.GetActiveRelease(ctx)
+	prefix := "^(?:"
+	if ignoreCase {
+		prefix = "(?i)^(?:"
+	}
+	compiled, err := regexp.Compile(prefix + pattern + ")$")
 	if err != nil {
-		return analysis, err
+		return nil
 	}
+	return compiled
+}
+
+func loadCompiledReleaseCapabilities(active *store.ReleaseRecord) (*compiledReleaseCapabilities, error) {
 	if active == nil || len(active.Content) == 0 {
-		return analysis, nil
+		return nil, nil
+	}
+	digest := sha256.Sum256(active.Content)
+	compiledReleaseMu.RLock()
+	cached := compiledReleaseCache
+	compiledReleaseMu.RUnlock()
+	if cached != nil && cached.revision == active.Revision && cached.contentDigest == digest {
+		return cached, nil
 	}
 	var content struct {
 		Config struct {
@@ -191,39 +228,105 @@ func analyzeModelCapabilities(ctx context.Context, deps *Deps, modelID string) (
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(active.Content, &content); err != nil {
-		return analysis, err
+		return nil, err
 	}
-	analysis.ReleaseRevision = &active.Revision
 	rules := content.Config.ModelConfigRules
+	out := &compiledReleaseCapabilities{
+		revision:          active.Revision,
+		contentDigest:     digest,
+		modelRules:        make([]compiledReleaseRule, 0, len(rules.ModelRules)),
+		modelAPIRules:     make([]compiledReleaseRule, 0, len(rules.ModelAPIRules)),
+		providerSiteRules: make([]compiledReleaseRule, 0, len(rules.ProviderSiteRules)),
+	}
+	for _, r := range rules.ModelRules {
+		if re := compileCapabilityPattern(r.ModelMatch, true); re != nil {
+			out.modelRules = append(out.modelRules, compiledReleaseRule{modelRE: re, config: r.Config})
+		}
+	}
+	for _, r := range rules.ModelAPIRules {
+		re := compileCapabilityPattern(r.ModelMatch, true)
+		if re == nil {
+			continue
+		}
+		var apiRE *regexp.Regexp
+		if strings.TrimSpace(r.APITypeMatch) != "" {
+			apiRE = compileCapabilityPattern(r.APITypeMatch, false)
+			if apiRE == nil {
+				continue
+			}
+		}
+		out.modelAPIRules = append(out.modelAPIRules, compiledReleaseRule{modelRE: re, apiTypeRE: apiRE, config: r.Config})
+	}
+	for _, r := range rules.ProviderSiteRules {
+		re := compileCapabilityPattern(r.ModelMatch, true)
+		if re == nil {
+			continue
+		}
+		var urlRE *regexp.Regexp
+		if strings.TrimSpace(r.BaseURLMatch) != "" {
+			urlRE = compileCapabilityPattern(r.BaseURLMatch, false)
+			if urlRE == nil {
+				continue
+			}
+		}
+		out.providerSiteRules = append(out.providerSiteRules, compiledReleaseRule{modelRE: re, baseURLRE: urlRE, config: r.Config})
+	}
+	compiledReleaseMu.Lock()
+	compiledReleaseCache = out
+	compiledReleaseMu.Unlock()
+	return out, nil
+}
+
+func analyzeModelCapabilities(ctx context.Context, deps *Deps, modelID string) (modelCapabilityAnalysis, error) {
+	active, err := deps.Store.GetActiveRelease(ctx)
+	if err != nil {
+		return modelCapabilityAnalysis{ModelID: modelID, Config: emptyModelCapabilityConfig()}, err
+	}
+	compiled, err := loadCompiledReleaseCapabilities(active)
+	if err != nil {
+		return modelCapabilityAnalysis{ModelID: modelID, Config: emptyModelCapabilityConfig()}, err
+	}
+	return analyzeModelCapabilitiesCompiled(deps, compiled, modelID)
+}
+
+func analyzeModelCapabilitiesCompiled(deps *Deps, compiled *compiledReleaseCapabilities, modelID string) (modelCapabilityAnalysis, error) {
+	analysis := modelCapabilityAnalysis{
+		ModelID: modelID,
+		Config:  emptyModelCapabilityConfig(),
+	}
+	if compiled == nil {
+		return analysis, nil
+	}
+	rev := compiled.revision
+	analysis.ReleaseRevision = &rev
 	merged := map[string]any{}
-	apply := func(rule releaseModelRule) {
-		merged = overlayModelConfigMap(merged, rule.Config)
+	apply := func(cfg map[string]any) {
+		merged = overlayModelConfigMap(merged, cfg)
 		analysis.MatchedRules++
 	}
-	for _, rule := range rules.ModelRules {
-		if capabilityPatternMatches(rule.ModelMatch, modelID, true) {
-			apply(rule)
+	for _, rule := range compiled.modelRules {
+		if rule.modelRE.MatchString(modelID) {
+			apply(rule.config)
 		}
 	}
-	for _, rule := range rules.ModelAPIRules {
-		if !capabilityPatternMatches(rule.ModelMatch, modelID, true) {
+	for _, rule := range compiled.modelAPIRules {
+		if !rule.modelRE.MatchString(modelID) {
 			continue
 		}
-		if rule.APITypeMatch != "" &&
-			!capabilityPatternMatches(rule.APITypeMatch, deps.Env.GatewayAPIType, false) {
+		if rule.apiTypeRE != nil && !rule.apiTypeRE.MatchString(deps.Env.GatewayAPIType) {
 			continue
 		}
-		apply(rule)
+		apply(rule.config)
 	}
-	for _, rule := range rules.ProviderSiteRules {
-		if !capabilityPatternMatches(rule.ModelMatch, modelID, true) {
+	trimmedBase := strings.TrimRight(deps.Env.GatewayAPIBaseURL, "/")
+	for _, rule := range compiled.providerSiteRules {
+		if !rule.modelRE.MatchString(modelID) {
 			continue
 		}
-		if rule.BaseURLMatch != "" &&
-			!capabilityPatternMatches(rule.BaseURLMatch, strings.TrimRight(deps.Env.GatewayAPIBaseURL, "/"), false) {
+		if rule.baseURLRE != nil && !rule.baseURLRE.MatchString(trimmedBase) {
 			continue
 		}
-		apply(rule)
+		apply(rule.config)
 	}
 	if len(merged) > 0 {
 		raw, err := json.Marshal(merged)
@@ -271,6 +374,18 @@ func effectiveAnalysisModelCapabilities(ctx context.Context, deps *Deps, model s
 	if err != nil {
 		return nil, err
 	}
+	return effectiveAnalysisModelCapabilitiesFrom(analyzed, model)
+}
+
+func effectiveAnalysisModelCapabilitiesCompiled(deps *Deps, compiled *compiledReleaseCapabilities, model store.PlatformModelRecord) (*modelCapabilityConfig, error) {
+	analyzed, err := analyzeModelCapabilitiesCompiled(deps, compiled, model.ModelID)
+	if err != nil {
+		return nil, err
+	}
+	return effectiveAnalysisModelCapabilitiesFrom(analyzed, model)
+}
+
+func effectiveAnalysisModelCapabilitiesFrom(analyzed modelCapabilityAnalysis, model store.PlatformModelRecord) (*modelCapabilityConfig, error) {
 	if model.ConfigMode != modelConfigManual {
 		return &analyzed.Config, nil
 	}

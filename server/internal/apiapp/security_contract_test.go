@@ -137,6 +137,32 @@ func TestSessionIdleTimeout(t *testing.T) {
 	}
 }
 
+func TestSessionRequestsRefreshShortIdleTimeout(t *testing.T) {
+	f := newAPIFixture(t)
+	ctx := t.Context()
+	user, err := f.store.FindUserByEmail(ctx, "admin@mendao.chat")
+	if err != nil || user == nil {
+		t.Fatalf("演示管理员缺失: %v", err)
+	}
+	f.deps.Env.SessionIdleTimeout = time.Minute
+	now := time.Now()
+	f.deps.Now = func() time.Time { return now }
+	token := uuid.NewString()
+	if err := f.store.CreateSession(ctx, store.SessionRecord{
+		TokenHash: crypto.HashToken(token), UserID: user.ID,
+		CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := sessionCookieName + "=" + token
+	for range 4 {
+		now = now.Add(20 * time.Second)
+		if rec := f.do("GET", "/console/api/auth/me", cookie, ""); rec.Code != 200 {
+			t.Fatalf("每次活动都应延长会话空闲期限: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestRootMFAOptInGate(t *testing.T) {
 	fixture := newRootMFAFixture(t)
 	fixture.f.deps.Env.RootMFARequired = true

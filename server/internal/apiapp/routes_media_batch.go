@@ -183,6 +183,7 @@ func registerBatchGenerationRoutes(router *gin.Engine, deps *Deps) {
 			batchError(c, deps, media.ErrBatchPrice)
 			return
 		}
+		extendUploadReadDeadline(c)
 		raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 30<<20))
 		if err != nil {
 			c.JSON(413, fail(413, "batch_upload_limit"))

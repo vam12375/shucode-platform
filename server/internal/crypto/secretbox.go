@@ -19,7 +19,8 @@ const secretBoxVersion = "v1"
 // 不带 padding 的 base64url;tag 为 GCM auth tag(16 字节)单独成段——
 // 与 TS 实现(cipher.getAuthTag)完全一致,而不能用 Go Seal 的 ct||tag 直出。
 type SecretBox struct {
-	key []byte
+	// cipher.AEAD (AES-GCM) 在标准库中无状态且并发安全；构造时预创建一次避免热路径重复密钥扩展与查表分配。
+	aead cipher.AEAD
 }
 
 func NewSecretBox(secretKeyBase64 string) (*SecretBox, error) {
@@ -30,26 +31,28 @@ func NewSecretBox(secretKeyBase64 string) (*SecretBox, error) {
 	if len(key) != 32 {
 		return nil, errors.New("PLATFORM_SECRET_KEY 必须是 32 字节 base64")
 	}
-	return &SecretBox{key: key}, nil
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &SecretBox{aead: aead}, nil
 }
 
 var b64url = base64.RawURLEncoding
 
 func (b *SecretBox) Encrypt(plaintext string) (string, error) {
-	block, err := aes.NewCipher(b.key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
+	gcm := b.aead
 	iv := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(iv); err != nil {
 		return "", err
 	}
 	sealed := gcm.Seal(nil, iv, []byte(plaintext), nil)
-	tag, ct := sealed[len(sealed)-16:], sealed[:len(sealed)-16]
+	tagLen := gcm.Overhead()
+	tag, ct := sealed[len(sealed)-tagLen:], sealed[:len(sealed)-tagLen]
 	return strings.Join([]string{
 		secretBoxVersion,
 		b64url.EncodeToString(iv),
@@ -77,19 +80,15 @@ func (b *SecretBox) Decrypt(payload string) (string, error) {
 	if err != nil {
 		return "", errors.New("无法识别的凭据密文")
 	}
-	block, err := aes.NewCipher(b.key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
+	gcm := b.aead
 	// GCM.Open 遇到错误 nonce 长度会 panic，先校验密文结构再认证，篡改一律拒绝。
 	if len(iv) != gcm.NonceSize() || len(tag) != gcm.Overhead() {
 		return "", errors.New("无法识别的凭据密文")
 	}
-	out, err := gcm.Open(nil, iv, append(ct, tag...), nil)
+	sealed := make([]byte, len(ct)+len(tag))
+	copy(sealed, ct)
+	copy(sealed[len(ct):], tag)
+	out, err := gcm.Open(nil, iv, sealed, nil)
 	if err != nil {
 		return "", errors.New("无法识别的凭据密文")
 	}

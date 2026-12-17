@@ -297,7 +297,7 @@ func (s *memoryStore) TouchSession(_ context.Context, tokenHash string, at time.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if session, ok := s.sessions[tokenHash]; ok {
-		if at.Sub(session.LastSeenAt) < touchThrottleWindow {
+		if !at.After(session.LastSeenAt) {
 			return nil
 		}
 		session.LastSeenAt = at

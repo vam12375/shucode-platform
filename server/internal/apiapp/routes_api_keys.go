@@ -246,7 +246,7 @@ func registerAPIKeyRoutes(router *gin.Engine, deps *Deps) {
 			}
 		}
 		pageLimit := limit + 1
-		filter := store.UsageFilter{TeamID: key.BillingAccountID, UserID: user.ID, APIKeyID: key.ID, Limit: &pageLimit}
+		filter := store.UsageFilter{TeamID: key.BillingAccountID, UserID: user.ID, APIKeyID: key.ID, Limit: &pageLimit, OmitPriceSnapshot: true}
 		if cursor := c.Query("cursor"); cursor != "" {
 			createdAt, cursorID, valid := decodeUsageCursor(cursor)
 			parsed, parseErr := time.Parse(time.RFC3339Nano, createdAt)

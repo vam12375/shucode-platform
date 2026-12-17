@@ -44,6 +44,7 @@ func uploadShareArtifact(c *gin.Context, deps *Deps) {
 		c.JSON(409, fail(3210, "preparation not accepting artifacts"))
 		return
 	}
+	extendUploadReadDeadline(c)
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, store.ConversationShareMaxArtifactBytes+(128<<10))
 	if err = c.Request.ParseMultipartForm(1 << 20); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -145,7 +146,7 @@ func downloadShareArtifact(c *gin.Context, deps *Deps) {
 		return
 	}
 	ctx := c.Request.Context()
-	share, err := deps.Store.GetPublishedConversationShare(ctx, code)
+	share, err := deps.Store.GetPublishedConversationShareMeta(ctx, code)
 	if err != nil {
 		internalError(c, deps, err)
 		return

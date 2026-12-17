@@ -10,6 +10,18 @@ import (
 
 var errModelRouteProtocolConflict = store.ErrUpstreamRouteProtocolConflict
 
+func loadProvidersByID(ctx context.Context, deps *Deps) (map[string]store.UpstreamProviderRecord, error) {
+	providers, err := deps.Store.ListUpstreamProviders(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]store.UpstreamProviderRecord, len(providers))
+	for _, p := range providers {
+		byID[p.ID] = p
+	}
+	return byID, nil
+}
+
 func validateModelRouteProtocol(
 	ctx context.Context,
 	deps *Deps,
@@ -21,15 +33,23 @@ func validateModelRouteProtocol(
 	if err != nil {
 		return err
 	}
+	enabledRoutes := make([]store.UpstreamRouteRecord, 0, len(routes))
 	for _, route := range routes {
-		if !route.Enabled || route.ID == excludeRouteID {
-			continue
+		if route.Enabled && route.ID != excludeRouteID {
+			enabledRoutes = append(enabledRoutes, route)
 		}
-		provider, err := deps.Store.GetUpstreamProvider(ctx, route.ProviderID)
-		if err != nil {
-			return err
-		}
-		if provider == nil {
+	}
+	if len(enabledRoutes) == 0 {
+		return nil
+	}
+	// 一次批量拉取供应商替代循环内 N+1 GetUpstreamProvider。
+	providers, err := loadProvidersByID(ctx, deps)
+	if err != nil {
+		return err
+	}
+	for _, route := range enabledRoutes {
+		provider, exists := providers[route.ProviderID]
+		if !exists {
 			return errors.New("渠道路由引用了不存在的供应商")
 		}
 		if provider.Protocol != protocol {
@@ -45,26 +65,28 @@ func validateProviderRouteProtocolMutation(
 	providerID string,
 	protocol store.UpstreamProtocol,
 ) error {
-	models, err := deps.Store.ListModels(ctx, true)
+	// 2 次批量查询（全部路由 + 全部供应商）替代原先 1 + M + M*R 嵌套 N+1。
+	routes, err := deps.Store.ListUpstreamRoutes(ctx, "", true)
 	if err != nil {
 		return err
 	}
-	for _, model := range models {
-		routes, err := deps.Store.ListUpstreamRoutes(ctx, model.ModelID, true)
-		if err != nil {
-			return err
+	providers, err := loadProvidersByID(ctx, deps)
+	if err != nil {
+		return err
+	}
+	routesByModel := make(map[string][]store.UpstreamRouteRecord)
+	for _, route := range routes {
+		if route.Enabled {
+			routesByModel[route.ModelID] = append(routesByModel[route.ModelID], route)
 		}
+	}
+	for _, modelRoutes := range routesByModel {
 		containsProvider := false
-		protocols := make([]store.UpstreamProtocol, 0, len(routes))
-		for _, route := range routes {
-			if !route.Enabled {
-				continue
-			}
-			upstream, err := deps.Store.GetUpstreamProvider(ctx, route.ProviderID)
-			if err != nil {
-				return err
-			}
-			if upstream == nil {
+		var firstProtocol store.UpstreamProtocol
+		conflict := false
+		for _, route := range modelRoutes {
+			upstream, exists := providers[route.ProviderID]
+			if !exists {
 				return errors.New("渠道路由引用了不存在的供应商")
 			}
 			candidateProtocol := upstream.Protocol
@@ -72,36 +94,22 @@ func validateProviderRouteProtocolMutation(
 				containsProvider = true
 				candidateProtocol = protocol
 			}
-			protocols = append(protocols, candidateProtocol)
-		}
-		if containsProvider && len(protocols) > 1 {
-			for _, candidateProtocol := range protocols[1:] {
-				if candidateProtocol != protocols[0] {
-					return errModelRouteProtocolConflict
-				}
+			if firstProtocol == "" {
+				firstProtocol = candidateProtocol
+			} else if candidateProtocol != firstProtocol {
+				conflict = true
 			}
+		}
+		if containsProvider && conflict {
+			return errModelRouteProtocolConflict
 		}
 	}
 	return nil
 }
 
 func findUpstreamRoute(ctx context.Context, deps *Deps, routeID string) (*store.UpstreamRouteRecord, error) {
-	models, err := deps.Store.ListModels(ctx, true)
-	if err != nil {
-		return nil, err
-	}
-	for _, model := range models {
-		routes, err := deps.Store.ListUpstreamRoutes(ctx, model.ModelID, true)
-		if err != nil {
-			return nil, err
-		}
-		for i := range routes {
-			if routes[i].ID == routeID {
-				return &routes[i], nil
-			}
-		}
-	}
-	return nil, nil
+	// 主键点查替代原先遍历全量模型逐个 ListUpstreamRoutes。
+	return deps.Store.GetUpstreamRoute(ctx, routeID)
 }
 
 func writeRouteProtocolConflict(c *gin.Context, err error) bool {

@@ -58,13 +58,24 @@ func NewMediaService(deps *Deps) *media.Service {
 	}
 	client := deps.HTTPClient
 	if client == nil {
-		client = &http.Client{Transport: netguard.NewTransport(false), Timeout: 60_000_000_000, CheckRedirect: func(*http.Request, []*http.Request) error { return fmt.Errorf("redirect_forbidden") }}
+		client = &http.Client{Transport: netguard.NewTransport(false), Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return fmt.Errorf("redirect_forbidden") }}
+	}
+	blobClient := deps.MediaDownloadHTTPClient
+	if blobClient == nil {
+		blobClient = deps.HTTPClient
+	}
+	if blobClient == nil {
+		blobClient = &http.Client{
+			Transport:     client.Transport,
+			Timeout:       10 * time.Minute,
+			CheckRedirect: client.CheckRedirect,
+		}
 	}
 	mediaOrigin := strings.TrimSpace(deps.Env.PublicMediaCDNOrigin)
 	if mediaOrigin == "" {
 		mediaOrigin = deps.Env.PublicAPIOrigin
 	}
-	s := &media.Service{Repo: media.Repository{Store: deps.Store}, Blobs: media.Blobs{Root: root, Origin: strings.TrimRight(mediaOrigin, "/"), SigningKey: key, Client: client}, WorkerID: uuid.NewString()}
+	s := &media.Service{Repo: media.Repository{Store: deps.Store}, Blobs: media.Blobs{Root: root, Origin: strings.TrimRight(mediaOrigin, "/"), SigningKey: key, Client: blobClient}, WorkerID: uuid.NewString()}
 
 	s.ArchiveCanvasOutput = newCanvasArchivePublisher(deps, s.Blobs)
 	parserClient := media.NewReferenceHTTPClient(90 * time.Second)
@@ -347,6 +358,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			videoLimit = media.MaxTokonHappyWanVideoBytes
 			upload = s.UploadExtendedCanvasMediaForUser
 		}
+		extendUploadReadDeadline(c)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, videoLimit+4096)
 		if e := c.Request.ParseMultipartForm(1 << 20); e != nil {
 			c.JSON(413, fail(413, fmt.Sprintf("视频最大 %d MB，图片最大 30 MB，音频最大 15 MB", videoLimit>>20)))
@@ -552,6 +564,12 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			mediaError(c, deps, e)
 			return
 		}
+		// 预先批量加载全部供应商，消除媒体目录校验中的嵌套 GetUpstreamProvider N+1。
+		providersByID, e := loadProvidersByID(c.Request.Context(), deps)
+		if e != nil {
+			internalError(c, deps, e)
+			return
+		}
 		// 目录配置允许绑定尚未启用/尚未填密钥的供应商，便于先建模型再补密钥；
 		// 真正提交生成时 s.Provider 仍会拒绝不可用供应商。
 		for _, m := range models {
@@ -560,15 +578,12 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 				providerIDs = append(providerIDs, route.ProviderID)
 			}
 			for _, providerID := range providerIDs {
-				p, e := deps.Store.GetUpstreamProvider(c.Request.Context(), providerID)
-				if e != nil {
-					internalError(c, deps, e)
-					return
-				}
-				if p == nil {
+				prov, exists := providersByID[providerID]
+				if !exists {
 					c.JSON(400, fail(400, "媒体模型绑定的上游供应商不存在"))
 					return
 				}
+				p := &prov
 				if m.IsTokonSeedance25Flash() && !upstreamurl.IsTokonBase(p.BaseURL) {
 					c.JSON(400, fail(400, "Tokon Seedance 2.5 Flash 需要绑定 Tokon 渠道"))
 					return

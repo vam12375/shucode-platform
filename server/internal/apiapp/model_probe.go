@@ -239,22 +239,26 @@ func resolveModelProbeTargets(ctx context.Context, deps *Deps, model *store.Plat
 		return nil, err
 	}
 	targets := make([]modelProbeTarget, 0, len(routes)+1)
-	for _, route := range routes {
-		if !route.Enabled {
-			continue
-		}
-		provider, err := deps.Store.GetUpstreamProvider(ctx, route.ProviderID)
+	if len(routes) > 0 {
+		providersByID, err := loadProvidersByID(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		if provider == nil || !provider.Enabled {
-			continue
+		for _, route := range routes {
+			if !route.Enabled {
+				continue
+			}
+			prov, exists := providersByID[route.ProviderID]
+			if !exists || !prov.Enabled {
+				continue
+			}
+			p := prov
+			name := upstreamModel
+			if routeName := strings.TrimSpace(route.UpstreamModel); routeName != "" {
+				name = routeName
+			}
+			targets = append(targets, modelProbeTarget{provider: &p, upstreamModel: name})
 		}
-		name := upstreamModel
-		if routeName := strings.TrimSpace(route.UpstreamModel); routeName != "" {
-			name = routeName
-		}
-		targets = append(targets, modelProbeTarget{provider: provider, upstreamModel: name})
 	}
 	if len(targets) > 0 {
 		return targets, nil

@@ -402,14 +402,14 @@ func (s *PostgresStore) FindSession(ctx context.Context, tokenHash string) (*Ses
 	return &r, nil
 }
 
-// touchThrottleWindow:高频鉴权对 sessions.last_seen_at / device_tokens.last_used_at / personal_api_keys.last_used_at 的 60s 写节流窗口。
+// touchThrottleWindow 是设备与个人密钥 last_used_at 的写入节流窗口。
 const touchThrottleWindow = 60 * time.Second
 
 func (s *PostgresStore) TouchSession(ctx context.Context, tokenHash string, at time.Time) error {
-	// 60s 写节流：同一会话 60s 内重复请求不再获取行写锁、不产生 WAL 与死元组。
+	// 按时间单调更新，防止较早开始的请求覆盖更新的会话活动时间。
 	_, err := s.pool.Exec(ctx, `
 		UPDATE sessions SET last_seen_at = $2::timestamptz
-		WHERE token_hash = $1 AND last_seen_at <= $2::timestamptz - interval '60 seconds'`, tokenHash, at)
+		WHERE token_hash = $1 AND last_seen_at < $2::timestamptz`, tokenHash, at)
 	return err
 }
 

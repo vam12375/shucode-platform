@@ -1,11 +1,14 @@
 package apiapp
 
 import (
+	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/events"
@@ -670,189 +673,245 @@ func registerConsoleOpsExtRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(400, fail(400, "总览时间范围不合法"))
 			return
 		}
-		ctx := c.Request.Context()
-		global := store.UsageFilter{From: &from, To: &to}
-		ops, err := deps.Store.OpsOverview(ctx, now.Add(-24*time.Hour))
-		if err != nil {
-			internalError(c, deps, err)
-			return
+		customRange := c.Query("from") != "" || c.Query("to") != ""
+		canonicalPeriod := "30d"
+		if days == 7 {
+			canonicalPeriod = "7d"
 		}
-		topologyOps, err := deps.Store.OpsOverview(ctx, now.Add(-time.Hour))
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		usageRows, err := deps.Store.AggregateUsage(ctx, global)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		aggregates := aggregateUsageForConsole(c, usageRows)
-		trendRows, err := deps.Store.AggregateUsageSeries(ctx, global, store.SeriesGranularityDay)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		modelIDs := make([]string, 0, min(len(aggregates), 6))
-		for _, row := range aggregates[:min(len(aggregates), 6)] {
-			if row.CreditsMicro > 0 {
-				modelIDs = append(modelIDs, row.Model)
-			}
-		}
-		modelTrendRows, err := deps.Store.AggregateUsageSeriesByGroup(ctx, global, store.SeriesGranularityDay, store.UsageSeriesGroupModel, modelIDs)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		hourlyFilter := store.UsageFilter{From: timePtr(now.Add(-24 * time.Hour)), To: &now}
-		hourlyRows, err := deps.Store.AggregateUsageSeries(ctx, hourlyFilter, store.SeriesGranularityHour)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		dailyStart := shanghaiDailyStart(now, 14)
-		dailyFilter := store.UsageFilter{From: &dailyStart, To: &now}
-		dailyRows, err := deps.Store.AggregateUsageSeries(ctx, dailyFilter, store.SeriesGranularityDay)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		flowFilter := store.UsageFilter{From: timePtr(now.Add(-time.Hour)), To: &now}
-		flowRows, err := deps.Store.AggregateUsage(ctx, flowFilter)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		recordLimit := int64(200)
-		pageFilter := global
-		pageFilter.Limit = &recordLimit
-		recentRows, err := deps.Store.ListUsage(ctx, pageFilter)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		opsPoints, err := deps.Store.OpsSeries(ctx, now.Add(-24*time.Hour), 5)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		deviceSummary, err := deps.Store.SummarizeDeviceTokens(ctx, store.DeviceTokenFilter{}, now.Add(-24*time.Hour), dailyStart, false, true)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-
-		teamRecords, err := deps.Store.ListTeams(ctx)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		teams := make([]gin.H, 0, len(teamRecords))
-		for _, entry := range teamRecords {
-			team := toPublicTeam(&entry.Team)
-			teams = append(teams, gin.H{"id": team.ID, "name": team.Name, "quotaCredits": team.QuotaCredits,
-				"usedCredits": team.UsedCredits, "unlimited": team.Unlimited, "memberCount": entry.MemberCount})
-		}
-		// 总览仅 root 可访问，直接复用展示投影已读入的完整模型目录。
+		// 提前取出总览模型展示目录，避免在并发协程中访问 gin.Context。
 		modelRecords := c.MustGet(modelDisplayProjectionKey).(modelDisplayProjection).catalog
-		providerRecords, err := deps.Store.ListUpstreamProviders(ctx, true)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		providers := make([]gin.H, 0, len(providerRecords))
-		for i := range providerRecords {
-			provider := toPublicProvider(&providerRecords[i])
-			providers = append(providers, gin.H{"id": provider.ID, "name": provider.Name, "enabled": provider.Enabled, "hasKey": provider.HasKey, "disabledMode": provider.DisabledMode})
-		}
-		routes, err := deps.Store.ListUpstreamRoutes(ctx, "", true)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		routesByModel := map[string][]gin.H{}
-		for _, route := range routes {
-			routesByModel[route.ModelID] = append(routesByModel[route.ModelID], gin.H{
-				"providerId": route.ProviderID, "enabled": route.Enabled, "weight": route.Weight, "priority": route.Priority,
-			})
-		}
-		models := make([]gin.H, 0, len(modelRecords))
-		for i := range modelRecords {
-			model := &modelRecords[i]
-			// 空路由池走原单绑定，前端用 null 表示未能读到路由，二者语义不同。
-			if routesByModel[model.ModelID] == nil {
-				routesByModel[model.ModelID] = []gin.H{}
-			}
-			models = append(models, gin.H{
-				"modelId": model.ModelID, "displayName": store.ModelDisplayName(model.ModelID, model.DisplayName),
-				"upstreamProviderId": stringPtrOrNil(model.UpstreamProviderID), "enabled": model.Enabled,
-				"routes": routesByModel[model.ModelID],
-			})
-		}
-		alerts, err := deps.Store.ListAlertEvents(ctx, "open", 5)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		quotaRequests, err := deps.Store.ListQuotaRequests(ctx, "")
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		paymentOrders, err := deps.Store.ListPaymentOrders(ctx, store.PaymentOrderFilter{Limit: 5})
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		alertRows := make([]gin.H, 0, len(alerts))
-		for _, event := range alerts {
-			alertRows = append(alertRows, alertEventPublic(event))
-		}
-		quotaRows := make([]gin.H, 0, len(quotaRequests))
-		for _, request := range quotaRequests {
-			// 旧页面只列待审批项，不能把已审核记录再次计入待办。
-			if request.Status != "pending" {
-				continue
-			}
-			quotaRows = append(quotaRows, gin.H{"id": request.ID, "teamId": request.TeamID, "amountCredits": request.AmountCredits,
-				"reason": request.Reason, "status": request.Status, "createdAt": isoString(request.CreatedAt)})
-		}
-		orderRows := make([]gin.H, 0, len(paymentOrders))
-		for i := range paymentOrders {
-			orderRows = append(orderRows, paymentOrderForConsole(c, &paymentOrders[i]))
-		}
-		publicSeries := func(rows []store.UsageSeriesRow) []seriesPublic {
-			out := make([]seriesPublic, 0, len(rows))
-			for _, row := range rows {
-				out = append(out, toPublicSeries(row))
-			}
-			return out
-		}
-		groupedSeries := make([]gin.H, 0, len(modelTrendRows))
-		for _, row := range modelTrendRows {
-			series := toPublicSeries(row.UsageSeriesRow)
-			groupedSeries = append(groupedSeries, gin.H{"groupId": row.GroupID, "bucketStart": series.BucketStart,
-				"requests": series.Requests, "creditsMicro": series.CreditsMicro})
-		}
-		flowUsage := aggregateUsageForConsole(c, flowRows)
+		buildDashboard := func(runCtx context.Context) ([]byte, error) {
+			global := store.UsageFilter{From: &from, To: &to}
+			hourlyFilter := store.UsageFilter{From: timePtr(now.Add(-24 * time.Hour)), To: &now}
+			dailyStart := shanghaiDailyStart(now, 14)
+			dailyFilter := store.UsageFilter{From: &dailyStart, To: &now}
+			flowFilter := store.UsageFilter{From: timePtr(now.Add(-time.Hour)), To: &now}
+			recordLimit := int64(200)
+			pageFilter := global
+			pageFilter.Limit = &recordLimit
+			pageFilter.OmitPriceSnapshot = true
+			reuseTrendFor14d := !customRange && days >= 14
 
-		latencyRecords := make([]gin.H, 0, len(recentRows))
-		for _, row := range recentRows {
-			latencyRecords = append(latencyRecords, gin.H{"teamId": row.TeamID, "latencyMs": row.LatencyMs})
+			var (
+				ops             *store.OpsOverview
+				topologyOps     *store.OpsOverview
+				usageRows       []store.UsageAggregateRow
+				trendRows       []store.UsageSeriesRow
+				hourlyRows      []store.UsageSeriesRow
+				dailyRows       []store.UsageSeriesRow
+				flowRows        []store.UsageAggregateRow
+				recentRows      []store.UsageRecord
+				opsPoints       []store.OpsSeriesPoint
+				deviceSummary   *store.DeviceTokenSummary
+				teamRecords     []store.TeamWithUsage
+				providerRecords []store.UpstreamProviderRecord
+				routes          []store.UpstreamRouteRecord
+				alerts          []store.AlertEventRecord
+				quotaRequests   []store.QuotaRequestRecord
+				paymentOrders   []store.PaymentOrderRecord
+			)
+
+			// 使用有界并发（上限 4）并行执行互不依赖的只读查询，既大幅压缩大盘 RTT 又避免打满数据库连接池。
+			g, gctx := errgroup.WithContext(runCtx)
+			g.SetLimit(4)
+			g.Go(func() error {
+				var err error
+				ops, err = deps.Store.OpsOverview(gctx, now.Add(-24*time.Hour))
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				topologyOps, err = deps.Store.OpsOverview(gctx, now.Add(-time.Hour))
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				usageRows, err = deps.Store.AggregateUsage(gctx, global)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				trendRows, err = deps.Store.AggregateUsageSeries(gctx, global, store.SeriesGranularityDay)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				hourlyRows, err = deps.Store.AggregateUsageSeries(gctx, hourlyFilter, store.SeriesGranularityHour)
+				return err
+			})
+			if !reuseTrendFor14d {
+				g.Go(func() error {
+					var err error
+					dailyRows, err = deps.Store.AggregateUsageSeries(gctx, dailyFilter, store.SeriesGranularityDay)
+					return err
+				})
+			}
+			g.Go(func() error {
+				var err error
+				flowRows, err = deps.Store.AggregateUsage(gctx, flowFilter)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				recentRows, err = deps.Store.ListUsage(gctx, pageFilter)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				opsPoints, err = deps.Store.OpsSeries(gctx, now.Add(-24*time.Hour), 5)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				deviceSummary, err = deps.Store.SummarizeDeviceTokens(gctx, store.DeviceTokenFilter{}, now.Add(-24*time.Hour), dailyStart, false, true)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				teamRecords, err = deps.Store.ListTeams(gctx)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				providerRecords, err = deps.Store.ListUpstreamProviders(gctx, true)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				routes, err = deps.Store.ListUpstreamRoutes(gctx, "", true)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				alerts, err = deps.Store.ListAlertEvents(gctx, "open", 5)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				// 下推 status='pending' 到 SQL，命中 team_quota_requests_status_created_idx，避免全表扫描历史申请。
+				quotaRequests, err = deps.Store.ListPendingQuotaRequests(gctx, 0)
+				return err
+			})
+			g.Go(func() error {
+				var err error
+				paymentOrders, err = deps.Store.ListPaymentOrders(gctx, store.PaymentOrderFilter{Limit: 5})
+				return err
+			})
+			if err := g.Wait(); err != nil {
+				return nil, err
+			}
+			// 30d 预设周期直接从 trendRows 切分最近 14 天，省去重复扫描 usage_records。
+			if reuseTrendFor14d {
+				dailyStartKey := dailyStart.In(shanghaiLocation).Format("2006-01-02T15:04:05")
+				dailyRows = make([]store.UsageSeriesRow, 0, min(len(trendRows), 14))
+				for _, row := range trendRows {
+					if row.BucketStart >= dailyStartKey {
+						dailyRows = append(dailyRows, row)
+					}
+				}
+			}
+			aggregates := aggregateUsageForConsole(c, usageRows)
+			modelIDs := make([]string, 0, min(len(aggregates), 6))
+			for _, row := range aggregates[:min(len(aggregates), 6)] {
+				if row.CreditsMicro > 0 {
+					modelIDs = append(modelIDs, row.Model)
+				}
+			}
+			modelTrendRows, err := deps.Store.AggregateUsageSeriesByGroup(runCtx, global, store.SeriesGranularityDay, store.UsageSeriesGroupModel, modelIDs)
+			if err != nil {
+				return nil, err
+			}
+			teams := make([]gin.H, 0, len(teamRecords))
+			for _, entry := range teamRecords {
+				team := toPublicTeam(&entry.Team)
+				teams = append(teams, gin.H{"id": team.ID, "name": team.Name, "quotaCredits": team.QuotaCredits,
+					"usedCredits": team.UsedCredits, "unlimited": team.Unlimited, "memberCount": entry.MemberCount})
+			}
+			providers := make([]gin.H, 0, len(providerRecords))
+			for i := range providerRecords {
+				provider := toPublicProvider(&providerRecords[i])
+				providers = append(providers, gin.H{"id": provider.ID, "name": provider.Name, "enabled": provider.Enabled, "hasKey": provider.HasKey, "disabledMode": provider.DisabledMode})
+			}
+			routesByModel := map[string][]gin.H{}
+			for _, route := range routes {
+				routesByModel[route.ModelID] = append(routesByModel[route.ModelID], gin.H{
+					"providerId": route.ProviderID, "enabled": route.Enabled, "weight": route.Weight, "priority": route.Priority,
+				})
+			}
+			models := make([]gin.H, 0, len(modelRecords))
+			for i := range modelRecords {
+				model := &modelRecords[i]
+				// 空路由池走原单绑定，前端用 null 表示未能读到路由，二者语义不同。
+				if routesByModel[model.ModelID] == nil {
+					routesByModel[model.ModelID] = []gin.H{}
+				}
+				models = append(models, gin.H{
+					"modelId": model.ModelID, "displayName": store.ModelDisplayName(model.ModelID, model.DisplayName),
+					"upstreamProviderId": stringPtrOrNil(model.UpstreamProviderID), "enabled": model.Enabled,
+					"routes": routesByModel[model.ModelID],
+				})
+			}
+			alertRows := make([]gin.H, 0, len(alerts))
+			for _, event := range alerts {
+				alertRows = append(alertRows, alertEventPublic(event))
+			}
+			quotaRows := make([]gin.H, 0, len(quotaRequests))
+			for _, request := range quotaRequests {
+				if request.Status != "pending" {
+					continue
+				}
+				quotaRows = append(quotaRows, gin.H{"id": request.ID, "teamId": request.TeamID, "amountCredits": request.AmountCredits,
+					"reason": request.Reason, "status": request.Status, "createdAt": isoString(request.CreatedAt)})
+			}
+			orderRows := make([]gin.H, 0, len(paymentOrders))
+			for i := range paymentOrders {
+				orderRows = append(orderRows, paymentOrderForConsole(c, &paymentOrders[i]))
+			}
+			publicSeries := func(rows []store.UsageSeriesRow) []seriesPublic {
+				out := make([]seriesPublic, 0, len(rows))
+				for _, row := range rows {
+					out = append(out, toPublicSeries(row))
+				}
+				return out
+			}
+			groupedSeries := make([]gin.H, 0, len(modelTrendRows))
+			for _, row := range modelTrendRows {
+				series := toPublicSeries(row.UsageSeriesRow)
+				groupedSeries = append(groupedSeries, gin.H{"groupId": row.GroupID, "bucketStart": series.BucketStart,
+					"requests": series.Requests, "creditsMicro": series.CreditsMicro})
+			}
+			flowUsage := aggregateUsageForConsole(c, flowRows)
+			latencyRecords := make([]gin.H, 0, len(recentRows))
+			for _, row := range recentRows {
+				latencyRecords = append(latencyRecords, gin.H{"teamId": row.TeamID, "latencyMs": row.LatencyMs})
+			}
+			opsPointsPublic := make([]gin.H, 0, len(opsPoints))
+			for _, point := range opsPoints {
+				opsPointsPublic = append(opsPointsPublic, gin.H{"bucketStart": point.BucketStart, "requests": point.Requests,
+					"errors": point.Errors, "creditsMicro": point.CreditsMicro, "p95LatencyMs": point.P95LatencyMs})
+			}
+			return json.Marshal(okData(gin.H{
+				"ops": opsOverviewConsole(ops), "topologyOps": opsOverviewConsole(topologyOps),
+				"topologyUsage": flowUsage, "aggregates": aggregates, "records": latencyRecords,
+				"trend": publicSeries(trendRows), "modelSeries": groupedSeries, "hourly": publicSeries(hourlyRows),
+				"daily": publicSeries(dailyRows), "opsSeries": opsPointsPublic, "devices": deviceSummary.Daily,
+				"teams": teams, "models": models, "providers": providers, "alerts": alertRows,
+				"quota": quotaRows, "orders": orderRows, "updatedAt": isoString(now),
+			}))
 		}
-		opsPointsPublic := make([]gin.H, 0, len(opsPoints))
-		for _, point := range opsPoints {
-			opsPointsPublic = append(opsPointsPublic, gin.H{"bucketStart": point.BucketStart, "requests": point.Requests,
-				"errors": point.Errors, "creditsMicro": point.CreditsMicro, "p95LatencyMs": point.P95LatencyMs})
+		ctx := c.Request.Context()
+		var body []byte
+		var err error
+		if !customRange && deps.Cache != nil {
+			body, err = deps.Cache.GetOpsDashboard(ctx, canonicalPeriod, buildDashboard)
+		} else {
+			body, err = buildDashboard(ctx)
 		}
-		c.JSON(200, okData(gin.H{
-			"ops": opsOverviewConsole(ops), "topologyOps": opsOverviewConsole(topologyOps),
-			"topologyUsage": flowUsage, "aggregates": aggregates, "records": latencyRecords,
-			"trend": publicSeries(trendRows), "modelSeries": groupedSeries, "hourly": publicSeries(hourlyRows),
-			"daily": publicSeries(dailyRows), "opsSeries": opsPointsPublic, "devices": deviceSummary.Daily,
-			"teams": teams, "models": models, "providers": providers, "alerts": alertRows,
-			"quota": quotaRows, "orders": orderRows, "updatedAt": isoString(now),
-		}))
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		c.Data(200, "application/json; charset=utf-8", body)
 	})
 
 	group.POST("/ops/alerts/:id/resolve", func(c *gin.Context) {
@@ -880,8 +939,10 @@ func registerConsoleOpsExtRoutes(router *gin.Engine, deps *Deps) {
 
 func timePtr(value time.Time) *time.Time { return &value }
 
+var shanghaiLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
+
 func shanghaiDailyStart(now time.Time, days int) time.Time {
-	local := now.In(time.FixedZone("Asia/Shanghai", 8*60*60))
+	local := now.In(shanghaiLocation)
 	return time.Date(local.Year(), local.Month(), local.Day()-days+1, 0, 0, 0, 0, local.Location()).UTC()
 }
 

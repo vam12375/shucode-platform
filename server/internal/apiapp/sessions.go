@@ -45,7 +45,8 @@ func readSessionUser(ctx context.Context, deps *Deps, c *gin.Context) (*store.Us
 	if session == nil {
 		return nil, nil
 	}
-	if !session.ExpiresAt.After(deps.Now()) {
+	now := deps.Now()
+	if !session.ExpiresAt.After(now) {
 		if err := deps.Store.DeleteSession(ctx, session.TokenHash); err != nil {
 			return nil, err
 		}
@@ -53,7 +54,7 @@ func readSessionUser(ctx context.Context, deps *Deps, c *gin.Context) (*store.Us
 	}
 	// 空闲超时独立于绝对过期：被窃取的 Cookie 在用户离开后 30 分钟即失效，
 	// 不再有整整 7 天/12 小时的可利用窗口。0 表示只按绝对时间判断。
-	if deps.Env.SessionIdleTimeout > 0 && session.LastSeenAt.Add(deps.Env.SessionIdleTimeout).Before(deps.Now()) {
+	if deps.Env.SessionIdleTimeout > 0 && session.LastSeenAt.Add(deps.Env.SessionIdleTimeout).Before(now) {
 		if err := deps.Store.DeleteSession(ctx, session.TokenHash); err != nil {
 			return nil, err
 		}
@@ -78,8 +79,11 @@ func readSessionUser(ctx context.Context, deps *Deps, c *gin.Context) (*store.Us
 		}
 		cacheSessionSecurityProof(c, user.ID, session.SecurityVersion)
 	}
-	if err := deps.Store.TouchSession(ctx, session.TokenHash, deps.Now()); err != nil {
-		return nil, err
+	// 启用空闲超时时，必须记录每次请求的活动时间，否则最近一次请求可能被跳过并导致提前退出。
+	if deps.Env.SessionIdleTimeout > 0 || now.Sub(session.LastSeenAt) >= time.Minute {
+		if err := deps.Store.TouchSession(ctx, session.TokenHash, now); err != nil {
+			return nil, err
+		}
 	}
 	return user, nil
 }
@@ -128,12 +132,16 @@ func loginWithSession(ctx context.Context, deps *Deps, c *gin.Context, user *sto
 }
 
 // rehashPasswordIfNeeded:登录成功后把旧工作因子的哈希升级为当前参数。
-// 写失败只告警，不影响本次登录。
+// 纳入全局 PasswordKDFGate；槽位满或写失败只告警，不影响本次登录。
 func rehashPasswordIfNeeded(ctx context.Context, deps *Deps, user *store.UserRecord, password string) {
 	if user == nil || !crypto.NeedsRehash(user.PasswordHash) {
 		return
 	}
-	hash, err := crypto.HashPassword(password)
+	hash, busy, err := hashPasswordWithGate(deps, password)
+	if busy {
+		deps.Logger.Warn("口令重哈希跳过（KDF 并发槽位已满）", "userId", user.ID)
+		return
+	}
 	if err != nil {
 		deps.Logger.Warn("口令重哈希失败", "userId", user.ID, "error", err)
 		return
@@ -172,6 +180,27 @@ type AuthenticatedDevice struct {
 	User           *store.UserRecord
 	Device         *store.DeviceTokenRecord
 	PlaintextToken string // secretBox 缺失/解密失败时为空
+	tokenDecrypted bool
+}
+
+// resolvePlaintextToken 按需延迟解密设备密文凭据，避免与 user-config 无关的高频接口在鉴权热路径重复执行 AES-GCM 解密。
+func (a *AuthenticatedDevice) resolvePlaintextToken(deps *Deps) string {
+	if a == nil || a.Device == nil {
+		return ""
+	}
+	if a.tokenDecrypted {
+		return a.PlaintextToken
+	}
+	a.tokenDecrypted = true
+	if deps != nil && deps.SecretBox != nil {
+		plaintext, decErr := deps.SecretBox.Decrypt(a.Device.TokenCiphertext)
+		if decErr != nil {
+			deps.Logger.Warn("设备 token 解密失败，user-config 将不携带凭据", "error", decErr)
+		} else {
+			a.PlaintextToken = plaintext
+		}
+	}
+	return a.PlaintextToken
 }
 
 func authenticateDevice(ctx context.Context, deps *Deps, c *gin.Context) (*AuthenticatedDevice, error) {
@@ -183,8 +212,9 @@ func authenticateDevice(ctx context.Context, deps *Deps, c *gin.Context) (*Authe
 	if err != nil {
 		return nil, err
 	}
+	now := deps.Now()
 	if device == nil || device.RevokedAt != nil ||
-		device.Expired(deps.Now(), deps.Env.DeviceTokenTTL) {
+		device.Expired(now, deps.Env.DeviceTokenTTL) {
 		return nil, nil
 	}
 	user, err := deps.Store.FindUserByID(ctx, device.UserID)
@@ -194,19 +224,13 @@ func authenticateDevice(ctx context.Context, deps *Deps, c *gin.Context) (*Authe
 	if user == nil || user.DisabledAt != nil {
 		return nil, nil
 	}
-	if err := deps.Store.TouchDeviceToken(ctx, device.ID, deps.Now()); err != nil {
-		return nil, err
-	}
-	auth := &AuthenticatedDevice{User: user, Device: device}
-	if deps.SecretBox != nil {
-		plaintext, decErr := deps.SecretBox.Decrypt(device.TokenCiphertext)
-		if decErr != nil {
-			deps.Logger.Warn("设备 token 解密失败，user-config 将不携带凭据", "error", decErr)
-		} else {
-			auth.PlaintextToken = plaintext
+	// 60s 写节流：同一设备 60s 内免除 TouchDeviceToken SQL 往返。
+	if device.LastUsedAt == nil || now.Sub(*device.LastUsedAt) >= 60*time.Second {
+		if err := deps.Store.TouchDeviceToken(ctx, device.ID, now); err != nil {
+			return nil, err
 		}
 	}
-	return auth, nil
+	return &AuthenticatedDevice{User: user, Device: device}, nil
 }
 
 // StartExpirationSweeper:定期回收过期的登录流、分享投影与附件。

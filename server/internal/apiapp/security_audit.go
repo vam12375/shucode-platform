@@ -53,11 +53,12 @@ func loginFailureReason(user *store.UserRecord) string {
 // verifyLoginPasswordWithGate:在进入高成本 scrypt 前占用实例槽位，槽位耗尽
 // 立即返回 busy，由调用方转 429；不能把请求堆在队列里继续消耗内存。
 func verifyLoginPasswordWithGate(deps *Deps, user *store.UserRecord, password string) (valid, busy bool) {
-	if deps.LoginGate != nil {
-		if !deps.LoginGate.TryAcquire() {
+	gate := deps.passwordKDFGate()
+	if gate != nil {
+		if !gate.TryAcquire() {
 			return false, true
 		}
-		defer deps.LoginGate.Release()
+		defer gate.Release()
 	}
 	return verifyLoginPassword(user, password), false
 }

@@ -38,49 +38,60 @@ func registerPublicRoutes(router *gin.Engine, deps *Deps) {
 func registerClientConfigRoutes(router *gin.Engine, deps *Deps) {
 	handler := func(c *gin.Context) {
 		ctx := c.Request.Context()
-		helpRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyHelp)
+		load := func(loadCtx context.Context) (contracts.BuildClientConfigsEnvelopeInput, error) {
+			keys := []string{contracts.PlatformConfigKeyHelp, contracts.PlatformConfigKeyPluginStoreOrder}
+			if deps.Env.ReleaseManifestEnabled {
+				keys = append(keys, contracts.PlatformConfigKeyForceUpdate)
+			}
+			// 一次批量查询替代 2-3 次串行 GetConfigValue。
+			values, err := deps.Store.GetConfigValues(loadCtx, keys)
+			if err != nil {
+				return contracts.BuildClientConfigsEnvelopeInput{}, err
+			}
+			input := contracts.BuildClientConfigsEnvelopeInput{}
+			if help, err := jsonDecode(values[contracts.PlatformConfigKeyHelp]); err == nil {
+				input.Help = help
+			}
+			if plugin, err := jsonDecode(values[contracts.PlatformConfigKeyPluginStoreOrder]); err == nil && plugin != nil {
+				input.PluginStoreOrder = plugin
+			}
+			// 更新清单仍是 stub 时，即使数据库里残留旧配置也不下发给客户端：
+			// 否则客户端会被要求升级却拉不到安装包。
+			if deps.Env.ReleaseManifestEnabled {
+				if force, err := jsonDecode(values[contracts.PlatformConfigKeyForceUpdate]); err == nil {
+					input.ForceUpdateMinimalVersion = readForceUpdateMinimalVersion(force)
+				}
+			}
+			// 客户端 download 边界只接受 https 绝对地址;非 https(本地开发)不下发。
+			if strings.HasPrefix(deps.Env.ReleaseBaseURL, "https://") {
+				// 公开配置只需要版本号；读取完整 Release 会重复传输整份内置模型规则。
+				revision, err := deps.Store.GetActiveReleaseRevision(loadCtx)
+				if err != nil {
+					return contracts.BuildClientConfigsEnvelopeInput{}, err
+				}
+				if revision != nil {
+					input.BuiltinReleaseURL = contracts.BuildBuiltinReleaseDownloadURL(deps.Env.ReleaseBaseURL, float64(*revision))
+				}
+			}
+			return input, nil
+		}
+		var envelope map[string]any
+		var err error
+		if deps.Cache != nil {
+			envelope, err = deps.Cache.GetClientConfigs(ctx, load)
+		} else {
+			var input contracts.BuildClientConfigsEnvelopeInput
+			input, err = load(ctx)
+			if err == nil {
+				envelope = contracts.BuildClientConfigsEnvelope(input)
+			}
+		}
 		if err != nil {
 			internalError(c, deps, err)
 			return
-		}
-		pluginRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyPluginStoreOrder)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		input := contracts.BuildClientConfigsEnvelopeInput{}
-		if help, err := jsonDecode(helpRaw); err == nil {
-			input.Help = help
-		}
-		if plugin, err := jsonDecode(pluginRaw); err == nil && plugin != nil {
-			input.PluginStoreOrder = plugin
-		}
-		// 更新清单仍是 stub 时，即使数据库里残留旧配置也不下发给客户端：
-		// 否则客户端会被要求升级却拉不到安装包。
-		if deps.Env.ReleaseManifestEnabled {
-			forceRaw, err := deps.Store.GetConfigValue(ctx, contracts.PlatformConfigKeyForceUpdate)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
-			if force, err := jsonDecode(forceRaw); err == nil {
-				input.ForceUpdateMinimalVersion = readForceUpdateMinimalVersion(force)
-			}
-		}
-		// 客户端 download 边界只接受 https 绝对地址;非 https(本地开发)不下发。
-		if strings.HasPrefix(deps.Env.ReleaseBaseURL, "https://") {
-			// 公开配置只需要版本号；读取完整 Release 会重复传输整份内置模型规则。
-			revision, err := deps.Store.GetActiveReleaseRevision(ctx)
-			if err != nil {
-				internalError(c, deps, err)
-				return
-			}
-			if revision != nil {
-				input.BuiltinReleaseURL = contracts.BuildBuiltinReleaseDownloadURL(deps.Env.ReleaseBaseURL, float64(*revision))
-			}
 		}
 		c.Header("Cache-Control", "no-cache")
-		c.JSON(200, contracts.BuildClientConfigsEnvelope(input))
+		c.JSON(200, envelope)
 	}
 	router.GET("/api/v1/client/configs", handler)
 	router.GET("/n/configs", handler)
@@ -191,11 +202,6 @@ func registerUserConfigRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
-		models, err := deps.Store.ListModels(ctx, false)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
 		input := BuildUserConfigInput{
 			UserID:              auth.User.ID,
 			TeamID:              membership.Team.ID,
@@ -206,35 +212,62 @@ func registerUserConfigRoutes(router *gin.Engine, deps *Deps) {
 				BaseURL: deps.Env.GatewayAPIBaseURL,
 			},
 		}
-		allowedIDs := make([]string, 0, len(models))
-		for _, model := range models {
-			if store.TeamModelAllowed(policy, model.ModelID) {
-				allowedIDs = append(allowedIDs, model.ModelID)
+		if deps.Cache != nil {
+			// 通过事件失效 + singleflight 快照复用模型目录、协议可用性与规范化配置，抵御 config.changed 惊群。
+			catalog, err := deps.Cache.GetUserConfigCatalog(ctx, deps)
+			if err != nil {
+				internalError(c, deps, err)
+				return
 			}
-		}
-		// 按授权模型一次读取路由与渠道。原来每个模型和每条路由都会重复往返数据库。
-		protocols, err := gatewayModelProtocols(ctx, deps, allowedIDs)
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		for _, model := range models {
-			protocol, available := protocols[model.ModelID]
-			if !available {
-				continue
+			for _, model := range catalog.models {
+				if !store.TeamModelAllowed(policy, model.ModelID) {
+					continue
+				}
+				protocol, available := catalog.protocols[model.ModelID]
+				if !available {
+					continue
+				}
+				input.Models = append(input.Models, userConfigModel{
+					ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol,
+					ConfigMode: model.ConfigMode, Config: catalog.configs[model.ModelID],
+				})
 			}
-			input.Models = append(input.Models, userConfigModel{
-				ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol,
-				ConfigMode: model.ConfigMode, Config: canonicalModelConfig(model.ModelConfig),
-			})
+		} else {
+			models, err := deps.Store.ListModels(ctx, false)
+			if err != nil {
+				internalError(c, deps, err)
+				return
+			}
+			allowedIDs := make([]string, 0, len(models))
+			for _, model := range models {
+				if store.TeamModelAllowed(policy, model.ModelID) {
+					allowedIDs = append(allowedIDs, model.ModelID)
+				}
+			}
+			// 按授权模型一次读取路由与渠道。原来每个模型和每条路由都会重复往返数据库。
+			protocols, err := gatewayModelProtocols(ctx, deps, allowedIDs)
+			if err != nil {
+				internalError(c, deps, err)
+				return
+			}
+			for _, model := range models {
+				protocol, available := protocols[model.ModelID]
+				if !available {
+					continue
+				}
+				input.Models = append(input.Models, userConfigModel{
+					ModelID: model.ModelID, DisplayName: model.DisplayName, Protocol: protocol,
+					ConfigMode: model.ConfigMode, Config: canonicalModelConfig(model.ModelConfig),
+				})
+			}
 		}
 
 		if len(input.Models) > 0 {
 			input.DefaultModelID = input.Models[0].ModelID
 		}
 		envelope := buildUserConfigEnvelope(input)
-		if auth.PlaintextToken != "" {
-			envelope = withPlatformAccessToken(envelope, auth.PlaintextToken)
+		if plaintext := auth.resolvePlaintextToken(deps); plaintext != "" {
+			envelope = withPlatformAccessToken(envelope, plaintext)
 		}
 		body, err := jsonMarshalNoHTML(map[string]any{"code": 0, "data": map[string]any{"envelope": envelope}})
 		if err != nil {

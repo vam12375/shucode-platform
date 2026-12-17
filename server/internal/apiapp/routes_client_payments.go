@@ -524,7 +524,8 @@ func clientPaymentCreate(c *gin.Context, deps *Deps) {
 		c.JSON(503, fail(503, "支付宝充值暂未启用"))
 		return
 	}
-	if _, err = paymentClient(deps, config); err != nil {
+	client, err := paymentClient(deps, config)
+	if err != nil {
 		c.JSON(503, fail(503, "支付宝配置不完整"))
 		return
 	}
@@ -579,7 +580,11 @@ func clientPaymentCreate(c *gin.Context, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
-		writePaymentCheckout(c, deps, saved, clientBoolValue(body["mobile"]))
+		var reusableClient *alipay.Client
+		if saved.ConfigurationID == config.ID && saved.AppID == config.AppID && saved.SellerID == config.SellerID {
+			reusableClient = client
+		}
+		writePaymentCheckoutWithClient(c, deps, saved, clientBoolValue(body["mobile"]), reusableClient)
 		return
 	}
 	if v, present := body["mobile"]; present {
@@ -609,7 +614,11 @@ func clientPaymentCreate(c *gin.Context, deps *Deps) {
 		internalError(c, deps, err)
 		return
 	}
-	writePaymentCheckout(c, deps, saved, clientBoolValue(body["mobile"]))
+	var reusableClient *alipay.Client
+	if saved.ConfigurationID == config.ID && saved.AppID == config.AppID && saved.SellerID == config.SellerID {
+		reusableClient = client
+	}
+	writePaymentCheckoutWithClient(c, deps, saved, clientBoolValue(body["mobile"]), reusableClient)
 }
 
 func clientBoolValue(v any) bool { b, _ := v.(bool); return b }

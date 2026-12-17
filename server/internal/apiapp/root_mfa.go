@@ -122,7 +122,16 @@ func rootMFAPassword(ctx context.Context, deps *Deps, c *gin.Context, user *stor
 		return false
 	}
 	password, ok := body["currentPassword"].(string)
-	if !ok || password == "" || len(password) > 200 || !crypto.VerifyPassword(password, user.PasswordHash) {
+	if !ok || password == "" || len(password) > 200 {
+		c.JSON(403, fail(403, "当前密码不正确"))
+		return false
+	}
+	valid, busy := verifyPasswordWithGate(deps, password, user.PasswordHash)
+	if busy {
+		writePasswordKDFBusy(c)
+		return false
+	}
+	if !valid {
 		c.JSON(403, fail(403, "当前密码不正确"))
 		return false
 	}

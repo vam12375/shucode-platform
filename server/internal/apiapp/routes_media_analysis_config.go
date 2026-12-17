@@ -96,7 +96,7 @@ func registerMediaAnalysisConfigRoutes(router *gin.Engine, deps *Deps) {
 			ProvisioningVersion: version,
 		})
 
-		envelope = withPlatformAccessToken(envelope, auth.PlaintextToken)
+		envelope = withPlatformAccessToken(envelope, auth.resolvePlaintextToken(deps))
 		personal := envelope["personalConfig"].(map[string]any)
 		holder := personal["providerConfigRules"].(map[string]any)
 		for _, value := range holder["providerRules"].([]any) {
