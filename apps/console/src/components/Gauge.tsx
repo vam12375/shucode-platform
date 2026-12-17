@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { formatCreditsDisplay } from "@shucode-platform/contracts/credits";
 
 function prefersReducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
 function withDecimals(value: number, decimals: number): string {
@@ -24,13 +24,14 @@ function compact(value: number): string {
   return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
 
-/** 数字进位：1100ms 三次缓出；减少动态效果时直接显示终值。 */
+/** 数字进位：1100ms 三次缓出；减少动态效果或目标为 0 时直出终值，且去重相同文案避免多余重渲染。 */
 export function useCountUp(target: number, decimals = 0): string {
-  const [text, setText] = useState(() => withDecimals(prefersReducedMotion() ? target : 0, decimals));
+  const [text, setText] = useState(() => withDecimals(prefersReducedMotion() || target === 0 ? target : 0, decimals));
 
   useEffect(() => {
-    if (prefersReducedMotion()) {
-      setText(withDecimals(target, decimals));
+    const finalText = withDecimals(target, decimals);
+    if (prefersReducedMotion() || target === 0) {
+      setText((prev) => (prev === finalText ? prev : finalText));
       return;
     }
     let raf = 0;
@@ -38,7 +39,8 @@ export function useCountUp(target: number, decimals = 0): string {
     const tick = (t: number) => {
       const p = Math.min((t - t0) / 1100, 1);
       const ease = 1 - (1 - p) ** 3;
-      setText(withDecimals(target * ease, decimals));
+      const next = withDecimals(target * ease, decimals);
+      setText((prev) => (prev === next ? prev : next));
       if (p < 1) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -47,6 +49,39 @@ export function useCountUp(target: number, decimals = 0): string {
 
   return text;
 }
+
+/** 叶子级数字进位组件：在 rAF 内直接更新文本节点，完全隔离动画帧不触发父组件与邻近图表 React Reconciliation。 */
+export const CountUpNumber = memo(function CountUpNumber({ value, decimals = 0 }: { value: number; decimals?: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const initial = withDecimals(prefersReducedMotion() || value === 0 ? value : 0, decimals);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const finalText = withDecimals(value, decimals);
+    if (prefersReducedMotion() || value === 0) {
+      if (el.textContent !== finalText) el.textContent = finalText;
+      return;
+    }
+    let raf = 0;
+    let last = el.textContent ?? "";
+    const t0 = performance.now();
+    const tick = (t: number) => {
+      const p = Math.min((t - t0) / 1100, 1);
+      const ease = 1 - (1 - p) ** 3;
+      const next = withDecimals(value * ease, decimals);
+      if (next !== last) {
+        last = next;
+        el.textContent = next;
+      }
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value, decimals]);
+
+  return <span ref={ref}>{initial}</span>;
+});
 
 interface GaugeProps {
   /** 已用额度（credit）。 */

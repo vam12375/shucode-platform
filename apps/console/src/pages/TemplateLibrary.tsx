@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -44,6 +45,24 @@ const types = [
   ...(Object.entries(kindLabels) as [TemplateKind, string][]),
   ["video-test", "测试模板"],
 ] as const;
+
+function sameTemplateFields(a: TemplateFields, b: TemplateFields): boolean {
+  const keys = Object.keys(a) as (keyof TemplateFields)[];
+  for (const key of keys) {
+    const va = a[key];
+    const vb = b[key];
+    if (va === vb) continue;
+    if (Array.isArray(va) && Array.isArray(vb)) {
+      if (va.length !== vb.length) return false;
+      for (let i = 0; i < va.length; i += 1) {
+        if (va[i] !== vb[i]) return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
 
 export function TemplateLibraryPage() {
   const { canManagePlatform, user } = useAuth();
@@ -99,17 +118,27 @@ function LibraryContent() {
       request.current++;
     };
   }, [load]);
-  const selected = entries.find((entry) => entry.id === selectedId);
+  const selected = useMemo(() => entries.find((entry) => entry.id === selectedId), [entries, selectedId]);
+  const selectedBaseline = useMemo(() => (selected ? entryFields(selected) : null), [selected]);
   const packageInfo = importedPackage ?? selected?.package;
   const kind = creating ? createKind : selected?.kind;
-  const fields = draft ?? (selected ? entryFields(selected) : null);
+  const fields = draft ?? selectedBaseline;
+  // 按字段浅比较替代逐键对 60,000 字模板正文做双份 JSON.stringify。
   const dirty = Boolean(
-    draft &&
-      (creating ||
-        (selected &&
-          JSON.stringify(draft) !== JSON.stringify(entryFields(selected)))),
+    draft && (creating || (selectedBaseline && !sameTemplateFields(draft, selectedBaseline))),
   );
-  const filtered = filterTemplates(entries, filter, status, query);
+  const { enabledCount, disabledCount, typeCounts } = useMemo(() => {
+    let enabled = 0;
+    const counts: Record<string, number> = { all: entries.length };
+    for (const entry of entries) {
+      if (entry.enabled) enabled += 1;
+    }
+    for (const [value] of types) {
+      counts[value!] = filterTemplates(entries, value!, "all", "").length;
+    }
+    return { enabledCount: enabled, disabledCount: entries.length - enabled, typeCounts: counts };
+  }, [entries]);
+  const filtered = useMemo(() => filterTemplates(entries, filter, status, query), [entries, filter, status, query]);
   const lastPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
   const currentPage = Math.min(page, lastPage);
   const visible = filtered.slice(
@@ -377,9 +406,9 @@ function LibraryContent() {
         </span>
         <span>
           <i className="library-signal" />
-          {entries.filter((entry) => entry.enabled).length} 条启用
+          {enabledCount} 条启用
         </span>
-        <span>{entries.filter((entry) => !entry.enabled).length} 条停用</span>
+        <span>{disabledCount} 条停用</span>
       </div>
       {error ? (
         <Notice tone="stop" k={conflict ? "版本冲突" : "操作未完成"}>
@@ -412,7 +441,7 @@ function LibraryContent() {
               >
                 {label}
                 <span>
-                  {filterTemplates(entries, value!, "all", "").length}
+                  {typeCounts[value!] ?? 0}
                 </span>
               </button>
             ))}

@@ -72,6 +72,11 @@ interface ReadoutProps {
   onAlerts?: (count: number | null) => void;
 }
 
+/** 叶子化数字进位：避免 3 路 rAF 每帧触发整个 ScopedReadout（含团队 Select）重渲染。 */
+function CountUpReading({ value, decimals = 0 }: { value: number; decimals?: number }) {
+  return <>{useCountUp(value, decimals)}</>;
+}
+
 /** 顶部读数条（签名元素）：今日请求 / 今日积分 / 活跃设备 / 生效版本，数值带进位动效。 */
 export function ReadoutRail({ onAlerts, overview }: ReadoutProps = {}) {
   const auth = useAuth();
@@ -147,9 +152,6 @@ function ScopedReadout({ auth, onAlerts, overview }: ReadoutProps & { auth: Auth
   }, [canManagePlatform, teamId, onAlerts, refreshSession, retry, startedOnOverview]);
 
   const displayed = data ?? EMPTY;
-  const requestsText = useCountUp(displayed.requests, 0);
-  const creditsText = useCountUp(displayed.creditsMicro / MICRO_CREDITS_PER_CREDIT, 2);
-  const devicesText = useCountUp(displayed.activeDevices, 0);
 
   const ratio = (value: number, baseline: number) =>
     baseline > 0 ? Math.min(value / baseline, 1) : 0;
@@ -240,7 +242,7 @@ function ScopedReadout({ auth, onAlerts, overview }: ReadoutProps & { auth: Auth
         <div className="value">
           {data ? (
             <>
-              {requestsText}
+              <CountUpReading value={displayed.requests} decimals={0} />
               <span className="unit">次</span>
             </>
           ) : (
@@ -263,7 +265,7 @@ function ScopedReadout({ auth, onAlerts, overview }: ReadoutProps & { auth: Auth
         <div className="value">
           {data ? (
             <>
-              {creditsText}
+              <CountUpReading value={displayed.creditsMicro / MICRO_CREDITS_PER_CREDIT} decimals={2} />
               <span className="unit">credit</span>
             </>
           ) : (
@@ -286,7 +288,7 @@ function ScopedReadout({ auth, onAlerts, overview }: ReadoutProps & { auth: Auth
         <div className="value">
           {data ? (
             <>
-              {devicesText}
+              <CountUpReading value={displayed.activeDevices} decimals={0} />
               <span className="unit">台</span>
             </>
           ) : (

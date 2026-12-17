@@ -1,6 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type MouseEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type MouseEvent } from "react";
 import { entityColor } from "./polar-colors.js";
-import { PolarTooltip, type PolarTooltipData } from "./PolarTooltip.js";
+import { PolarTooltipHost, type PolarTooltipData, type PolarTooltipHandle } from "./PolarTooltip.js";
 import "./polar-signatures.css";
 
 export interface TopologyRoute {
@@ -54,7 +54,7 @@ function useReducedMotion(): boolean {
 
 const count = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 0 });
 
-export function RequestTopology({ models, providers, requests, activeDevices, modelRequests = [], windowRequests }: {
+export const RequestTopology = memo(function RequestTopology({ models, providers, requests, activeDevices, modelRequests = [], windowRequests }: {
   models: TopologyModel[];
   providers: TopologyProvider[];
   requests: TopologyProviderReading[];
@@ -63,8 +63,9 @@ export function RequestTopology({ models, providers, requests, activeDevices, mo
   windowRequests?: number;
 }) {
   const container = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const tipRef = useRef<PolarTooltipHandle>(null);
   const [width, setWidth] = useState(880);
-  const [tip, setTip] = useState<PolarTooltipData | null>(null);
   const reduced = useReducedMotion();
   const id = useId().replace(/[^a-zA-Z0-9_-]/gu, "");
   useEffect(() => {
@@ -75,6 +76,18 @@ export function RequestTopology({ models, providers, requests, activeDevices, mo
     const observer = new ResizeObserver(resize);
     observer.observe(element);
     return () => observer.disconnect();
+  }, []);
+  // 页面进入后台时暂停 SVG SMIL 粒子动画，降低离屏 CPU/GPU 消耗。
+  useEffect(() => {
+    const syncAnimation = () => {
+      const svg = svgRef.current;
+      if (!svg) return;
+      if (document.hidden) svg.pauseAnimations?.();
+      else svg.unpauseAnimations?.();
+    };
+    syncAnimation();
+    document.addEventListener("visibilitychange", syncAnimation);
+    return () => document.removeEventListener("visibilitychange", syncAnimation);
   }, []);
   const visibleModels = models.filter((model) => model.enabled).slice(0, 6);
   const modelTotal = modelRequests.reduce((sum, row) => sum + Math.max(0, row.requests), 0);
@@ -131,13 +144,14 @@ export function RequestTopology({ models, providers, requests, activeDevices, mo
       return { x: Math.cos(angle) * radius * 30, y: Math.sin(angle) * radius * 104, radius: 1.2 + random() * 1.4, opacity: .25 + random() * .6 };
     });
   }, []);
-  const pointer = (event: MouseEvent<SVGGElement>, title: string, rows: PolarTooltipData["rows"]) => setTip({ x: event.clientX, y: event.clientY, title, rows });
+  const pointer = (event: MouseEvent<SVGGElement>, title: string, rows: PolarTooltipData["rows"]) => tipRef.current?.show({ x: event.clientX, y: event.clientY, title, rows });
   const focus = (event: FocusEvent<SVGGElement>, title: string, rows: PolarTooltipData["rows"]) => {
     const bounds = event.currentTarget.getBoundingClientRect();
-    setTip({ x: bounds.right, y: bounds.top, title, rows });
+    tipRef.current?.show({ x: bounds.right, y: bounds.top, title, rows });
   };
+  const hideTip = () => tipRef.current?.show(null);
   return <div className="request-topology" ref={container}>
-    <svg className="request-topology-svg" width={width} height={height} role="img" aria-label="实时请求拓扑：设备经网关、模型路由到上游供应商，流动光点显示请求方向">
+    <svg ref={svgRef} className="request-topology-svg" width={width} height={height} role="img" aria-label="实时请求拓扑：设备经网关、模型路由到上游供应商，流动光点显示请求方向" onMouseLeave={hideTip}>
       {["DEVICES", "GATEWAY", "MODELS", "UPSTREAM"].map((label, index) => <text key={label} className="topology-column" x={cx[index]} y={16} textAnchor="middle">{label}</text>)}
       {links.map((link, index) => <path key={link.key} id={`${id}-path-${index}`} className="topology-link drawn" pathLength={1} d={link.d} stroke={link.color} strokeOpacity={.32} strokeWidth={link.width} style={{ animationDelay: `${(index + 1) * 40}ms` }} />)}
       {!reduced ? links.flatMap((link, index) => Array.from({ length: link.particles }, (_, particle) => {
@@ -146,12 +160,12 @@ export function RequestTopology({ models, providers, requests, activeDevices, mo
           <animateMotion dur={`${duration.toFixed(2)}s`} begin={`${(1.2 + particle * duration / link.particles).toFixed(2)}s`} repeatCount="indefinite"><mpath href={`#${id}-path-${index}`} /></animateMotion>
         </circle>;
       })) : null}
-      <g className="topology-node" tabIndex={0} onMouseMove={(event) => pointer(event, "客户端设备", [{ color: "var(--accent)", label: "活跃设备", value: `${count(activeDevices)} 台` }, { label: "统计窗口", value: "近 1 小时" }])} onMouseLeave={() => setTip(null)} onFocus={(event) => focus(event, "客户端设备", [{ color: "var(--accent)", label: "活跃设备", value: `${count(activeDevices)} 台` }])} onBlur={() => setTip(null)}>
+      <g className="topology-node" tabIndex={0} onMouseMove={(event) => pointer(event, "客户端设备", [{ color: "var(--accent)", label: "活跃设备", value: `${count(activeDevices)} 台` }, { label: "统计窗口", value: "近 1 小时" }])} onMouseLeave={hideTip} onFocus={(event) => focus(event, "客户端设备", [{ color: "var(--accent)", label: "活跃设备", value: `${count(activeDevices)} 台` }])} onBlur={hideTip}>
         {dots.map((dot, index) => <circle key={index} cx={cx[0] + dot.x} cy={gy + dot.y} r={dot.radius} fill="var(--accent)" opacity={dot.opacity} />)}
         <rect x={cx[0] - 36} y={gy - 112} width={72} height={224} fill="transparent" />
       </g>
       <text className="topology-label" x={cx[0]} y={height - 14} textAnchor="middle">{count(activeDevices)} 台设备</text>
-      <g className="topology-node" tabIndex={0} onMouseMove={(event) => pointer(event, "网关 gateway", [{ label: "近 1 小时请求", value: count(gatewayRequests) }, { label: "光点", value: "显示请求流向" }])} onMouseLeave={() => setTip(null)} onFocus={(event) => focus(event, "网关 gateway", [{ label: "近 1 小时请求", value: count(gatewayRequests) }])} onBlur={() => setTip(null)}>
+      <g className="topology-node" tabIndex={0} onMouseMove={(event) => pointer(event, "网关 gateway", [{ label: "近 1 小时请求", value: count(gatewayRequests) }, { label: "光点", value: "显示请求流向" }])} onMouseLeave={hideTip} onFocus={(event) => focus(event, "网关 gateway", [{ label: "近 1 小时请求", value: count(gatewayRequests) }])} onBlur={hideTip}>
         <circle className="topology-gateway-ring" cx={cx[1]} cy={gy} r={40} fill="none" stroke="var(--accent)" strokeOpacity={.5} />
         <circle cx={cx[1]} cy={gy} r={34} fill="var(--surface)" stroke="var(--accent)" strokeWidth={1.5} />
         <circle cx={cx[1]} cy={gy} r={26} fill="color-mix(in srgb, var(--accent) 8%, transparent)" />
@@ -163,7 +177,7 @@ export function RequestTopology({ models, providers, requests, activeDevices, mo
         const routeNames = routeRows.filter((route) => route.model === index).map((route) => visibleProviders.find((provider) => provider.id === route.providerId)?.name ?? "不可用上游");
         const rows = [{ color, label: "流量占比", value: modelTotal ? `${(share * 100).toFixed(0)}%` : "暂无请求" }, { label: "首选上游", value: routeNames[0] || "未启用路由" }];
         const label = model.modelId.length <= 24 ? model.modelId : model.displayName;
-        return <g className="topology-node" tabIndex={0} key={model.modelId} onMouseMove={(event) => pointer(event, model.displayName || model.modelId, rows)} onMouseLeave={() => setTip(null)} onFocus={(event) => focus(event, model.displayName || model.modelId, rows)} onBlur={() => setTip(null)}>
+        return <g className="topology-node" tabIndex={0} key={model.modelId} onMouseMove={(event) => pointer(event, model.displayName || model.modelId, rows)} onMouseLeave={hideTip} onFocus={(event) => focus(event, model.displayName || model.modelId, rows)} onBlur={hideTip}>
           <circle className="topology-core" cx={cx[2]} cy={modelY(index)} r={7} fill="var(--surface)" stroke={color} strokeWidth={2} /><circle cx={cx[2]} cy={modelY(index)} r={2.5} fill={color} />
           <text x={cx[2] - 14} y={modelY(index) + 4} textAnchor="end" className="topology-label topology-model-label">{label.length > 27 ? `${label.slice(0, 26)}…` : label}</text>
         </g>;
@@ -175,7 +189,7 @@ export function RequestTopology({ models, providers, requests, activeDevices, mo
         const errorRate = reading && reading.requests > 0 ? reading.errors / reading.requests : null;
         const latency = reading?.p95LatencyMs;
         const rows = [{ color, label: "状态", value: !provider.enabled ? "已停用" : state === "crit" ? "错误率偏高" : state === "warn" ? "延迟偏高" : "已启用" }, { label: "非错误请求占比", value: errorRate === null ? "暂无请求" : `${((1 - errorRate) * 100).toFixed(2)}%` }, { label: "P95", value: latency === null || latency === undefined ? "—" : `${(latency / 1000).toFixed(2)}s` }, { label: "错误率", value: errorRate === null ? "—" : `${(errorRate * 100).toFixed(2)}%` }];
-        return <g className="topology-node" tabIndex={0} key={provider.id} onMouseMove={(event) => pointer(event, provider.name, rows)} onMouseLeave={() => setTip(null)} onFocus={(event) => focus(event, provider.name, rows)} onBlur={() => setTip(null)}>
+        return <g className="topology-node" tabIndex={0} key={provider.id} onMouseMove={(event) => pointer(event, provider.name, rows)} onMouseLeave={hideTip} onFocus={(event) => focus(event, provider.name, rows)} onBlur={hideTip}>
           {state !== "ok" ? <circle className="topology-gateway-ring" cx={cx[3]} cy={providerY(index)} r={radius + 4} fill="none" stroke={color} /> : null}
           <circle className="topology-core" cx={cx[3]} cy={providerY(index)} r={radius} fill="var(--surface)" stroke={color} strokeWidth={1.5} />
           <text x={cx[3] + radius + 10} y={providerY(index) + 1} className="topology-label topology-provider-label">{provider.name}</text>
@@ -184,6 +198,6 @@ export function RequestTopology({ models, providers, requests, activeDevices, mo
       })}
       {!visibleModels.length ? <text x={cx[2]} y={gy} textAnchor="middle" className="topology-caption">暂无启用模型</text> : null}
     </svg>
-    <PolarTooltip data={tip} />
+    <PolarTooltipHost ref={tipRef} />
   </div>;
-}
+});

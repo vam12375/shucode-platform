@@ -2,11 +2,22 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import JavaScriptObfuscator from "javascript-obfuscator";
 
+function isThirdPartyChunk(chunk) {
+  const ids = chunk?.moduleIds ?? Object.keys(chunk?.modules ?? {});
+  if (ids.length === 0) return false;
+  return ids.every((id) => {
+    const normalized = id.replaceAll("\\", "/");
+    return normalized.includes("/node_modules/") || normalized.startsWith("\0");
+  });
+}
+
 export function consoleObfuscation() {
   return {
     name: "console-obfuscation",
     apply: "build",
-    renderChunk(code) {
+    renderChunk(code, chunk) {
+      // 纯第三方依赖（React/ReactDOM/lucide-react 等）不含业务机密，豁免混淆以消除热路径解析与查表开销。
+      if (isThirdPartyChunk(chunk)) return null;
       // 仅增加静态分析成本，不使用 eval、反调试或自毁代码，兼容 CSP 与故障排查。
       return { code: JavaScriptObfuscator.obfuscate(code, {
         compact: true,
@@ -28,6 +39,13 @@ export function consoleObfuscation() {
       }).getObfuscatedCode(), map: null };
     },
   };
+}
+
+// 恢复同权或更低权限静态依赖的 modulePreload：
+// index.html 仅静态依赖 public 资源（由 consoleAssetAccess 校验），动态入口仅预加载自身同级/低级静态依赖，
+// 消除多级懒加载串行瀑布流且不向低权限页面泄露高权限分块。
+export function resolveConsoleModulePreload(_filename, deps) {
+  return deps.filter((dep) => !dep.endsWith(".map"));
 }
 
 // 每个动态入口显式声明权限。先走完公开入口的静态依赖，再走会话和管理入口。

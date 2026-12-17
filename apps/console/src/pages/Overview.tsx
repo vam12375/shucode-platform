@@ -1,5 +1,5 @@
 import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Check, ChartColumn, RefreshCw, TriangleAlert, X } from "lucide-react";
 import { api, sharedGet } from "../api.js";
 import { paymentPhase, paymentStatusText, type PaymentStatus } from "../payments.js";
@@ -7,7 +7,7 @@ import { useAuth } from "../auth.js";
 import { confirmDialog, toastErr, toastOk } from "../components/Feedback.js";
 import { Glyph } from "../components/Icon.js";
 import { Chip, Notice } from "../components/StatusChip.js";
-import { useCountUp } from "../components/Gauge.js";
+import { CountUpNumber } from "../components/Gauge.js";
 import {
   entityColor,
   NightClock,
@@ -22,7 +22,7 @@ import {
   type TopologyModel,
   type TopologyProvider,
 } from "../components/PolarCharts.js";
-import type { ChartDatum, ChartSeries } from "../components/charts.js";
+import type { ChartDatum, ChartSeries } from "../components/chart-types.js";
 import { formatShanghaiTime } from "../time.js";
 import { resolveUsageChartRange } from "../usage-range.js";
 import "./polar-metrics.css";
@@ -166,17 +166,16 @@ interface Reading {
   invert?: boolean;
 }
 
-function OverviewReading({ reading }: { reading: Reading }) {
-  const text = useCountUp(reading.value ?? 0, reading.decimals);
+const OverviewReading = memo(function OverviewReading({ reading }: { reading: Reading }) {
   const good = reading.delta !== null && reading.delta !== undefined && (reading.invert ? reading.delta < 0 : reading.delta >= 0);
   return <div className="polar-reading" title={reading.note}>
-    <small>{reading.label}</small><p>{reading.value === null ? "—" : text}<span>{reading.unit}</span></p>
+    <small>{reading.label}</small><p>{reading.value === null ? "—" : <CountUpNumber value={reading.value} decimals={reading.decimals} />}<span>{reading.unit}</span></p>
     <div className="overview-reading-row">
       {reading.delta !== null && reading.delta !== undefined ? <span className={`overview-delta ${good ? "good" : "bad"}`} title={reading.deltaLabel}><Glyph icon={reading.delta >= 0 ? ArrowUpRight : ArrowDownRight} size={12} />{Math.abs(reading.delta * 100).toFixed(1)}%</span> : <em>{reading.sparkLabel || reading.note}</em>}
       {reading.spark?.length ? <span title={reading.sparkLabel ?? reading.note}><PolarSparkline values={reading.spark} width={96} height={28} area={reading.area} /></span> : null}
     </div>
   </div>;
-}
+});
 
 function overviewData(dashboard: DashboardResponse, period: "7d" | "30d"): OverviewData {
   const updatedAt = new Date(dashboard.updatedAt);

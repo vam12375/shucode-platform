@@ -17,8 +17,31 @@ function sectionMatches(section: string, path: string): boolean {
 function ShanghaiClock() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
+    // 仅展示到分钟（MM-DD HH:mm），对齐整分钟边界触发且在后台标签页暂停，消除每秒无意义重渲染。
+    let timer = 0;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      const delay = 60_000 - (Date.now() % 60_000) + 50;
+      timer = window.setTimeout(() => {
+        setNow(new Date());
+        schedule();
+      }, delay);
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        window.clearTimeout(timer);
+      } else {
+        setNow(new Date());
+        schedule();
+      }
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
   return <time className="console-clock" dateTime={now.toISOString()}>
     {formatShanghaiTime(now.toISOString()).slice(5, 16)} 上海

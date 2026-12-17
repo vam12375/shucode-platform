@@ -2,7 +2,7 @@ import {
   MICRO_CREDITS_PER_CREDIT,
   formatCreditsDisplay,
 } from "@shucode-platform/contracts/credits";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, Plus, Users, X } from "lucide-react";
 import { api, sharedGet } from "../api.js";
 import {
@@ -16,7 +16,7 @@ import { Select } from "../components/Select.js";
 import { Chip, Notice, type ChipTone } from "../components/StatusChip.js";
 import { formatShanghaiDate, formatShanghaiTime } from "../time.js";
 import { CreditComposition, CreditSegments, CreditSparkline, QuotaBullet, QuotaDistribution, type CreditSample } from "./organization-charts.js";
-import { TeamDetailPage } from "./TeamDetail.js";
+const TeamDetailPage = lazy(() => import("./TeamDetail.js").then(({ TeamDetailPage }) => ({ default: TeamDetailPage })));
 import { resolveUsageChartRange } from "../usage-range.js";
 import "./polar-organization.css";
 
@@ -170,11 +170,11 @@ export function OrgPage({ currentUserId }: { currentUserId: string }) {
     return () => request.current?.abort();
   }, [load]);
 
+  const [rawBatchTrends, setRawBatchTrends] = useState<Map<string, Map<string, number>> | null>(null);
+  const [batchTrendError, setBatchTrendError] = useState<string | null>(null);
+
+  // /usage/series/batch 不依赖 /teams 响应，挂载时与 /teams、/users 并行发出，解除串行请求瀑布流。
   useEffect(() => {
-    if (!teams) return;
-    const queue = teams.filter((team) => !trendCache.current.has(team.id));
-    if (!queue.length) return;
-    // 组织表覆盖整个平台，不能让侧栏选中的团队隐式缩小批查范围，也无需在 URL 枚举团队。
     const controller = new AbortController();
     const { signal } = controller;
     const params = new URLSearchParams({ teamId: "", from: trendRange.queryFrom, to: trendRange.queryTo, granularity: "day", groupBy: "team" });
@@ -187,25 +187,38 @@ export function OrgPage({ currentUserId }: { currentUserId: string }) {
           buckets.set(row.bucketStart, row.creditsMicro / MICRO_CREDITS_PER_CREDIT);
           byTeam.set(row.groupId, buckets);
         }
-        const resolved: Record<string, CreditSample[]> = {};
-        for (const team of queue) {
-          const buckets = byTeam.get(team.id) ?? new Map<string, number>();
-          const rows = trendRange.bucketKeys.map((day) => ({ label: day.slice(5, 10), value: buckets.get(day) ?? 0 }));
-          trendCache.current.set(team.id, rows);
-          resolved[team.id] = rows;
-        }
-        setTeamTrends((previous) => ({ ...previous, ...resolved }));
-        setTeamTrendErrors((previous) => {
-          const next = { ...previous };
-          for (const team of queue) delete next[team.id];
-          return next;
-        });
+        setRawBatchTrends(byTeam);
+        setBatchTrendError(null);
       })
       .catch((failure) => {
-        if (!signal.aborted) setTeamTrendErrors((previous) => ({ ...previous, ...Object.fromEntries(queue.map((team) => [team.id, errorMessage(failure)])) }));
+        if (!signal.aborted) setBatchTrendError(errorMessage(failure));
       });
     return () => controller.abort();
-  }, [teams, trendRange]);
+  }, [trendRange]);
+
+  useEffect(() => {
+    if (!teams) return;
+    if (batchTrendError) {
+      setTeamTrendErrors(Object.fromEntries(teams.map((team) => [team.id, batchTrendError])));
+      return;
+    }
+    if (!rawBatchTrends) return;
+    const queue = teams.filter((team) => !trendCache.current.has(team.id));
+    if (!queue.length) return;
+    const resolved: Record<string, CreditSample[]> = {};
+    for (const team of queue) {
+      const buckets = rawBatchTrends.get(team.id) ?? new Map<string, number>();
+      const rows = trendRange.bucketKeys.map((day) => ({ label: day.slice(5, 10), value: buckets.get(day) ?? 0 }));
+      trendCache.current.set(team.id, rows);
+      resolved[team.id] = rows;
+    }
+    setTeamTrends((previous) => ({ ...previous, ...resolved }));
+    setTeamTrendErrors((previous) => {
+      const next = { ...previous };
+      for (const team of queue) delete next[team.id];
+      return next;
+    });
+  }, [teams, rawBatchTrends, batchTrendError, trendRange]);
 
   // 操作失败也刷新列表：换团队是「移出+加入」两段调用，失败时可能已移出。
   const run = async (
@@ -929,7 +942,9 @@ function OrganizationTeamDrawer({ teamId, onClose, onUpdated }: { teamId: string
     <div className="organization-team-backdrop" onClick={onClose} aria-hidden="true" />
     <aside ref={drawer} className="organization-team-drawer" role="dialog" aria-modal="true" aria-label="团队详情">
       <div className="organization-drawer-toolbar"><span className="eyebrow">Team</span><a className="btn btn-ghost btn-sm" href={`#/teams/${teamId}`} onClick={onClose}>完整页面<Glyph icon={ArrowUpRight} size={14} /></a><button ref={close} className="organization-close" type="button" aria-label="关闭团队详情" onClick={onClose}><Glyph icon={X} size={18} /></button></div>
-      <TeamDetailPage teamId={teamId} drawer onUpdated={onUpdated} />
+      <Suspense fallback={<div className="readout" style={{ padding: 20 }}>加载团队详情…</div>}>
+        <TeamDetailPage teamId={teamId} drawer onUpdated={onUpdated} />
+      </Suspense>
     </aside>
   </>;
 }

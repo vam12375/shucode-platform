@@ -130,39 +130,55 @@ export function TenantPage({ section }: { section: string }) {
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     if (!teamId) return;
+    // 按当前子页按需拉取：切到 /policy 等页面不再无条件并发拉取 invitations/notifications/canvas-tool-policy。
+    const needDetail = section === "team" || section === "members" || section === "team-settings";
+    const needInvitations = section === "members";
+    const needNotifications = section === "team";
+    const needCanvasPolicy = section === "team-settings";
+    if (!needDetail && !needInvitations && !needNotifications && !needCanvasPolicy) return;
     try {
       const [detail, invitationData, noticeData, canvasPolicyData] =
         await Promise.all([
-          api<{ team: ConsoleTeam; members: Member[] }>(`/teams/${teamId}`),
-          api<{ invitations: Invitation[] }>(`/teams/${teamId}/invitations`),
-          api<{
-            notifications: Array<{
-              kind: string;
-              message: string;
-              tone: string;
-            }>;
-          }>(`/teams/${teamId}/notifications`),
-          api<CanvasToolPolicy>(`/teams/${teamId}/canvas-tool-policy`),
+          needDetail
+            ? api<{ team: ConsoleTeam; members: Member[] }>(`/teams/${teamId}`)
+            : Promise.resolve(null),
+          needInvitations
+            ? api<{ invitations: Invitation[] }>(`/teams/${teamId}/invitations`)
+            : Promise.resolve(null),
+          needNotifications
+            ? api<{
+                notifications: Array<{
+                  kind: string;
+                  message: string;
+                  tone: string;
+                }>;
+              }>(`/teams/${teamId}/notifications`)
+            : Promise.resolve(null),
+          needCanvasPolicy
+            ? api<CanvasToolPolicy>(`/teams/${teamId}/canvas-tool-policy`)
+            : Promise.resolve(null),
         ]);
-      setTeam(detail.team);
-      setName(detail.team.name);
-      setMembers(detail.members);
-      setBudgets(
-        Object.fromEntries(
-          detail.members.map((item) => [
-            item.user.id,
-            item.monthlyBudgetCredits ?? "",
-          ]),
-        ),
-      );
-      setInvitations(invitationData.invitations);
-      setCanvasPolicy({ ...EMPTY_CANVAS_TOOL_POLICY, ...canvasPolicyData });
-      setNotifications(noticeData.notifications);
+      if (detail) {
+        setTeam(detail.team);
+        setName(detail.team.name);
+        setMembers(detail.members);
+        setBudgets(
+          Object.fromEntries(
+            detail.members.map((item) => [
+              item.user.id,
+              item.monthlyBudgetCredits ?? "",
+            ]),
+          ),
+        );
+      }
+      if (invitationData) setInvitations(invitationData.invitations);
+      if (canvasPolicyData) setCanvasPolicy({ ...EMPTY_CANVAS_TOOL_POLICY, ...canvasPolicyData });
+      if (noticeData) setNotifications(noticeData.notifications);
       setError("");
     } catch (e) {
       setError(errorMessage(e));
     }
-  }, [teamId]);
+  }, [teamId, section]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -171,8 +187,8 @@ export function TenantPage({ section }: { section: string }) {
     setPolicyBase(null);
     setPolicyError("");
     setPolicyConflict(false);
-    if (teamId) {
-      // 消费策略独立读取，其他面板的失败不能使空预算、空白名单成为可提交的草稿。
+    if (teamId && section === "policy") {
+      // 消费策略独立按需读取，其他面板的失败不能使空预算、空白名单成为可提交的草稿。
       void readPolicy(teamId).then((snapshot) => {
         if (current) {
           setPolicyBase(snapshot);
@@ -181,7 +197,7 @@ export function TenantPage({ section }: { section: string }) {
       }).catch((cause) => { if (current) setPolicyError(errorMessage(cause)); });
     }
     return () => { current = false; };
-  }, [teamId, policyAttempt]);
+  }, [teamId, section, policyAttempt]);
   const savePolicy = async () => {
     if (!policyReady || busy || policyConflict) return;
     const changes = policyChanges(policyBase, policy);

@@ -20,7 +20,7 @@ runInNewContext(compiled, {
   require(name) {
     if (name === "@shucode-platform/contracts/credits") return credits;
     if (name === "../tokon-happywan.js") return happyWanPresets;
-    if (name === "react") return { useCallback() {}, useEffect() {}, useState() {} };
+    if (name === "react") return { memo: (fn) => fn, useCallback() {}, useEffect() {}, useMemo: (fn) => fn(), useState() {} };
     if (name === "react/jsx-runtime") return { jsx() {}, jsxs() {} };
     if (name === "../api.js") return { api() {} };
     if (name === "../components/Feedback.js") return { toastErr() {}, toastOk() {} };
@@ -342,7 +342,9 @@ async function mountModels(
             state.slots[index] = typeof value === "function" ? value(state.slots[index]) : value;
           }];
         },
+        memo: (fn) => fn,
         useCallback(callback) { return callback; },
+        useMemo(factory) { return factory(); },
         useEffect(effect) {
           const index = context.cursor++;
           if (!(index in context.slots)) {

@@ -94,7 +94,7 @@ async function mount(kind, loader, metadataLoader, batchLoader, summaryLoader) {
       if (name === "../components/UsageModel.js") return { UsageModel: "UsageModel" };
       if (name === "../components/UsageModelSummary.js") return { UsageModelSummary: "UsageModelSummary" };
       if (name === "../components/UsageModelComposition.js") return { UsageModelComposition: "UsageModelComposition" };
-      if (name === "../components/charts.js") return { ComposedTrendChart: "chart", ModelDonutChart: "donut" };
+      if (name === "../components/chart-types.js") return {};
       if (name === "../components/PolarPlots.js") return { PolarTrendChart: "chart", PolarBarChart: "bar-chart", PolarBars: "bars", PolarSegments: "segments", RecordHeatmap: "heatmap", polarCompact: String };
       if (name === "../components/polar-colors.js") return { entityColor: () => "#3D93D6" };
       // VM 只验证分页行为，新增布局样式与现有样式一样由浏览器加载。

@@ -13,8 +13,7 @@
     "@shucode-platform/contracts": "workspace:*",
     "lucide-react": "^1.17.0",
     "react": "^19.2.4",
-    "react-dom": "^19.2.4",
-    "recharts": "^3.10.1"
+    "react-dom": "^19.2.4"
   },
   "devDependencies": {
     "@types/react": "^19.2.14",

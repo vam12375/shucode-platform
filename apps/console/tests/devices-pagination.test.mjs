@@ -21,6 +21,8 @@ async function mount(drawer = false) {
   };
   let cursor = 0;
   const react = {
+    lazy: (loader) => loader,
+    Suspense: ({ children }) => children,
     useState(initial) {
       const i = cursor++;
       if (!(i in slots)) slots[i] = initial;

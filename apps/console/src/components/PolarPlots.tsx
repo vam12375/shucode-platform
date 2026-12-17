@@ -1,8 +1,40 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
-import type { ChartDatum, ChartSeries } from "./charts.js";
+import { memo, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, type RefObject } from "react";
+import type { ChartDatum, ChartSeries } from "./chart-types.js";
 import { entityColor } from "./polar-colors.js";
 import { PolarTooltip, type PolarTooltipData } from "./PolarTooltip.js";
 import "./polar-plots.css";
+
+interface LocalTooltipHandle {
+  show: (data: PolarTooltipData | null) => void;
+}
+
+/** 局部隔离式 Tooltip 宿主：rAF 合并悬浮移动且仅重渲染自身，避免宿主图表逐像素全量重渲染。 */
+const LocalTooltipHost = memo(function LocalTooltipHost({ ref }: { ref: Ref<LocalTooltipHandle> }) {
+  const [data, setData] = useState<PolarTooltipData | null>(null);
+  const pendingRef = useRef<PolarTooltipData | null | undefined>(undefined);
+  const rafRef = useRef(0);
+  useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
+  useImperativeHandle(ref, () => ({
+    show(next) {
+      if (next === null) {
+        if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; }
+        pendingRef.current = undefined;
+        setData(null);
+        return;
+      }
+      pendingRef.current = next;
+      if (rafRef.current) return;
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = 0;
+        if (pendingRef.current !== undefined) {
+          setData(pendingRef.current);
+          pendingRef.current = undefined;
+        }
+      });
+    },
+  }), []);
+  return <PolarTooltip data={data} />;
+});
 
 export interface PolarPlotSeries extends ChartSeries {
   width?: number;
@@ -327,35 +359,35 @@ export function PolarBarChart({ data, series, height = 200, stacked = false, emp
   </>}</div>;
 }
 
-export function PolarBars({ rows, format, rank = false, emptyText = "暂无排行数据。", max, unit = "数值", color = "var(--accent)" }: {
+export const PolarBars = memo(function PolarBars({ rows, format, rank = false, emptyText = "暂无排行数据。", max, unit = "数值", color = "var(--accent)" }: {
   rows: { key?: string; label: string; value: number; color?: string; detail?: string; swatch?: boolean }[];
   format: (value: number) => string; rank?: boolean; emptyText?: string; max?: number; unit?: string; color?: string;
 }) {
-  const [tooltip, setTooltip] = useState<PolarTooltipData | null>(null);
+  const tipRef = useRef<LocalTooltipHandle>(null);
   const maximum = max || Math.max(...rows.map((row) => row.value)) || 1;
-  const show = (row: typeof rows[number], x: number, y: number) => setTooltip({ x, y, title: row.label, rows: [{ color: row.color ?? color, label: unit, value: format(row.value) }].concat(row.detail ? [{ color: "", label: "明细", value: row.detail }] : []) });
+  const show = (row: typeof rows[number], x: number, y: number) => tipRef.current?.show({ x, y, title: row.label, rows: [{ color: row.color ?? color, label: unit, value: format(row.value) }].concat(row.detail ? [{ color: "", label: "明细", value: row.detail }] : []) });
   if (!rows.length) return <div className="polar-chart-empty">{emptyText}</div>;
-  return <div className="polar-hbars" onMouseLeave={() => setTooltip(null)}>{rows.map((row, index) => <div className="polar-hbar-row" key={row.key ?? row.label} tabIndex={0} aria-label={`${row.label}：${format(row.value)}`} onMouseMove={(event) => show(row, event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(row, box.right, box.top); }} onBlur={() => setTooltip(null)}>
+  return <div className="polar-hbars" onMouseLeave={() => tipRef.current?.show(null)}>{rows.map((row, index) => <div className="polar-hbar-row" key={row.key ?? row.label} tabIndex={0} aria-label={`${row.label}：${format(row.value)}`} onMouseMove={(event) => show(row, event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(row, box.right, box.top); }} onBlur={() => tipRef.current?.show(null)}>
     <span className="polar-hbar-label">{rank ? <em>{String(index + 1).padStart(2, "0")}</em> : null}{row.swatch ? <i style={{ background: row.color }} /> : null}{row.label}</span>
     <span className="polar-hbar-track"><span className="polar-hbar-fill" style={{ width: `${Math.max(.5, row.value / maximum * 100)}%`, background: row.color ?? color }} /></span>
     <span className="polar-hbar-value">{format(row.value)}</span>
-  </div>)}<PolarTooltip data={tooltip} /></div>;
-}
+  </div>)}<LocalTooltipHost ref={tipRef} /></div>;
+});
 
-export function PolarSegments({ rows, format, showLegend = true, height = 12, ariaLabel = "消费构成" }: {
+export const PolarSegments = memo(function PolarSegments({ rows, format, showLegend = true, height = 12, ariaLabel = "消费构成" }: {
   rows: { key?: string; label: string; value: number; color?: string }[];
   format: (value: number) => string; showLegend?: boolean; height?: number; ariaLabel?: string;
 }) {
-  const [tooltip, setTooltip] = useState<PolarTooltipData | null>(null);
+  const tipRef = useRef<LocalTooltipHandle>(null);
   const total = rows.reduce((sum, row) => sum + Math.max(0, row.value), 0);
-  const show = (row: typeof rows[number], x: number, y: number) => setTooltip({ x, y, title: row.label, rows: [{ color: row.color ?? entityColor(row.key ?? row.label), label: format(row.value), value: `${(row.value / total * 100).toFixed(1)}%` }] });
+  const show = (row: typeof rows[number], x: number, y: number) => tipRef.current?.show({ x, y, title: row.label, rows: [{ color: row.color ?? entityColor(row.key ?? row.label), label: format(row.value), value: `${(row.value / total * 100).toFixed(1)}%` }] });
   if (total <= 0) return <div className="polar-chart-empty">暂无构成数据。</div>;
-  return <div className="polar-segments-wrap"><div className="polar-segments" role="img" aria-label={ariaLabel} style={{ height }} onMouseLeave={() => setTooltip(null)}>{rows.map((row) => <span key={row.key ?? row.label} tabIndex={0} aria-label={`${row.label} · ${format(row.value)} · ${(row.value / total * 100).toFixed(1)}%`} style={{ flex: Math.max(0, row.value) / total, background: row.color ?? entityColor(row.key ?? row.label) }} onMouseMove={(event) => show(row, event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(row, box.right, box.top); }} onBlur={() => setTooltip(null)} />)}</div>
-    {showLegend ? <PolarLegend rows={rows} percentages={rows.map((row) => row.value / total * 100)} /> : null}<PolarTooltip data={tooltip} />
+  return <div className="polar-segments-wrap"><div className="polar-segments" role="img" aria-label={ariaLabel} style={{ height }} onMouseLeave={() => tipRef.current?.show(null)}>{rows.map((row) => <span key={row.key ?? row.label} tabIndex={0} aria-label={`${row.label} · ${format(row.value)} · ${(row.value / total * 100).toFixed(1)}%`} style={{ flex: Math.max(0, row.value) / total, background: row.color ?? entityColor(row.key ?? row.label) }} onMouseMove={(event) => show(row, event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(row, box.right, box.top); }} onBlur={() => tipRef.current?.show(null)} />)}</div>
+    {showLegend ? <PolarLegend rows={rows} percentages={rows.map((row) => row.value / total * 100)} /> : null}<LocalTooltipHost ref={tipRef} />
   </div>;
-}
+});
 
-export function PolarSparkline({ values, width = 96, height = 28, color = "var(--accent)", area = false, zero = false, strokeWidth = 1.5 }: {
+export const PolarSparkline = memo(function PolarSparkline({ values, width = 96, height = 28, color = "var(--accent)", area = false, zero = false, strokeWidth = 1.5 }: {
   values: (number | null)[]; width?: number; height?: number; color?: string; area?: boolean; zero?: boolean; strokeWidth?: number;
 }) {
   const actual = values.filter(finite);
@@ -366,36 +398,58 @@ export function PolarSparkline({ values, width = 96, height = 28, color = "var(-
   points.forEach((point, index) => { if (!point) return; if (index === 0 || !points[index - 1]) groups.push([]); groups[groups.length - 1].push(point); });
   const end = points[points.length - 1];
   return <svg className="polar-spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">{groups.map((group, index) => <g key={index}>{area ? <path d={`${linePath(group)}L${group[group.length - 1][0]},${height}L${group[0][0]},${height}Z`} fill={color} fillOpacity={.14} /> : null}<path d={linePath(group)} fill="none" stroke={color} strokeWidth={strokeWidth} strokeLinejoin="round" /></g>)}{end ? <circle cx={end[0]} cy={end[1]} r={2.2} fill={color} /> : null}</svg>;
+});
+
+function parseHexRGB(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "");
+  return [
+    Number.parseInt(clean.slice(0, 2), 16),
+    Number.parseInt(clean.slice(2, 4), 16),
+    Number.parseInt(clean.slice(4, 6), 16),
+  ];
 }
 
-function lerpColor(from: string, to: string, ratio: number): string {
-  const rgb = (hex: string) => [0, 2, 4].map((offset) => Number.parseInt(hex.replace("#", "").slice(offset, offset + 2), 16));
-  const first = rgb(from), last = rgb(to);
-  return `#${first.map((value, index) => Math.round(value + (last[index] - value) * ratio).toString(16).padStart(2, "0")).join("")}`;
+function lerpRGB(first: [number, number, number], last: [number, number, number], ratio: number): string {
+  const r = Math.round(first[0] + (last[0] - first[0]) * ratio).toString(16).padStart(2, "0");
+  const g = Math.round(first[1] + (last[1] - first[1]) * ratio).toString(16).padStart(2, "0");
+  const b = Math.round(first[2] + (last[2] - first[2]) * ratio).toString(16).padStart(2, "0");
+  return `#${r}${g}${b}`;
 }
 
-export function PolarHeatmap({ rows, values, from = "#101B25", to = "#8FE3FF", cellHeight = 24, gap = 3, radius = 3, ariaLabel = "星期与小时请求热力图", format = number, unit = "请求" }: {
+export const PolarHeatmap = memo(function PolarHeatmap({ rows, values, from = "#101B25", to = "#8FE3FF", cellHeight = 24, gap = 3, radius = 3, ariaLabel = "星期与小时请求热力图", format = number, unit = "请求" }: {
   rows: string[]; values: number[][]; from?: string; to?: string; cellHeight?: number; gap?: number; radius?: number; ariaLabel?: string; format?: (value: number) => string; unit?: string;
 }) {
   const [ref, width] = usePlotWidth(280);
-  const [tooltip, setTooltip] = useState<PolarTooltipData | null>(null);
+  const tipRef = useRef<LocalTooltipHandle>(null);
   const columns = values[0]?.length ?? 24, labelWidth = 34, top = 16;
   const cellWidth = (width - labelWidth) / columns;
   const height = top + rows.length * cellHeight + 4;
-  const all = values.flat(), maximum = Math.max(0, ...all), minimum = Math.min(0, ...all);
-  return <div className="polar-plot polar-heatmap-wrap" ref={ref}><svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel} onMouseLeave={() => setTooltip(null)}>
+  const { maximum, minimum, fromRGB, toRGB } = useMemo(() => {
+    let maxVal = 0;
+    let minVal = 0;
+    for (const row of values) {
+      for (const v of row) {
+        if (v > maxVal) maxVal = v;
+        if (v < minVal) minVal = v;
+      }
+    }
+    return { maximum: maxVal, minimum: minVal, fromRGB: parseHexRGB(from), toRGB: parseHexRGB(to) };
+  }, [values, from, to]);
+  return <div className="polar-plot polar-heatmap-wrap" ref={ref}><svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel} onMouseLeave={() => tipRef.current?.show(null)}>
     {Array.from({ length: Math.ceil(columns / 3) }, (_, index) => <text className="polar-plot-axis" key={index} x={labelWidth + index * 3 * cellWidth + cellWidth / 2} y={11} textAnchor="middle">{String(index * 3).padStart(2, "0")}</text>)}
     {rows.map((row, rowIndex) => <g key={row}><text className="polar-plot-axis" x={0} y={top + rowIndex * cellHeight + cellHeight / 2 + 4}>{row}</text>{(values[rowIndex] ?? []).map((value, column) => {
       // 全零网格的色阶分母也是零；此时使用最低色，保留真实的 0 请求提示。
       const ratio = maximum === minimum ? 0 : (value - minimum) / (maximum - minimum);
-      const color = lerpColor(from, to, ratio ** .9);
-      const show = (x: number, y: number) => setTooltip({ x, y, title: `${row} ${String(column).padStart(2, "0")}:00`, rows: [{ color, label: unit, value: format(value) }] });
-      return <rect key={column} className="polar-heat-cell" x={labelWidth + column * cellWidth + gap / 2} y={top + rowIndex * cellHeight + gap / 2} width={cellWidth - gap} height={cellHeight - gap} rx={radius} fill={color} tabIndex={0} aria-label={`${row} ${String(column).padStart(2, "0")}:00 · ${format(value)} ${unit}`} onMouseMove={(event) => show(event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(box.right, box.top); }} onBlur={() => setTooltip(null)} />;
+      const color = lerpRGB(fromRGB, toRGB, ratio ** .9);
+      const show = (x: number, y: number) => tipRef.current?.show({ x, y, title: `${row} ${String(column).padStart(2, "0")}:00`, rows: [{ color, label: unit, value: format(value) }] });
+      return <rect key={column} className="polar-heat-cell" x={labelWidth + column * cellWidth + gap / 2} y={top + rowIndex * cellHeight + gap / 2} width={cellWidth - gap} height={cellHeight - gap} rx={radius} fill={color} tabIndex={0} aria-label={`${row} ${String(column).padStart(2, "0")}:00 · ${format(value)} ${unit}`} onMouseMove={(event) => show(event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(box.right, box.top); }} onBlur={() => tipRef.current?.show(null)} />;
     })}</g>)}
-  </svg><div className="polar-heat-scale"><span>低</span><i style={{ background: `linear-gradient(90deg,${from},${to})` }} /><span>高</span></div><PolarTooltip data={tooltip} /></div>;
-}
+  </svg><div className="polar-heat-scale"><span>低</span><i style={{ background: `linear-gradient(90deg,${from},${to})` }} /><span>高</span></div><LocalTooltipHost ref={tipRef} /></div>;
+});
 
-export function RecordHeatmap({ records }: { records: { createdAt: string }[] }) {
+const WEEK_ROWS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+export const RecordHeatmap = memo(function RecordHeatmap({ records }: { records: { createdAt: string }[] }) {
   const values = useMemo(() => {
     const grid = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0));
     for (const record of records) {
@@ -406,25 +460,25 @@ export function RecordHeatmap({ records }: { records: { createdAt: string }[] })
     }
     return grid;
   }, [records]);
-  return <PolarHeatmap rows={["周一", "周二", "周三", "周四", "周五", "周六", "周日"]} values={values} ariaLabel="本页记录按上海墙钟星期和小时的请求数" />;
-}
+  return <PolarHeatmap rows={WEEK_ROWS} values={values} ariaLabel="本页记录按上海墙钟星期和小时的请求数" />;
+});
 
-export function PolarStatusHexes({ items }: { items: { key: string; label: string; tone: "ok" | "warn" | "crit" | "idle"; detail: string }[] }) {
-  const [tooltip, setTooltip] = useState<PolarTooltipData | null>(null);
-  return <div className="polar-status-hexes" onMouseLeave={() => setTooltip(null)}>{items.map((item) => {
-    const show = (x: number, y: number) => setTooltip({ x, y, title: item.label, rows: [{ label: "状态", value: item.detail }] });
-    return <span key={item.key} className={`polar-status-hex ${item.tone}`} tabIndex={0} aria-label={`${item.label} · ${item.detail}`} onMouseMove={(event) => show(event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(box.right, box.top); }} onBlur={() => setTooltip(null)} />;
-  })}<PolarTooltip data={tooltip} /></div>;
-}
+export const PolarStatusHexes = memo(function PolarStatusHexes({ items }: { items: { key: string; label: string; tone: "ok" | "warn" | "crit" | "idle"; detail: string }[] }) {
+  const tipRef = useRef<LocalTooltipHandle>(null);
+  return <div className="polar-status-hexes" onMouseLeave={() => tipRef.current?.show(null)}>{items.map((item) => {
+    const show = (x: number, y: number) => tipRef.current?.show({ x, y, title: item.label, rows: [{ label: "状态", value: item.detail }] });
+    return <span key={item.key} className={`polar-status-hex ${item.tone}`} tabIndex={0} aria-label={`${item.label} · ${item.detail}`} onMouseMove={(event) => show(event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(box.right, box.top); }} onBlur={() => tipRef.current?.show(null)} />;
+  })}<LocalTooltipHost ref={tipRef} /></div>;
+});
 
-export function PolarFlowBars({ rows, unit = "并发" }: { rows: { key: string; label: string; value: number | null; limit: number }[]; unit?: string }) {
-  const [tooltip, setTooltip] = useState<PolarTooltipData | null>(null);
-  return <div className="polar-ops-flow-list" onMouseLeave={() => setTooltip(null)}>{rows.map((row) => {
+export const PolarFlowBars = memo(function PolarFlowBars({ rows, unit = "并发" }: { rows: { key: string; label: string; value: number | null; limit: number }[]; unit?: string }) {
+  const tipRef = useRef<LocalTooltipHandle>(null);
+  return <div className="polar-ops-flow-list" onMouseLeave={() => tipRef.current?.show(null)}>{rows.map((row) => {
     const ratio = row.limit > 0 && row.value !== null ? row.value / row.limit : 0;
     const tone = ratio > .9 ? "crit" : ratio > .75 ? "warn" : "ok";
     const color = tone === "ok" ? "var(--accent)" : `var(--${tone})`;
     const value = row.value === null ? "—" : row.value;
-    const show = (x: number, y: number) => setTooltip({ x, y, title: row.label, rows: [{ color, label: unit, value: `${value} / ${row.limit > 0 ? row.limit : "不限"}` }] });
-    return <div key={row.key} className="polar-ops-flow-row" tabIndex={0} aria-label={`${row.label} · ${value} ${unit} · 上限 ${row.limit > 0 ? row.limit : "不限"}`} onMouseMove={(event) => show(event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(box.right, box.top); }} onBlur={() => setTooltip(null)}><div><span>{row.label}</span><b>{value} / {row.limit > 0 ? row.limit : "不限"}{tone !== "ok" ? <i style={{ color }}>●</i> : null}</b></div><div className="polar-ops-flow-track"><span style={{ width: `${Math.min(100, ratio * 100)}%`, background: color }} /><i /></div></div>;
-  })}<PolarTooltip data={tooltip} /></div>;
-}
+    const show = (x: number, y: number) => tipRef.current?.show({ x, y, title: row.label, rows: [{ color, label: unit, value: `${value} / ${row.limit > 0 ? row.limit : "不限"}` }] });
+    return <div key={row.key} className="polar-ops-flow-row" tabIndex={0} aria-label={`${row.label} · ${value} ${unit} · 上限 ${row.limit > 0 ? row.limit : "不限"}`} onMouseMove={(event) => show(event.clientX, event.clientY)} onFocus={(event) => { const box = event.currentTarget.getBoundingClientRect(); show(box.right, box.top); }} onBlur={() => tipRef.current?.show(null)}><div><span>{row.label}</span><b>{value} / {row.limit > 0 ? row.limit : "不限"}{tone !== "ok" ? <i style={{ color }}>●</i> : null}</b></div><div className="polar-ops-flow-track"><span style={{ width: `${Math.min(100, ratio * 100)}%`, background: color }} /><i /></div></div>;
+  })}<LocalTooltipHost ref={tipRef} /></div>;
+});

@@ -55,13 +55,35 @@ export function SignalBackdrop({ videoUrl, frameRef }: { videoUrl: string; frame
     let video: HTMLVideoElement | null = null;
     let mix = 0;
     let mixTarget = 0;
+    let videoFrameDirty = false;
+    let lastVideoTime = -1;
+    let videoCallbackId = 0;
+    const cancelVideoFrameCallback = (target: HTMLVideoElement) => {
+      const cancel = (target as HTMLVideoElement & { cancelVideoFrameCallback?: (id: number) => void }).cancelVideoFrameCallback;
+      if (cancel && videoCallbackId) {
+        cancel.call(target, videoCallbackId);
+        videoCallbackId = 0;
+      }
+    };
+    const scheduleVideoFrame = (target: HTMLVideoElement) => {
+      const req = (target as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }).requestVideoFrameCallback;
+      if (!req) return;
+      videoCallbackId = req.call(target, () => {
+        if (video !== target) return;
+        videoFrameDirty = true;
+        scheduleVideoFrame(target);
+      });
+    };
     const releaseVideo = () => {
       if (!video) return;
+      cancelVideoFrameCallback(video);
       video.pause();
       video.removeAttribute("src");
       video.load();
       video = null;
       mixTarget = 0;
+      videoFrameDirty = false;
+      lastVideoTime = -1;
     };
     const attachVideo = (url: string) => {
       if (video?.dataset.src === url) return;
@@ -71,13 +93,19 @@ export function SignalBackdrop({ videoUrl, frameRef }: { videoUrl: string; frame
       next.muted = true;
       next.loop = true;
       next.playsInline = true;
-      next.preload = "auto";
+      next.preload = "metadata";
       // 视频经媒体 CDN 跨源分发：CORS 匿名模式加载，WebGL 读帧才不会污染 canvas。
       next.crossOrigin = "anonymous";
       next.dataset.src = url;
       next.addEventListener("error", () => { if (video === next) releaseVideo(); });
+      next.addEventListener("loadeddata", () => {
+        if (video === next) {
+          videoFrameDirty = true;
+          scheduleVideoFrame(next);
+        }
+      });
       next.src = url;
-      void next.play().catch(() => {});
+      if (!document.hidden) void next.play().catch(() => {});
       video = next;
     };
     attachVideoRef.current = attachVideo;
@@ -86,17 +114,27 @@ export function SignalBackdrop({ videoUrl, frameRef }: { videoUrl: string; frame
     host.appendChild(canvas);
     host.classList.add("live");
     let dpr = 1;
+    let viewportWidth = window.innerWidth;
+    let viewportHeight = window.innerHeight;
     let width = 0;
     let height = 0;
-    const resize = () => {
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      width = canvas.width = Math.round(window.innerWidth * dpr);
-      height = canvas.height = Math.round(window.innerHeight * dpr);
+    let resizeTimer = 0;
+    const applyResize = () => {
+      // 限制最大渲染 DPR 为 1.5，大幅降低高分屏片元着色像素量，肉眼几乎无损。
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      viewportWidth = window.innerWidth;
+      viewportHeight = window.innerHeight;
+      width = canvas.width = Math.round(viewportWidth * dpr);
+      height = canvas.height = Math.round(viewportHeight * dpr);
       gl.viewport(0, 0, width, height);
     };
-    resize();
-    let tx = window.innerWidth * 0.4;
-    let ty = window.innerHeight * 0.45;
+    const onResize = () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(applyResize, 80);
+    };
+    applyResize();
+    let tx = viewportWidth * 0.4;
+    let ty = viewportHeight * 0.45;
     let mx = tx;
     let my = ty;
     let radius = 0;
@@ -104,48 +142,61 @@ export function SignalBackdrop({ videoUrl, frameRef }: { videoUrl: string; frame
     let touched = false;
     let click: [number, number] = [-9999, -9999];
     let clickAt = -99;
+    let lastFrameText = "";
     const started = performance.now();
     const onMove = (event: PointerEvent) => { tx = event.clientX; ty = event.clientY; touched = true; };
     const onDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (target?.closest?.(".login-card,a,button,input,summary,label")) return;
-      click = [event.clientX * dpr, (window.innerHeight - event.clientY) * dpr];
+      click = [event.clientX * dpr, (viewportHeight - event.clientY) * dpr];
       clickAt = performance.now() / 1000;
     };
     // 镜头移到面板上时收小，避免干扰阅读与输入。
     const onOver = (event: PointerEvent) => {
       const target = event.target as Element | null;
-      radiusTarget = target?.closest?.(".login-card,.signal-top") ? 34 : window.innerWidth < 860 ? 110 : 150;
+      radiusTarget = target?.closest?.(".login-card,.signal-top") ? 34 : viewportWidth < 860 ? 110 : 150;
     };
-    window.addEventListener("resize", resize);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerdown", onDown);
-    document.addEventListener("pointerover", onOver);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerdown", onDown, { passive: true });
+    document.addEventListener("pointerover", onOver, { passive: true });
 
     let frame = 0;
+    let disposed = false;
     const render = () => {
+      if (disposed || document.hidden) {
+        frame = 0;
+        return;
+      }
       const now = performance.now() / 1000;
       if (!touched) {
-        tx = window.innerWidth * (0.38 + 0.16 * Math.sin(now * 0.35));
-        ty = window.innerHeight * (0.45 + 0.14 * Math.sin(now * 0.53));
+        tx = viewportWidth * (0.38 + 0.16 * Math.sin(now * 0.35));
+        ty = viewportHeight * (0.45 + 0.14 * Math.sin(now * 0.53));
       }
       mx += (tx - mx) * 0.12;
       my += (ty - my) * 0.12;
       radius += (radiusTarget - radius) * 0.08;
+      // 仅在视频真实推进新帧时上传 GPU 纹理（支持 requestVideoFrameCallback 或 currentTime 变化检测），避免 60/120Hz 重复拷贝 24fps 视频帧。
       if (video && video.readyState >= 2) {
-        try {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
-          mixTarget = 1;
-        } catch {
-          // 视频帧暂不可读（跨源未授权或解码中）时保持程序噪声。
-          mixTarget = 0;
+        const hasVFC = typeof (video as HTMLVideoElement & { requestVideoFrameCallback?: unknown }).requestVideoFrameCallback === "function";
+        const shouldUpload = hasVFC ? videoFrameDirty : video.currentTime !== lastVideoTime;
+        if (shouldUpload) {
+          try {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
+            mixTarget = 1;
+            videoFrameDirty = false;
+            lastVideoTime = video.currentTime;
+          } catch {
+            // 视频帧暂不可读（跨源未授权或解码中）时保持程序噪声。
+            mixTarget = 0;
+          }
         }
       }
       mix += (mixTarget - mix) * 0.04;
       gl.uniform1f(uniform.mixV, mix);
       gl.uniform2f(uniform.vid, video?.videoWidth || 16, video?.videoHeight || 9);
       gl.uniform2f(uniform.res, width, height);
-      gl.uniform2f(uniform.mouse, mx * dpr, (window.innerHeight - my) * dpr);
+      gl.uniform2f(uniform.mouse, mx * dpr, (viewportHeight - my) * dpr);
       gl.uniform2f(uniform.click, click[0], click[1]);
       gl.uniform1f(uniform.time, now);
       gl.uniform1f(uniform.clickT, clickAt);
@@ -155,18 +206,38 @@ export function SignalBackdrop({ videoUrl, frameRef }: { videoUrl: string; frame
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       const tag = tagRef.current;
       if (tag) {
-        tag.style.transform = `translate(${mx}px, ${my + radius + 12}px) translateX(-50%)`;
+        tag.style.transform = `translate3d(${mx}px, ${my + radius + 12}px, 0) translateX(-50%)`;
         tag.style.opacity = radius > 60 ? "1" : "0";
       }
       const seconds = video && mixTarget ? video.currentTime : (performance.now() - started) / 1000;
-      if (frameRef?.current) frameRef.current.textContent = String(Math.floor(seconds * 24) % 10000).padStart(4, "0");
+      const frameText = String(Math.floor(seconds * 24) % 10000).padStart(4, "0");
+      if (frameRef?.current && frameText !== lastFrameText) {
+        lastFrameText = frameText;
+        frameRef.current.textContent = frameText;
+      }
       frame = requestAnimationFrame(render);
     };
-    frame = requestAnimationFrame(render);
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        video?.pause();
+      } else if (!disposed) {
+        if (video && video.paused) void video.play().catch(() => {});
+        if (!frame) frame = requestAnimationFrame(render);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (!document.hidden) frame = requestAnimationFrame(render);
 
     return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("resize", resize);
+      disposed = true;
+      window.clearTimeout(resizeTimer);
+      if (frame) cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerdown", onDown);
       document.removeEventListener("pointerover", onOver);

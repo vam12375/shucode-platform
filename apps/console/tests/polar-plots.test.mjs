@@ -45,6 +45,7 @@ test("pointer moves coalesce within a frame and never replace a newer keyboard s
   let frame, cursor = 0, reads = 0, formatted = 0;
   const slots = [];
   const hooks = {
+    memo: (fn) => fn,
     useState(initial) {
       const i = cursor++;
       if (!(i in slots)) slots[i] = initial;

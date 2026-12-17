@@ -31,7 +31,7 @@ import { cacheRate, promptTokens, sumUsage, usageCredits as credits, type UsageA
 import { UsageModel } from "../components/UsageModel.js";
 import { UsageDateRange } from "../components/UsageDateRange.js";
 import { resolveUsageChartRange, type UsageChartPreset } from "../usage-range.js";
-import { type ChartDatum, type ChartSeries } from "../components/charts.js";
+import { type ChartDatum, type ChartSeries } from "../components/chart-types.js";
 import { PolarBarChart, PolarBars, PolarTrendChart, RecordHeatmap, polarCompact } from "../components/PolarPlots.js";
 import { entityColor } from "../components/polar-colors.js";
 import { showToast, toastErr } from "../components/Feedback.js";

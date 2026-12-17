@@ -8,7 +8,7 @@
 .polar-span-6 { grid-column: span 6; }
 .polar-span-5 { grid-column: span 5; }
 .polar-span-4 { grid-column: span 4; }
-.polar-panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 20px; background: rgba(17,23,32,.72); box-shadow: 0 14px 44px rgba(0,0,0,.1), inset 0 1px rgba(255,255,255,.025); backdrop-filter: blur(20px); }
+.polar-panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 20px; background: var(--glass, rgba(17,23,32,.84)); box-shadow: 0 14px 44px rgba(0,0,0,.1), inset 0 1px rgba(255,255,255,.025); }
 .polar-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
 .polar-panel-head h2 { font-family: var(--round, ui-rounded, system-ui); font-weight: 600; font-size: 14px; line-height: 1.5; letter-spacing: .01em; margin: 0; color: var(--ink); }
 .polar-panel-head p { font-size: 11.5px; line-height: 1.65; color: var(--muted); margin: 4px 0 0; }
@@ -108,7 +108,7 @@
 .polar-ops .stat-sub { font-size: 10.5px; line-height: 1.65; }
 .polar-ops .polar-ops-charts { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 14px; margin-bottom: 14px; }
 .polar-ops .polar-ops-charts .chart-card { min-width: 0; margin: 0; }
-.polar-ops .polar-ops-charts .polar-panel { padding: 16px 18px; background: var(--glass); backdrop-filter: blur(22px) saturate(140%); }
+.polar-ops .polar-ops-charts .polar-panel { padding: 16px 18px; background: var(--glass); }
 .polar-ops .polar-ops-charts .polar-panel-head { margin-bottom: 12px; }
 .polar-ops .polar-ops-charts .chart-card-body { height: auto !important; }
 .polar-ops .polar-ops-status { display: inline-flex; align-items: center; gap: 8px; }
@@ -116,7 +116,7 @@
 .polar-ops .polar-ops-status.hot i { background: var(--warn); }
 .polar-ops .polar-ops-status.stop i { background: var(--crit); }
 .polar-usage { gap: 14px; }
-.polar-usage > .pane { position: relative; padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r); background: var(--glass); backdrop-filter: blur(22px) saturate(140%); }
+.polar-usage > .pane { position: relative; padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r); background: var(--glass); }
 .polar-usage > .pane > .pane-h { padding: 0; min-height: 0; margin-bottom: 12px; border: 0; background: transparent; align-items: flex-start; }
 .polar-usage > .pane > .pane-h h2 { margin: 0; font-size: 14px; font-weight: 500; letter-spacing: .02em; }
 .polar-usage > .pane > .pane-b { padding: 0; }

@@ -2,7 +2,7 @@ import {
   MICRO_CREDITS_PER_CREDIT,
   formatCreditsDisplay,
 } from "@shucode-platform/contracts/credits";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Building2, Users } from "lucide-react";
 import { useAuth } from "../auth.js";
 import { Select } from "../components/Select.js";
@@ -96,9 +96,8 @@ export function TeamDetailPage({ teamId, drawer = false, onUpdated }: { teamId: 
   const [spend, setSpend] = useState<CreditSample[] | null>(null);
   const [spendError, setSpendError] = useState<string | null>(null);
   const [deviceCount, setDeviceCount] = useState<number | null>(null);
-  const [memberRanking, setMemberRanking] = useState<Array<{ id: string; name: string; credits: number; requests: number }> | null>(null);
+  const [memberTotals, setMemberTotals] = useState<Map<string, { requests: number; creditsMicro: number }> | null>(null);
   const [memberRankingError, setMemberRankingError] = useState<string | null>(null);
-  const memberScope = detail?.team.id === teamId ? detail.members.map((member) => `${member.user.id}:${member.user.displayName}:${member.user.email}`).join("|") : "";
 
   const load = useCallback(async () => {
     const request = ++detailRequest.current;
@@ -149,28 +148,32 @@ export function TeamDetailPage({ teamId, drawer = false, onUpdated }: { teamId: 
     return () => controller.abort();
   }, [teamId]);
 
+  // /usage/series/batch 只依赖 teamId 和 spendRange，与 /teams/${teamId} 并行发出，解除串行瀑布流。
   useEffect(() => {
-    setMemberRanking(null);
+    setMemberTotals(null);
     setMemberRankingError(null);
-    if (!detail || detail.team.id !== teamId) return;
-    const members = detail.members;
-    if (!members.length) { setMemberRanking([]); return; }
     const controller = new AbortController();
     const { signal } = controller;
     const params = new URLSearchParams({ teamId, from: spendRange.queryFrom, to: spendRange.queryTo, granularity: "total", groupBy: "user" });
     void api<{ series: Array<{ groupId: string; requests: number; creditsMicro: number }> }>(`/usage/series/batch?${params}`, { signal })
       .then(({ series }) => {
         if (signal.aborted) return;
-        // 以当前成员为准，排除已离开成员，零用量补零、并列保留原成员顺序。
-        const totals = new Map(series.map((row) => [row.groupId, row]));
-        setMemberRanking(members.map((member) => {
-          const total = totals.get(member.user.id);
-          return { id: member.user.id, name: member.user.displayName || member.user.email, credits: (total?.creditsMicro ?? 0) / MICRO_CREDITS_PER_CREDIT, requests: total?.requests ?? 0 };
-        }).sort((a, b) => b.credits - a.credits).slice(0, 7));
+        setMemberTotals(new Map(series.map((row) => [row.groupId, { requests: row.requests, creditsMicro: row.creditsMicro }])));
       })
       .catch((failure) => { if (!signal.aborted) setMemberRankingError(failure instanceof Error ? failure.message : "成员用量加载失败"); });
     return () => controller.abort();
-  }, [memberScope, teamId, spendRange]);
+  }, [teamId, spendRange]);
+
+  const memberRanking = useMemo(() => {
+    if (!detail || detail.team.id !== teamId) return null;
+    if (!detail.members.length) return [];
+    if (!memberTotals) return null;
+    // 以当前成员为准，排除已离开成员，零用量补零、并列保留原成员顺序。
+    return detail.members.map((member) => {
+      const total = memberTotals.get(member.user.id);
+      return { id: member.user.id, name: member.user.displayName || member.user.email, credits: (total?.creditsMicro ?? 0) / MICRO_CREDITS_PER_CREDIT, requests: total?.requests ?? 0 };
+    }).sort((a, b) => b.credits - a.credits).slice(0, 7);
+  }, [detail, teamId, memberTotals]);
 
   const loadMoreUsage = async (): Promise<void> => {
     const cursor = detail?.recentUsageNextCursor;

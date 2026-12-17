@@ -86,6 +86,17 @@ test("production assets enforce public, session, platform and setup boundaries",
     for (const [file, level] of Object.entries(policy.files)) {
       if (level !== "public") assert.ok(!html.includes(file), `private asset preloaded: ${file}`);
     }
+    // 校验第二阶段构建优化：纯第三方 vendor chunk 已拆出且豁免混淆；index.html 恢复同权 modulepreload；工作台 CSS 不进入 public。
+    const vendorChunks = output.output.filter(
+      (item) => item.type === "chunk" && item.moduleIds.length > 0 && item.moduleIds.every((id) => id.includes("/node_modules/") || id.startsWith("\0")),
+    );
+    assert.ok(vendorChunks.length >= 1, "expected at least one isolated third-party vendor chunk");
+    for (const chunk of vendorChunks) {
+      assert.doesNotMatch(chunk.code, /_0x[0-9a-f]{4,}/, `third-party chunk should skip obfuscation: ${chunk.fileName}`);
+    }
+    assert.match(html, /rel="modulepreload"/, "expected public static modulepreload links restored in index.html");
+    const appCss = manifest["src/App.tsx"].css ?? [];
+    assert.ok(appCss.length > 0 && appCss.every((file) => policy.files[file] === "session"), "workbench CSS should be session-scoped");
     // 在同一个临时产物上模拟误引入，验证权限边界冲突和漏分类都会中止构建。
     const classify = async (graph) => {
       await writeFile(join(outDir, ".vite/manifest.json"), JSON.stringify(graph));

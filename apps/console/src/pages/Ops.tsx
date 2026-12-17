@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Minus, RefreshCw, TriangleAlert } from "lucide-react";
 import { api, sharedGet } from "../api.js";
 import { MediaFailures } from "./MediaFailures.js";
-import { type ChartDatum, type ChartSeries } from "../components/charts.js";
+import { type ChartDatum, type ChartSeries } from "../components/chart-types.js";
 import { PolarBarChart, PolarBars, PolarFlowBars, PolarSparkline, PolarStatusHexes, PolarTrendChart, type PolarPlotSeries } from "../components/PolarPlots.js";
 import { confirmDialog, toastErr, toastOk } from "../components/Feedback.js";
 import { formatPct } from "../components/Gauge.js";

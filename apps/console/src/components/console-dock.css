@@ -1,9 +1,9 @@
+/* 使用静态柔和 radial-gradient 呈现极光氛围，替代 110px 高斯模糊与永动动画，避免每帧触发全屏 GPU 重绘与上层毛玻璃缓存失效。 */
 .aurora{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
-.aurora i{position:absolute;border-radius:50%;filter:blur(110px);animation:aurora-drift 42s ease-in-out infinite alternate}
-.aurora i:nth-child(1){width:52vw;height:30vw;left:-8vw;top:-14vw;background:rgba(143,227,255,.16)}
-.aurora i:nth-child(2){width:44vw;height:26vw;right:-10vw;top:4vw;background:rgba(160,106,224,.14);animation-duration:54s;animation-delay:-12s}
-.aurora i:nth-child(3){width:46vw;height:28vw;left:24vw;bottom:-18vw;background:rgba(38,168,125,.11);animation-duration:60s;animation-delay:-20s}
-@keyframes aurora-drift{to{transform:translate(5vw,3vw) scale(1.15) rotate(6deg)}}
+.aurora i{position:absolute;border-radius:50%}
+.aurora i:nth-child(1){width:64vw;height:42vw;left:-14vw;top:-18vw;background:radial-gradient(closest-side,rgba(143,227,255,.15),rgba(143,227,255,0) 72%)}
+.aurora i:nth-child(2){width:56vw;height:38vw;right:-14vw;top:-2vw;background:radial-gradient(closest-side,rgba(160,106,224,.13),rgba(160,106,224,0) 72%)}
+.aurora i:nth-child(3){width:58vw;height:40vw;left:18vw;bottom:-22vw;background:radial-gradient(closest-side,rgba(38,168,125,.10),rgba(38,168,125,0) 72%)}
 .console-header{position:relative;z-index:40}
 .console-clock{position:fixed;top:30px;left:24px;z-index:39;color:var(--muted);font:11px var(--mono);letter-spacing:.06em}
 .console-clock span{font-size:9px;letter-spacing:.12em}
@@ -101,4 +101,4 @@
 @media(max-width:1080px){.console-clock{display:none}.dock{left:16px;transform:none}.corner{right:16px}}
 @media(max-width:920px){.dock{right:120px;max-width:none}.dock-groups{display:none}.dock-mobile-toggle{display:flex;align-items:center;gap:8px;border:0;background:transparent;color:var(--ink);height:36px;padding:0 8px;font:13px var(--round);cursor:pointer}.kbtn{margin-left:auto}.kbtn>span{display:none}.dock-readout>.rail{right:-20px}.corner{right:16px}.account-menu{right:16px}}
 @media(max-width:640px){.dock{right:70px;gap:0;padding:5px;top:12px}.corner{top:16px}.corner .cbtn:not(.me){display:none}.cbtn{width:38px;height:38px}.dock-mobile-toggle{min-width:0;max-width:calc(100vw - 220px)}.dock-mobile-toggle span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dk-logo{width:32px;height:32px}.dk-logo span{width:26px;height:26px}.kbtn{border:0;margin-left:auto;padding:0 8px}.kbtn kbd{display:none}.island{padding:0 10px;margin:0;background:transparent;box-shadow:none}.island>span,.island>span:last-child{display:none}.dock-readout>.rail{position:fixed;left:0;right:auto;top:56px;width:calc(100vw - 32px);max-width:none}.dock-mobile-menu{top:70px;grid-template-columns:1fr 1fr;gap:8px;padding:10px}.dock-mobile-menu a{padding:10px 8px;gap:6px}.account-menu{top:68px}.cmdk{padding-top:10vh}.cmdk-in{padding:16px}.cmdk-foot{gap:10px;font-size:10px}}
-@media(prefers-reduced-motion:reduce){.aurora i,.live,.dk-menu,.account-menu,.dock-mobile-menu,.cmdk-box,.dock-readout>.rail{animation:none}}
+@media(prefers-reduced-motion:reduce){.live,.dk-menu,.account-menu,.dock-mobile-menu,.cmdk-box,.dock-readout>.rail{animation:none}}

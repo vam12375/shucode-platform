@@ -8,7 +8,7 @@ import {
 const MAX_UNIT_PRICE_MICRO = 100 * MICRO_CREDITS_PER_CREDIT;
 const MAX_TOKEN_RATE_MICRO = 1000 * MICRO_CREDITS_PER_CREDIT;
 
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Clapperboard, FileJson, Plus } from "lucide-react";
 import { api, apiWithResponse, type ApiError } from "../api.js";
 import { toastErr, toastOk } from "../components/Feedback.js";
@@ -910,13 +910,42 @@ function usesTokonReferenceSecondPrice(draft: MediaModelDraft): boolean {
     Number(reference?.tokenPriceCredits ?? 0) === 0 && Number(reference?.tokenCostCredits ?? 0) === 0;
 }
 
+function deepEqualValues(a: unknown, b: unknown, skipKey?: string): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualValues(a[i], b[i], skipKey)) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  let countA = 0;
+  for (const k of keysA) {
+    if (k === skipKey || objA[k] === undefined) continue;
+    countA += 1;
+    if (!deepEqualValues(objA[k], objB[k], skipKey)) return false;
+  }
+  let countB = 0;
+  for (const k of keysB) {
+    if (k === skipKey || objB[k] === undefined) continue;
+    countB += 1;
+  }
+  return countA === countB;
+}
+
 function sharedConflicts(drafts: MediaModelDraft[]): string[] {
   const lead = drafts[0];
   if (!lead) return [];
   const fields = sharedFields(lead);
   const others = drafts.slice(1).map(sharedFields);
   const conflicts = Object.keys(fields).filter((field) =>
-    others.some((other) => JSON.stringify(other[field]) !== JSON.stringify(fields[field])),
+    others.some((other) => !deepEqualValues(other[field], fields[field])),
   );
   // 同一组 Tokon 2.5 可包含保留原参考 Token 价的旧档和新秒价档，两者无需共享参考单价。
   const sharedRates = drafts.flatMap((draft) => {
@@ -1531,7 +1560,7 @@ type FamilyChange = "new" | "modified" | "unchanged";
 /** 卡片基线：加载/保存成功时的档位快照，用于在折叠清单上标出「新增 / 已修改」。 */
 interface FamilySnapshot {
   key: string;
-  value: string;
+  tiers: MediaModelDraft[];
 }
 
 /** 卡片身份（类型 + 适配器 + 供应商 + 上游模型）：导入后 familyId 会重排，只能按内容认回。 */
@@ -1567,9 +1596,7 @@ function familySnapshots(drafts: MediaModelDraft[]): Record<string, FamilySnapsh
     const tiers = family.indexes.map((index) => drafts[index]);
     snapshots[family.id] = {
       key: familyKeyOf(tiers),
-      value: JSON.stringify(tiers, (field, value) =>
-        field === "familyId" ? undefined : value,
-      ),
+      tiers,
     };
   }
   return snapshots;
@@ -1606,10 +1633,8 @@ function familyChange(
     (entry) => entry.key === familyKeyOf(tiers),
   );
   if (!previous) return "new";
-  const current = JSON.stringify(tiers, (field, value) =>
-    field === "familyId" ? undefined : value,
-  );
-  return current === previous.value ? "unchanged" : "modified";
+  // 使用结构深比替代逐键 JSON.stringify：未改动的档位引用全等（Object.is），O(1) 零分配短路。
+  return deepEqualValues(tiers, previous.tiers, "familyId") ? "unchanged" : "modified";
 }
 
 function readCatalogVersion(response: Response): string | null {
@@ -1634,6 +1659,17 @@ export function MediaModelsPage() {
   const [expandedFamilies, setExpandedFamilies] = useState<Set<string>>(new Set());
   const [baseline, setBaseline] = useState<Record<string, FamilySnapshot>>({});
   const [section, setSection] = useState<MediaSection>("models");
+  // 非首屏 Tab 按首次访问懒挂载，避免打开「媒体模型」瞬间并发拉取 4 个隐藏面板接口（含全量 /media/projects）。
+  const [mountedTabs, setMountedTabs] = useState<Record<MediaSection, boolean>>({
+    models: true,
+    source: false,
+    reconcile: false,
+    audio: false,
+  });
+  const selectSection = useCallback((next: MediaSection) => {
+    setSection(next);
+    setMountedTabs((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
+  }, []);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<"all" | "video" | "image">("all");
@@ -2389,26 +2425,29 @@ export function MediaModelsPage() {
     }
   };
 
-  const videoCount = drafts.filter((draft) => draft.kind === "video").length;
+  const videoCount = useMemo(() => drafts.filter((draft) => draft.kind === "video").length, [drafts]);
   const imageCount = drafts.length - videoCount;
-  const families = groupFamilies(drafts);
-  const providerOptions = [
+  const families = useMemo(() => groupFamilies(drafts), [drafts]);
+  const providerOptions = useMemo(() => [
     { value: "", label: "选择供应商…" },
     ...providers.map((provider) => ({
       value: provider.id,
       label: provider.enabled ? provider.name : `${provider.name}（已停用）`,
     })),
-  ];
+  ], [providers]);
+  const providerNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const provider of providers) {
+      map.set(provider.id, provider.enabled ? provider.name : `${provider.name}（已停用）`);
+    }
+    return map;
+  }, [providers]);
 
-  const providerNameOf = (providerId: string): string => {
-    const provider = providers.find((item) => item.id === providerId);
-    return provider
-      ? provider.enabled
-        ? provider.name
-        : `${provider.name}（已停用）`
-      : providerId;
-  };
-  const summaries = new Map(
+  const providerNameOf = useCallback(
+    (providerId: string): string => providerNameMap.get(providerId) ?? providerId,
+    [providerNameMap],
+  );
+  const summaries = useMemo(() => new Map(
     families.map((family) => {
       const tiers = family.indexes.map((index) => drafts[index]);
       return [family.id, {
@@ -2420,7 +2459,7 @@ export function MediaModelsPage() {
         change: familyChange(tiers, family.id, baseline),
       }] as const;
     }),
-  );
+  ), [families, drafts, baseline]);
   const attentionCount = [...summaries.values()].filter(
     (summary) => summary.missing > 0 || summary.conflicted || summary.change !== "unchanged",
   ).length;
@@ -2601,14 +2640,14 @@ export function MediaModelsPage() {
             aria-selected={section === item.id}
             aria-controls={`media-panel-${item.id}`}
             tabIndex={section === item.id ? 0 : -1}
-            onClick={() => setSection(item.id)}
+            onClick={() => selectSection(item.id)}
             onKeyDown={(event) => {
               const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
               if (!step) return;
               event.preventDefault();
               const index = MEDIA_SECTIONS.findIndex((entry) => entry.id === section);
               const next = MEDIA_SECTIONS[(index + step + MEDIA_SECTIONS.length) % MEDIA_SECTIONS.length];
-              setSection(next.id);
+              selectSection(next.id);
               document.getElementById(`media-tab-${next.id}`)?.focus();
             }}
           >
@@ -2934,8 +2973,12 @@ export function MediaModelsPage() {
         aria-labelledby="media-tab-source"
         hidden={section !== "source"}
       >
-        <SourceParserStatus />
-        <ReferencePricing />
+        {mountedTabs.source ? (
+          <>
+            <SourceParserStatus />
+            <ReferencePricing />
+          </>
+        ) : null}
       </div>
 
       <div
@@ -2944,7 +2987,9 @@ export function MediaModelsPage() {
         aria-labelledby="media-tab-reconcile"
         hidden={section !== "reconcile"}
       >
-        <MediaReconciliation onPendingCount={setPendingReconcile} />
+        {mountedTabs.reconcile ? (
+          <MediaReconciliation onPendingCount={setPendingReconcile} />
+        ) : null}
       </div>
 
       <div
@@ -2953,13 +2998,13 @@ export function MediaModelsPage() {
         aria-labelledby="media-tab-audio"
         hidden={section !== "audio"}
       >
-        <BatchAudio providers={providers} />
+        {mountedTabs.audio ? <BatchAudio providers={providers} /> : null}
       </div>
     </div>
   );
 }
 
-function MediaFamilyCard({
+const MediaFamilyCard = memo(function MediaFamilyCard({
   familyId,
   indexes,
   drafts,
@@ -4090,4 +4135,4 @@ function MediaFamilyCard({
       </div>
     </article>
   );
-}
+});
