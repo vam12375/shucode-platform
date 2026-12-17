@@ -231,6 +231,8 @@ sudo test -s /etc/letsencrypt/live/faction168.online/privkey.pem
 ```bash
 sudo install -d -m 755 /etc/nginx/snippets
 sudo install -m 644 /opt/shucode-platform/deploy/nginx/proxy-common.conf /etc/nginx/snippets/shucode-proxy-common.conf
+sudo install -m 644 /opt/shucode-platform/deploy/nginx/proxy-buffered.conf /etc/nginx/snippets/shucode-proxy-buffered.conf
+sudo install -m 644 /opt/shucode-platform/deploy/nginx/proxy-stream.conf /etc/nginx/snippets/shucode-proxy-stream.conf
 sudo install -m 644 /opt/shucode-platform/deploy/nginx/gzip.conf /etc/nginx/snippets/shucode-gzip.conf
 sudo install -m 644 /opt/shucode-platform/deploy/nginx/cloudflare-realip.conf /etc/nginx/snippets/shucode-cloudflare-realip.conf
 sudo install -m 644 /opt/shucode-platform/deploy/nginx/security-headers.conf /etc/nginx/snippets/shucode-security-headers.conf
