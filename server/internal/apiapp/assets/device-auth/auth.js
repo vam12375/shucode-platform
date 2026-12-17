@@ -193,9 +193,8 @@
     "vec3 src(vec2 u){vec2 a=vec2((u.x-.5)*res.x/res.y+.5,u.y);float n=noise(a*4.+time*.15)*.6+noise(a*11.-time*.2)*.4;vec3 nc=vec3(n);if(mixV<.001)return nc;float sr=res.x/res.y,vr=vid.x/vid.y;vec2 s=sr>vr?vec2(1.,vr/sr):vec2(sr/vr,1.);vec2 v=(u-.5)*s+.5;return mix(nc,texture2D(t,vec2(v.x,1.-v.y)).rgb,mixV);}",
     "void main(){",
     "  vec2 fc=gl_FragCoord.xy;",
-    "  float cd=distance(fc,click);float age=time-clickT;",
-    "  float wave=sin(cd*.045-age*9.)*exp(-age*1.6)*(1.-smoothstep(age*620.-60.,age*620.+60.,cd))*step(0.,age);",
-    "  vec2 dir=normalize(fc-click+.001);",
+    "  float age=time-clickT;float wave=0.;vec2 dir=vec2(0.);",
+    "  if(age>=0.&&age<5.){float cd=distance(fc,click);wave=sin(cd*.045-age*9.)*exp(-age*1.6)*(1.-smoothstep(age*620.-60.,age*620.+60.,cd));dir=normalize(fc-click+.001);}",
     "  vec2 cell=floor((fc+dir*wave*18.)/px)*px+px*.5;",
     "  vec2 u=cover(cell/res);",
     "  u+=vec2(noise(u*3.+time*.1),noise(u*3.-time*.1)-.5)*.004;",
@@ -206,14 +205,11 @@
     "  vec3 dith=mix(ink,paper,on);",
     "  float d=distance(fc,mouse);",
     "  float lens=1.-smoothstep(r-1.5*dpr,r+1.5*dpr,d);",
-    "  vec2 off=(fc-mouse)/res;float k=1.-.35*(1.-d*d/max(r*r,1.));",
-    "  vec2 lc=cover((mouse+(fc-mouse)*k)/res);",
-    "  vec3 raw=vec3(src(lc+off*.012).r,src(lc).g,src(lc-off*.012).b);",
-    "  raw=pow(raw,vec3(.92))*1.08;",
     "  float ring=smoothstep(2.*dpr,0.,abs(d-r))*.9;",
     "  float halo=smoothstep(r*1.9,r,d)*(1.-lens);",
     "  dith=mix(dith,mix(ink,sig,on),halo*.85);",
-    "  vec3 col=mix(dith,raw,lens);",
+    "  vec3 col=dith;",
+    "  if(lens>.001){vec2 off=(fc-mouse)/res;float k=1.-.35*(1.-d*d/max(r*r,1.));vec2 lc=cover((mouse+(fc-mouse)*k)/res);vec3 raw=vec3(src(lc+off*.012).r,src(lc).g,src(lc-off*.012).b);raw=pow(raw,vec3(.92))*1.08;col=mix(dith,raw,lens);}",
     "  col=mix(col,sig,ring);",
     "  col*=.94+.06*sin(fc.y*1.6/dpr);",
     "  gl_FragColor=vec4(col,1.);",
@@ -250,7 +246,7 @@
 
   // 视频只在服务端提供地址且 WebGL 可用时才加载；失败则一直保持程序噪声。
   var video = null;
-  var mixV = 0, mixTarget = 0;
+  var mixV = 0, mixTarget = 0, lastVideoTime = -1;
   var videoUrl = bg.getAttribute("data-video");
   if (videoUrl) {
     video = doc.createElement("video");
@@ -258,57 +254,64 @@
     video.loop = true;
     video.playsInline = true;
     video.setAttribute("playsinline", "");
-    video.preload = "auto";
+    video.preload = "metadata";
     // 视频经媒体 CDN 跨源分发：必须以 CORS 匿名模式加载，WebGL 才能读取帧（否则 canvas 被污染）。
     video.crossOrigin = "anonymous";
     video.addEventListener("error", function () { mixTarget = 0; video = null; });
     video.src = videoUrl;
-    var playing = video.play();
-    if (playing && playing.catch) playing.catch(function () {});
+    if (!doc.hidden) {
+      var playing = video.play();
+      if (playing && playing.catch) playing.catch(function () {});
+    }
   }
   bg.appendChild(cv);
   bg.classList.add("live");
 
-  var dpr = 1, W = 0, H = 0;
+  var dpr = 1, vw = window.innerWidth, vh = window.innerHeight, W = 0, H = 0, resizeTimer = 0;
   function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    W = cv.width = Math.round(window.innerWidth * dpr);
-    H = cv.height = Math.round(window.innerHeight * dpr);
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    vw = window.innerWidth;
+    vh = window.innerHeight;
+    W = cv.width = Math.round(vw * dpr);
+    H = cv.height = Math.round(vh * dpr);
     gl.viewport(0, 0, W, H);
   }
-  window.addEventListener("resize", resize);
+  window.addEventListener("resize", function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 80); });
   resize();
 
   var tag = $(".lens-tag");
   var frameEl = $("[data-frame]");
-  var tx = window.innerWidth * 0.4, ty = window.innerHeight * 0.45, mx = tx, my = ty;
-  var rad = 0, radT = 150, touched = false, t0 = performance.now();
+  var tx = vw * 0.4, ty = vh * 0.45, mx = tx, my = ty;
+  var rad = 0, radT = 150, touched = false, t0 = performance.now(), lastFrameText = "";
   var clk = [-9999, -9999], clkT = -99;
-  window.addEventListener("pointermove", function (e) { tx = e.clientX; ty = e.clientY; touched = true; });
+  window.addEventListener("pointermove", function (e) { tx = e.clientX; ty = e.clientY; touched = true; }, { passive: true });
   window.addEventListener("pointerdown", function (e) {
     if (e.target.closest && e.target.closest(".term,.toast,a,button,input")) return;
-    clk = [e.clientX * dpr, (window.innerHeight - e.clientY) * dpr];
+    clk = [e.clientX * dpr, (vh - e.clientY) * dpr];
     clkT = performance.now() / 1000;
-  });
+  }, { passive: true });
   // 镜头移到面板上时收小，避免干扰阅读与输入。
   doc.addEventListener("pointerover", function (e) {
     var onUi = e.target.closest && e.target.closest(".term,.top,.toasts");
-    radT = onUi ? 34 : window.innerWidth < 860 ? 110 : 150;
-  });
+    radT = onUi ? 34 : vw < 860 ? 110 : 150;
+  }, { passive: true });
 
+  var rafId = 0;
   function render() {
+    if (doc.hidden) { rafId = 0; return; }
     var now = performance.now() / 1000;
     if (!touched) {
-      tx = window.innerWidth * (0.38 + 0.16 * Math.sin(now * 0.35));
-      ty = window.innerHeight * (0.45 + 0.14 * Math.sin(now * 0.53));
+      tx = vw * (0.38 + 0.16 * Math.sin(now * 0.35));
+      ty = vh * (0.45 + 0.14 * Math.sin(now * 0.53));
     }
     mx += (tx - mx) * 0.12;
     my += (ty - my) * 0.12;
     rad += (radT - rad) * 0.08;
-    if (video && video.readyState >= 2) {
+    if (video && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
       try {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
         mixTarget = 1;
+        lastVideoTime = video.currentTime;
       } catch {
         // 视频帧暂不可读（如跨源或解码中）时保持程序噪声。
         mixTarget = 0;
@@ -318,7 +321,7 @@
     gl.uniform1f(U.mixV, mixV);
     gl.uniform2f(U.vid, (video && video.videoWidth) || 16, (video && video.videoHeight) || 9);
     gl.uniform2f(U.res, W, H);
-    gl.uniform2f(U.mouse, mx * dpr, (window.innerHeight - my) * dpr);
+    gl.uniform2f(U.mouse, mx * dpr, (vh - my) * dpr);
     gl.uniform2f(U.click, clk[0], clk[1]);
     gl.uniform1f(U.time, now);
     gl.uniform1f(U.clickT, clkT);
@@ -327,13 +330,30 @@
     gl.uniform1f(U.dpr, dpr);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     if (tag) {
-      tag.style.left = mx + "px";
-      tag.style.top = my + rad + 12 + "px";
+      tag.style.left = "0px";
+      tag.style.top = "0px";
+      tag.style.transform = "translate3d(" + mx + "px," + (my + rad + 12) + "px,0) translateX(-50%)";
       tag.style.opacity = rad > 60 ? "1" : "0";
     }
     var secs = video && mixTarget ? video.currentTime : (now * 1000 - t0) / 1000;
-    if (frameEl) frameEl.textContent = String(Math.floor(secs * 24) % 10000).padStart(4, "0");
-    requestAnimationFrame(render);
+    var nextText = String(Math.floor(secs * 24) % 10000).padStart(4, "0");
+    if (frameEl && nextText !== lastFrameText) {
+      lastFrameText = nextText;
+      frameEl.textContent = nextText;
+    }
+    rafId = requestAnimationFrame(render);
   }
-  requestAnimationFrame(render);
+  doc.addEventListener("visibilitychange", function () {
+    if (doc.hidden) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      if (video) video.pause();
+    } else {
+      if (video && video.paused) {
+        var p = video.play();
+        if (p && p.catch) p.catch(function () {});
+      }
+      if (!rafId) rafId = requestAnimationFrame(render);
+    }
+  });
+  if (!doc.hidden) rafId = requestAnimationFrame(render);
 })();
