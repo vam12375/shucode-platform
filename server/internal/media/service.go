@@ -546,8 +546,8 @@ func (s *Service) tick(ctx context.Context, audio *audioWorkers) {
 			checkCopy := check
 			projectCopy := p
 			if dispatched < cap(audio.slots) && audio.tryStart(func() {
-				next, wroteVersion := s.tickProjectTracked(ctx, projectCopy, now)
-				s.scheduleCheckTracked(ctx, checkCopy, wroteVersion, next, now)
+				next := s.tickProject(ctx, projectCopy, now)
+				s.scheduleCheck(ctx, checkCopy, next)
 			}) {
 				dispatched++
 			} else {
@@ -555,8 +555,8 @@ func (s *Service) tick(ctx context.Context, audio *audioWorkers) {
 			}
 			continue
 		}
-		next, wroteVersion := s.tickProjectTracked(ctx, p, now)
-		s.scheduleCheckTracked(ctx, check, wroteVersion, next, now)
+		next := s.tickProject(ctx, p, now)
+		s.scheduleCheck(ctx, check, next)
 	}
 }
 
@@ -591,8 +591,8 @@ func (s *Service) tickPools(ctx context.Context, pools *mediaWorkerPools) {
 		checkCopy := check
 		projectCopy := p
 		if !pools.dispatch(targetPool, checkCopy.Key, func() {
-			next, wroteVersion := s.tickProjectTracked(ctx, projectCopy, now)
-			s.scheduleCheckTracked(ctx, checkCopy, wroteVersion, next, now)
+			next := s.tickProject(ctx, projectCopy, now)
+			s.scheduleCheck(ctx, checkCopy, next)
 		}) {
 			// 目标池已满，重排至当前时刻队尾，避免阻塞其他可立即执行的池。
 			s.scheduleCheck(ctx, checkCopy, now)
@@ -604,17 +604,6 @@ func (s *Service) scheduleCheck(ctx context.Context, check store.MediaProjectChe
 	if err := s.Repo.Store.ScheduleMediaProjectCheck(ctx, check.Key, check.Generation, next); err != nil && ctx.Err() == nil {
 		slog.Warn("保存媒体项目检查时间失败", "key", check.Key, "error", err)
 	}
-}
-
-// scheduleCheckTracked 修复 worker 自身写入推进 generation 后旧 check.Generation 导致退避/移出队列静默失效的问题。
-func (s *Service) scheduleCheckTracked(ctx context.Context, check store.MediaProjectCheck, wroteVersion int64, next, now time.Time) {
-	if wroteVersion > 0 && (next.IsZero() || next.After(now)) {
-		if err := s.Repo.Store.ScheduleMediaProjectCheckForVersion(ctx, check.Key, wroteVersion, next); err != nil && ctx.Err() == nil {
-			slog.Warn("按项目版本保存媒体项目检查时间失败", "key", check.Key, "version", wroteVersion, "error", err)
-		}
-		return
-	}
-	s.scheduleCheck(ctx, check, next)
 }
 
 // 历史终态且所有归档均已 saved/deleted 的项目由数据库 media_archive_deletion 触发器精确唤醒，
@@ -653,24 +642,12 @@ func nextArchiveCheck(p Project, now time.Time) time.Time {
 }
 
 func (s *Service) tickProject(ctx context.Context, p Project, now time.Time) time.Time {
-	next, _ := s.tickProjectTracked(ctx, p, now)
-	return next
-}
-
-func (s *Service) tickProjectTracked(ctx context.Context, p Project, now time.Time) (time.Time, int64) {
-	initialVersion := p.Version
-	wroteVersionOf := func(cur Project) int64 {
-		if cur.Version != initialVersion {
-			return cur.Version
-		}
-		return 0
-	}
 	// 归档独立于生成终态；画布只处理显式请求与已保存副本的删除。
 	p = s.reconcileCanvasArchives(ctx, p)
 	if p.Status == "cancelled" && p.CompositionAssetID != "" {
 		// 合成落盘与取消可并发；稳定身份让取消后的恢复轮次能幂等删除最终媒体，避免团队资产留下孤儿。
 		if p.LeaseOwner != "" && p.LeaseUntil.After(now) {
-			return p.LeaseUntil, wroteVersionOf(p)
+			return p.LeaseUntil
 		}
 		claimed, claimErr := s.Mutate(ctx, p.TeamID, p.ID, p.Version, func(v *Project) error {
 			v.LeaseOwner = s.WorkerID
@@ -678,44 +655,44 @@ func (s *Service) tickProjectTracked(ctx context.Context, p Project, now time.Ti
 			return nil
 		})
 		if claimErr != nil {
-			return now, wroteVersionOf(p)
+			return now
 		}
 		_ = s.cleanupCancelledComposition(ctx, claimed)
 		released, _ := s.workerUpdate(ctx, claimed, func(v *Project) { v.LeaseOwner = ""; v.LeaseUntil = time.Time{} })
 		if released != nil {
-			return nextArchiveCheck(*released, time.Now()), released.Version
+			return nextArchiveCheck(*released, time.Now())
 		}
-		return now, 0
+		return now
 	}
 	if p.Status == "analysis_settling" {
 		_, _ = s.finishAnalysisFee(ctx, &p)
-		return now, wroteVersionOf(p)
+		return now
 	}
 	if (p.Status == "analysis_failed" || p.Status == "cancelled") && p.AnalysisFee != nil && p.AnalysisChargedMicro == 0 {
 		// 状态落盘与关闭收费身份之间可能退出；轮询恢复关闭，取消/失败仍为零扣。
 		if err := s.releaseFixedFee(ctx, p.TeamID, p.UserID, *p.AnalysisFee); err != nil {
-			return now.Add(time.Minute), wroteVersionOf(p)
+			return now.Add(time.Minute)
 		}
-		return nextArchiveCheck(p, now), wroteVersionOf(p)
+		return nextArchiveCheck(p, now)
 	}
 	legacy := p.legacyCanvasUsageShot()
 	tokonFlash, tokonModel := p.pendingTokonFlashUsage()
 	settlement := p.confirmedCanvasUsageShot()
 	recovering := legacy >= 0 || tokonFlash >= 0 || settlement >= 0
 	if !recovering && p.Status != "queued" && p.Status != "running" && p.Status != "composing" && p.Status != "cancelling" {
-		return nextArchiveCheck(p, now), wroteVersionOf(p)
+		return nextArchiveCheck(p, now)
 	}
 	if p.LeaseOwner != "" && p.LeaseUntil.After(now) {
-		return p.LeaseUntil, wroteVersionOf(p)
+		return p.LeaseUntil
 	}
 	if !recovering {
 		// 领租和释放都会写快照并再次唤醒。用本批快照直接回执限频时间，取消已受理任务也要等到期再查询。
 		// 项目写入会推进调度代次，旧回执不会盖掉并发唤醒。长退避期间仍按需提前复核归档。
 		if due := p.workerQueryAt(); due.After(now) {
 			if archive := nextArchiveCheck(p, now); !archive.IsZero() && archive.Before(due) {
-				return archive, wroteVersionOf(p)
+				return archive
 			}
-			return due, wroteVersionOf(p)
+			return due
 		}
 	}
 	var verifiedSeconds int64
@@ -723,10 +700,10 @@ func (s *Service) tickProjectTracked(ctx context.Context, p Project, now time.Ti
 		// 先核验归档原件，再用当前版本竞争租约。证据不足时不写回项目，避免反复唤醒核对任务。
 		seconds, err := s.archivedTokonSeconds(ctx, p.TeamID, p.Shots[tokonFlash], tokonModel)
 		if err != nil {
-			return now.Add(time.Minute), wroteVersionOf(p)
+			return now.Add(time.Minute)
 		}
 		if seconds == 0 {
-			return nextArchiveCheck(p, now), wroteVersionOf(p)
+			return nextArchiveCheck(p, now)
 		}
 		verifiedSeconds = seconds
 	}
@@ -743,12 +720,12 @@ func (s *Service) tickProjectTracked(ctx context.Context, p Project, now time.Ti
 		return nil
 	})
 	if e != nil {
-		return now, wroteVersionOf(p)
+		return now
 	}
 	if settlement >= 0 {
 		// 管理员证据已在 CAS 中固化。账本与项目写入之间退出时沿用原身份结算。
 		_, _ = s.settleCanvasVideoUsage(ctx, claimed, settlement)
-		return now, 0
+		return now
 	}
 	// 所有付费请求前先持久化 submitting；崩溃后只查询已知任务，不盲目重发。
 	e = s.step(ctx, claimed)
@@ -757,23 +734,23 @@ func (s *Service) tickProjectTracked(ctx context.Context, p Project, now time.Ti
 	}
 	released, _ := s.workerUpdate(ctx, claimed, func(v *Project) { v.LeaseOwner = ""; v.LeaseUntil = time.Time{} })
 	if released == nil {
-		return now, 0
+		return now
 	}
 	afterNow := time.Now()
-	// 按放租后的权威快照直接计算下一次唤醒时刻（含限频退避与终态退队），消除一次白跑的立即重唤醒。
+	// 调度回执保留本轮捕获的代次。放租等写入会唤醒下一轮，避免覆盖同项目版本上的归档删除事件。
 	if !released.isActiveMediaStatus() &&
 		released.legacyCanvasUsageShot() < 0 &&
 		func() bool { idx, _ := released.pendingTokonFlashUsage(); return idx < 0 }() &&
 		released.confirmedCanvasUsageShot() < 0 {
-		return nextArchiveCheck(*released, afterNow), released.Version
+		return nextArchiveCheck(*released, afterNow)
 	}
 	if due := released.workerQueryAt(); due.After(afterNow) {
 		if archive := nextArchiveCheck(*released, afterNow); !archive.IsZero() && archive.Before(due) {
-			return archive, released.Version
+			return archive
 		}
-		return due, released.Version
+		return due
 	}
-	return afterNow, released.Version
+	return afterNow
 }
 
 func recordWorkerFailure(v *Project, cause error) {

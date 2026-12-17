@@ -195,7 +195,6 @@ type PlatformStore interface {
 	SetConfigValue(ctx context.Context, key string, value []byte) error
 	ListDueMediaProjectChecks(ctx context.Context, now time.Time, perQueueLimit int) ([]MediaProjectCheck, error)
 	ScheduleMediaProjectCheck(ctx context.Context, key string, generation int64, next time.Time) error
-	ScheduleMediaProjectCheckForVersion(ctx context.Context, key string, version int64, next time.Time) error
 	CompareAndSwapConfigValue(ctx context.Context, key string, expected, value []byte) (bool, error)
 
 	// ---- user preferences ----

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
 func TestTerminalSavedProjectRemovedFromLiveQueue(t *testing.T) {
@@ -32,25 +31,29 @@ func TestTerminalSavedProjectRemovedFromLiveQueue(t *testing.T) {
 	}
 }
 
-func TestWorkerGenerationBackoffAppliesImmediatelyWithoutExtraTick(t *testing.T) {
+func TestWorkerGenerationBackoffReschedulesAfterWake(t *testing.T) {
 	ctx := t.Context()
 	f, p := newToAPIsImageFixture(t, 0)
 	f.s.Tick(ctx)
 	f.queryCode.Store(429)
 	forceImageQueryDue(t, f, p)
-	// 本次 Tick 写回 ImageNextQueryAt 并释放租约后，应按最新 version 立刻生效退避，不再白跑额外一轮。
+	// 写回退避会主动唤醒调度。下一轮只重新排队，不应提前查询供应商。
 	f.s.Tick(ctx)
 	p = current(t, f.fixture, p)
 	due := p.Shots[0].ImageNextQueryAt
 	if time.Until(due) < 25*time.Second {
 		t.Fatalf("expected >=25s backoff, got %v", time.Until(due))
 	}
+	f.s.Tick(ctx)
+	if updated := current(t, f.fixture, p).Shots[0].ImageNextQueryAt; !updated.Equal(due) {
+		t.Fatalf("backoff was changed before deadline: got %v want %v", updated, due)
+	}
 	checks, err := f.s.Repo.Store.ListDueMediaProjectChecks(ctx, due.Add(-time.Second), 32)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(checks) != 0 {
-		t.Fatalf("backoff did not persist immediately after lease release; still due: %+v", checks)
+		t.Fatalf("project is still due after rescheduling: %+v", checks)
 	}
 	checksAtDue, err := f.s.Repo.Store.ListDueMediaProjectChecks(ctx, due, 32)
 	if err != nil || len(checksAtDue) != 1 || checksAtDue[0].Key != ProjectKey(p.TeamID, p.ID) {
@@ -105,31 +108,6 @@ func TestMediaWorkerPoolsIsolateComposeAndIOPools(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 验证 ScheduleMediaProjectCheckForVersion 忽略过期 version。
-	ctx := t.Context()
-	mem, err := store.NewMemoryStore(ctx, store.MemoryOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mem.Dispose(ctx)
-	key := "media:project:team:vcheck"
-	if err := mem.SetConfigValue(ctx, key, []byte(`{"version":2}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mem.ScheduleMediaProjectCheckForVersion(ctx, key, 1, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := mem.ListDueMediaProjectChecks(ctx, time.Now().Add(time.Second), 10)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("stale version should not delete check: rows=%+v err=%v", rows, err)
-	}
-	if err := mem.ScheduleMediaProjectCheckForVersion(ctx, key, 2, time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err = mem.ListDueMediaProjectChecks(ctx, time.Now().Add(time.Second), 10)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("matching version should remove check: rows=%+v err=%v", rows, err)
-	}
 }
 
 func TestReferenceFFmpegSemaphoreRespectsContextCancellation(t *testing.T) {
