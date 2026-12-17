@@ -25,11 +25,15 @@
   if (gsap && scrollTrigger) gsap.registerPlugin(scrollTrigger);
 
   const promoVideo = document.getElementById("promo-video");
+  const filmPoster = document.getElementById("film-poster");
   const filmPlay = document.getElementById("film-play");
   const filmLabel = document.getElementById("film-play-label");
   const filmStatus = document.getElementById("film-status");
+  const demoWindow = document.querySelector(".demo-window");
   promoVideo.controls = false;
   filmPlay.hidden = false;
+  // 脚本加载后才显示覆盖封面，脚本不可用时保留原生控件和视频画面。
+  if (filmPoster) filmPoster.hidden = false;
   function showFilmRetry() {
     filmPlay.hidden = false;
     filmPlay.disabled = false;
@@ -51,6 +55,7 @@
     }
   });
   promoVideo.addEventListener("playing", () => {
+    if (filmPoster) filmPoster.hidden = true;
     filmPlay.hidden = true;
     filmPlay.disabled = false;
     filmStatus.hidden = true;
@@ -65,6 +70,7 @@
   function openPanel(index, moveFocus = false) {
     const target = panels[index];
     if (!target) return;
+    const prevHeight = demoWindow ? demoWindow.offsetHeight : 0;
     // 统一同步 aria 与可见性；快速点击时终止旧动效，避免迟到回调重新显示旧面板。
     if (gsap) gsap.killTweensOf(document.querySelectorAll(".demo-piece"));
     tabs.forEach((tab, tabIndex) => {
@@ -93,7 +99,10 @@
         clearProps: "opacity,transform",
       });
     }
-    if (scrollTrigger) scrollTrigger.refresh();
+    // 仅在演示窗口实际高度改变时才刷新 ScrollTrigger，避免每次切换 Tab 触发整页重排重算。
+    if (scrollTrigger && demoWindow && demoWindow.offsetHeight !== prevHeight) {
+      scrollTrigger.refresh();
+    }
   }
   document.querySelector(".demo-tabs").hidden = false;
   tabs.forEach((tab, index) => {
@@ -168,15 +177,27 @@
       );
     }
   });
+  let sceneBox = null;
+  function invalidateSceneBox() {
+    sceneBox = null;
+  }
   function clearPointer() {
     cancelAnimationFrame(pointerFrame);
     pointerFrame = 0;
+    sceneBox = null;
     scene.style.removeProperty("--scene-x");
     scene.style.removeProperty("--scene-y");
   }
+  scene.addEventListener("pointerenter", () => {
+    sceneBox = scene.getBoundingClientRect();
+  });
+  window.addEventListener("resize", invalidateSceneBox, { passive: true });
+  window.addEventListener("scroll", invalidateSceneBox, { passive: true });
   scene.addEventListener("pointermove", (event) => {
     if (!motionAllowed() || !finePointer.matches) return;
-    const box = scene.getBoundingClientRect();
+    // 在 pointerenter 缓存包围盒并在 rAF 节流内更新，避免每次鼠标移动触发强制同步布局（Reflow）。
+    const box = sceneBox ?? (sceneBox = scene.getBoundingClientRect());
+    if (!box.width || !box.height) return;
     pointerX = (event.clientX - box.left) / box.width - 0.5;
     pointerY = (event.clientY - box.top) / box.height - 0.5;
     if (pointerFrame) return;
@@ -223,47 +244,39 @@
     if (!canAnimate()) return;
     motionContext = gsap.context(() => {
       if (initial) {
+        // 首屏 LCP 元素（H1、.hero-enter 与主图 .door-cat）保持首绘即 opacity:1，避免 defer 脚本加载后闪隐推迟 LCP 1 秒以上；
+        // 仅保留门扇开合等非阻断性微动效。
         gsap
           .timeline({ defaults: { ease: "power3.out" } })
-          .from(".site-header", { opacity: 0, y: -12, duration: 0.65 })
-          .from(
-            ".title-word",
-            { yPercent: 105, duration: 0.95, stagger: 0.12 },
-            0.1,
-          )
-          .from(
-            ".hero-enter",
-            { opacity: 0, y: 20, duration: 0.85, stagger: 0.08 },
-            0.27,
-          )
           .fromTo(
             doorLeaf,
             { rotationY: 0 },
             {
               rotationY: -108,
-              duration: 1.5,
+              duration: 1.25,
               ease: "power3.inOut",
               clearProps: "transform",
             },
-            0.8,
-          )
-          .from(".hero-bottom", { opacity: 0, y: 10, duration: 0.6 }, 0.8);
+            0.15,
+          );
       }
       if (scrollTrigger) {
-        gsap.utils.toArray(".reveal").forEach((element) => {
-          gsap.from(element, {
-            opacity: 0,
-            y: 30,
-            duration: 0.85,
+        const revealIn = (batch) => {
+          gsap.to(batch, {
+            opacity: 1,
+            y: 0,
+            duration: 0.75,
+            stagger: 0.08,
             ease: "power2.out",
-            scrollTrigger: {
-              trigger: element,
-              start: "top 94%",
-              toggleActions: "play none none none",
-              once: true,
-            },
             clearProps: "opacity,transform",
           });
+        };
+        gsap.set(".reveal", { opacity: 0, y: 24 });
+        scrollTrigger.batch(".reveal", {
+          start: "top 94%",
+          once: true,
+          onEnter: revealIn,
+          onEnterBack: revealIn,
         });
         const path = document.querySelector(".flow-draw");
         const length = path.getTotalLength();

@@ -643,12 +643,31 @@ button:focus-visible,
   border-radius: inherit;
   background: #f8f8f8;
 }
+/* 宣传片封面改用懒加载 picture 覆盖，避免首屏加载折叠下的 1080p 视频海报抢占 LCP 带宽。 */
+.film-poster {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+.film-poster[hidden] {
+  display: none;
+}
+.film-poster img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .promo-video:focus-visible {
   outline: 3px solid var(--blue);
   outline-offset: 6px;
 }
 .film-play {
   position: absolute;
+  z-index: 2;
   left: 50%;
   bottom: 9%;
   transform: translateX(-50%);
@@ -1343,6 +1362,8 @@ h2 {
   transform: rotate(12deg);
 }
 .about-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
   padding: 115px 0;
   display: grid;
   grid-template-columns: 1fr 1.4fr;
@@ -1447,6 +1468,8 @@ h2 {
   letter-spacing: 0;
 }
 .site-footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
   padding-top: 38px;
   padding-bottom: 28px;
 }
@@ -1613,6 +1636,8 @@ h2 {
     gap: 35px;
   }
   .about-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
     gap: 65px;
   }
 }
@@ -1864,6 +1889,8 @@ h2 {
     font-size: 11px;
   }
   .about-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
     padding: 75px 0;
     grid-template-columns: 0.7fr 1.4fr;
     gap: 40px;
@@ -2322,6 +2349,8 @@ h2 {
     top: -23px;
   }
   .about-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
     padding: 62px 0 70px;
     grid-template-columns: 1fr;
     gap: 26px;
@@ -2380,6 +2409,8 @@ h2 {
     margin: 10px 0 0 6px;
   }
   .site-footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
     padding: 28px 0 24px;
   }
   .footer-top {

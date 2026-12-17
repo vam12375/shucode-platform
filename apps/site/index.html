@@ -19,27 +19,37 @@
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
     <link
       rel="preload"
+      href="/assets/fonts/space-grotesk-latin-600-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
       href="/assets/fonts/space-grotesk-latin-700-normal.woff2"
       as="font"
       type="font/woff2"
       crossorigin
     />
-    <link rel="stylesheet" href="/styles.css?v=20261107-1" />
+    <link rel="dns-prefetch" href="https://cdn.hzyaoshi.com" />
+    <link rel="stylesheet" href="/styles.css?v=20261216-1" />
     <script defer src="/vendor/gsap-3.15.1.min.js"></script>
     <script defer src="/vendor/ScrollTrigger-3.15.1.min.js"></script>
-    <script defer src="/site.js?v=20261107-1"></script>
+    <script defer src="/site.js?v=20261216-1"></script>
     <title>门道 Mendao — 有想法，就有门道。</title>
   </head>
   <body>
     <a class="skip-link" href="#main">跳到正文</a>
     <header class="site-header" id="top">
       <a class="brand" href="/" aria-label="门道 Mendao 首页"
-        ><img
-          src="/assets/mendao-logo.png"
-          alt=""
-          width="40"
-          height="40"
-        /><span>门道<span class="brand-latin">mendao</span></span></a
+        ><picture
+          ><source srcset="/assets/mendao-logo.webp" type="image/webp" /><img
+            src="/assets/mendao-logo.png"
+            alt=""
+            width="40"
+            height="40"
+            decoding="async"
+        /></picture><span>门道<span class="brand-latin">mendao</span></span></a
       >
       <nav class="desktop-nav" aria-label="主导航">
         <a href="#film">观看宣传片</a><a href="#workspace">探索门道</a
@@ -93,14 +103,16 @@
                   </div>
                   <div class="room-orb"></div>
                   <div class="cat-platform"></div>
-                  <img
-                    class="door-cat"
-                    src="/assets/mendao-logo.png"
-                    alt=""
-                    width="256"
-                    height="256"
-                    fetchpriority="high"
-                  />
+                  <picture
+                    ><source srcset="/assets/mendao-logo.webp" type="image/webp" /><img
+                      class="door-cat"
+                      src="/assets/mendao-logo.png"
+                      alt=""
+                      width="256"
+                      height="256"
+                      fetchpriority="high"
+                      decoding="async"
+                  /></picture>
                   <div class="door-leaf">
                     <div class="door-face door-front">
                       <span class="door-mark">m.</span>
@@ -185,7 +197,6 @@
             preload="none"
             width="1920"
             height="1080"
-            poster="/assets/mendao-promo-0633894d4329.jpg"
             src="https://cdn.hzyaoshi.com/site-media/mendao-promo-0633894d4329.mp4"
             aria-label="门道宣传片：一键生成、视频复刻与画布协作，时长 90 秒"
           >
@@ -194,6 +205,21 @@
               >打开门道宣传片</a
             >
           </video>
+          <picture class="film-poster" id="film-poster" aria-hidden="true" hidden>
+            <source
+              type="image/webp"
+              srcset="/assets/mendao-promo-0633894d4329-960w.webp 960w, /assets/mendao-promo-0633894d4329.webp 1920w"
+              sizes="(max-width: 960px) 100vw, 1120px"
+            />
+            <img
+              src="/assets/mendao-promo-0633894d4329.jpg"
+              alt=""
+              width="1920"
+              height="1080"
+              loading="lazy"
+              decoding="async"
+            />
+          </picture>
           <button
             class="film-play"
             id="film-play"
@@ -311,12 +337,15 @@
           <div class="demo-window">
             <div class="window-topbar">
               <div class="window-brand">
-                <img
-                  src="/assets/mendao-logo.png"
-                  alt=""
-                  width="22"
-                  height="22"
-                /><span>我的工作空间</span>
+                <picture
+                  ><source srcset="/assets/mendao-logo.webp" type="image/webp" /><img
+                    src="/assets/mendao-logo.png"
+                    alt=""
+                    width="22"
+                    height="22"
+                    loading="lazy"
+                    decoding="async"
+                /></picture><span>我的工作空间</span>
               </div>
               <span class="demo-badge">功能演示</span>
             </div>
@@ -344,12 +373,15 @@
               </div>
               <div class="answer-content demo-piece">
                 <div class="answer-brand">
-                  <img
-                    src="/assets/mendao-logo.png"
-                    alt=""
-                    width="26"
-                    height="26"
-                  /><strong>先找到你最想解决的问题。</strong>
+                  <picture
+                    ><source srcset="/assets/mendao-logo.webp" type="image/webp" /><img
+                      src="/assets/mendao-logo.png"
+                      alt=""
+                      width="26"
+                      height="26"
+                      loading="lazy"
+                      decoding="async"
+                  /></picture><strong>先找到你最想解决的问题。</strong>
                 </div>
                 <p>把资料和想法放在一起，逐步整理出清楚的方向。</p>
                 <div class="answer-steps">
@@ -548,12 +580,15 @@
     <footer class="site-footer page-width">
       <div class="footer-top">
         <a class="brand footer-brand" href="#top"
-          ><img
-            src="/assets/mendao-logo.png"
-            alt=""
-            width="32"
-            height="32"
-          /><span>门道<span class="brand-latin">mendao</span></span></a
+          ><picture
+            ><source srcset="/assets/mendao-logo.webp" type="image/webp" /><img
+              src="/assets/mendao-logo.png"
+              alt=""
+              width="32"
+              height="32"
+              loading="lazy"
+              decoding="async"
+          /></picture><span>门道<span class="brand-latin">mendao</span></span></a
         >
         <p>有想法，就有门道。</p>
         <a class="back-top" href="#top" aria-label="回到顶部">↑</a>
