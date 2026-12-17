@@ -146,3 +146,42 @@ func TestClientSceneSeedKeepsAllCollectedPrompts(t *testing.T) {
 		t.Fatal("automation seeds missing")
 	}
 }
+
+func TestCachedSeedsReturnIsolatedCopiesAndPrecomputedVersions(t *testing.T) {
+	first, err := builtinEntries()
+	if err != nil || len(first) == 0 {
+		t.Fatalf("builtinEntries: %d %v", len(first), err)
+	}
+	for _, entry := range first {
+		if entry.ExpectedVersion == "" || entry.ExpectedVersion != version(entry) {
+			t.Fatalf("precomputed ExpectedVersion mismatch for %s: got %q want %q", entry.ID, entry.ExpectedVersion, version(entry))
+		}
+	}
+	// 篡改首次返回的切片和嵌套字段，不应污染缓存的后续调用。
+	origName := first[0].Name
+	first[0].Name = "mutated"
+	if len(first[0].Tags) > 0 {
+		first[0].Tags[0] = "mutated-tag"
+	}
+	second, err := builtinEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second[0].Name != origName {
+		t.Fatalf("cached builtinEntries mutated across calls: got %q want %q", second[0].Name, origName)
+	}
+
+	s1, err := seedScenes()
+	if err != nil || len(s1) == 0 {
+		t.Fatalf("seedScenes: %d %v", len(s1), err)
+	}
+	origScene := s1[0].Scene
+	s1[0].Scene = "mutated-scene"
+	s2, err := seedScenes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2[0].Scene != origScene {
+		t.Fatalf("cached seedScenes mutated across calls: got %q want %q", s2[0].Scene, origScene)
+	}
+}

@@ -109,7 +109,9 @@ func readThumbnailCache(path string) ([]byte, bool) {
 	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 256 || config.Height > 256 {
 		return nil, false
 	}
-	if _, err := jpeg.Decode(bytes.NewReader(raw)); err != nil {
+	// 写入端通过临时文件与原子 os.Rename 发布，缓存命中热路径不再重复做全像素 jpeg.Decode；
+	// 仅校验 JPEG SOI/EOI 边界与 DecodeConfig 尺寸，即可防止截断损坏文件并消除高频回源 CPU/GC 浪费。
+	if len(raw) < 4 || raw[0] != 0xFF || raw[1] != 0xD8 || raw[len(raw)-2] != 0xFF || raw[len(raw)-1] != 0xD9 {
 		return nil, false
 	}
 	return raw, true

@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
@@ -45,34 +46,97 @@ type packageContent struct {
 	Executable bool
 }
 
+var (
+	legacyEntriesOnce      sync.Once
+	cachedLegacyEntries    []Entry
+	cachedLegacyEntriesErr error
+
+	builtinEntriesOnce      sync.Once
+	cachedBuiltinEntries    []Entry
+	cachedBuiltinEntriesErr error
+)
+
+func cloneEntry(e Entry) Entry {
+	e.Tags = slices.Clone(e.Tags)
+	if e.Preview != nil {
+		p := *e.Preview
+		e.Preview = &p
+	}
+	if e.Package != nil {
+		pkg := *e.Package
+		pkg.Files = slices.Clone(e.Package.Files)
+		e.Package = &pkg
+	}
+	return e
+}
+
+func cloneEntries(in []Entry) []Entry {
+	out := make([]Entry, len(in))
+	for i, e := range in {
+		out[i] = cloneEntry(e)
+	}
+	return out
+}
+
 func digest(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
 func legacyEntries() ([]Entry, error) {
-	raw, err := legacyFiles.ReadFile("legacy_catalog.json")
-	if err != nil {
-		return nil, err
+	legacyEntriesOnce.Do(func() {
+		raw, err := legacyFiles.ReadFile("legacy_catalog.json")
+		if err != nil {
+			cachedLegacyEntriesErr = err
+			return
+		}
+		out := []Entry{}
+		if err = json.Unmarshal(raw, &out); err != nil {
+			cachedLegacyEntriesErr = err
+			return
+		}
+		cachedLegacyEntries = out
+	})
+	if cachedLegacyEntriesErr != nil {
+		return nil, cachedLegacyEntriesErr
 	}
-	out := []Entry{}
-	err = json.Unmarshal(raw, &out)
-	return out, err
+	return cloneEntries(cachedLegacyEntries), nil
 }
 func builtinEntries() ([]Entry, error) {
-	entries, err := sceneEntries()
-	if err != nil {
-		return nil, err
+	builtinEntriesOnce.Do(func() {
+		// 嵌入式内置目录总计 ~496 KiB，启动期一次性反序列化并预计算各条目 ExpectedVersion，
+		// 消除每次请求重复解析 JSON 及对全部未覆写条目重做 Marshal+SHA256 的 CPU/GC 开销。
+		entries, err := sceneEntries()
+		if err != nil {
+			cachedBuiltinEntriesErr = err
+			return
+		}
+		legacy, err := legacyEntries()
+		if err != nil {
+			cachedBuiltinEntriesErr = err
+			return
+		}
+		raw, err := legacyFiles.ReadFile("curated_catalog.json")
+		if err != nil {
+			cachedBuiltinEntriesErr = err
+			return
+		}
+		var curated []Entry
+		if err = json.Unmarshal(raw, &curated); err != nil {
+			cachedBuiltinEntriesErr = err
+			return
+		}
+		all := make([]Entry, 0, len(entries)+len(legacy)+len(curated))
+		all = append(all, entries...)
+		all = append(all, legacy...)
+		all = append(all, curated...)
+		for i := range all {
+			if all[i].ExpectedVersion == "" {
+				all[i].ExpectedVersion = version(all[i])
+			}
+		}
+		cachedBuiltinEntries = all
+	})
+	if cachedBuiltinEntriesErr != nil {
+		return nil, cachedBuiltinEntriesErr
 	}
-	legacy, err := legacyEntries()
-	if err != nil {
-		return nil, err
-	}
-	raw, err := legacyFiles.ReadFile("curated_catalog.json")
-	if err != nil {
-		return nil, err
-	}
-	var curated []Entry
-	if err = json.Unmarshal(raw, &curated); err != nil {
-		return nil, err
-	}
-	return append(append(entries, legacy...), curated...), nil
+	return cloneEntries(cachedBuiltinEntries), nil
 }
 func safePackagePath(name string) bool {
 	if name == "" || strings.ContainsAny(name, "\\:\x00") || strings.HasPrefix(name, "/") || path.Clean(name) != name {

@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"io"
 	"math"
 	"net/http"
 	"time"
@@ -137,7 +138,16 @@ func (s *Service) storeVideoOutput(ctx context.Context, team, rawURL, taskID str
 }
 
 // 已验证的任务内容首跳使用渠道凭据。CDN 另建匿名请求，使用公网下载传输，避免复用可访问内网的渠道传输。
-var tokonVideoCDNClient = NewReferenceHTTPClient(time.Minute)
+// 大视频（最高 512 MiB）下载不能套用 60s 总超时，单独放宽整包下载时限并在传输层约束响应头超时。
+var tokonVideoCDNClient = newTokonVideoCDNClient()
+
+func newTokonVideoCDNClient() *http.Client {
+	client := NewReferenceHTTPClient(10 * time.Minute)
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport.ResponseHeaderTimeout = 60 * time.Second
+	}
+	return client
+}
 
 func (p Provider) fetchTokonVideoContent(req *http.Request, cdnClient *http.Client) (*http.Response, error) {
 	req.Header.Set("Authorization", "Bearer "+p.Key)
@@ -147,7 +157,10 @@ func (p Provider) fetchTokonVideoContent(req *http.Request, cdnClient *http.Clie
 	}
 	switch resp.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		defer resp.Body.Close()
+		defer func() {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+		}()
 	default:
 		return resp, nil
 	}

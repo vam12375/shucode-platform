@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"sync"
 )
 
 //go:embed client_scenes_catalog.json
@@ -43,10 +44,116 @@ type SceneItem struct {
 	Defaults  map[string][]string `json:"defaults,omitempty"`
 }
 
+var (
+	seedScenesOnce      sync.Once
+	cachedSeedScenes    []Scene
+	cachedSeedScenesErr error
+
+	sceneEntriesOnce      sync.Once
+	cachedSceneEntries    []Entry
+	cachedSceneEntriesErr error
+)
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneStringSliceMap(in map[string][]string) map[string][]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneSceneItems(in []SceneItem) []SceneItem {
+	if in == nil {
+		return nil
+	}
+	out := make([]SceneItem, len(in))
+	for i, item := range in {
+		item.Contents = cloneStringMap(item.Contents)
+		item.Labels = cloneStringMap(item.Labels)
+		item.Descs = cloneStringMap(item.Descs)
+		item.OnFinish = cloneStringPtr(item.OnFinish)
+		item.Img = cloneStringPtr(item.Img)
+		item.Imgs = cloneStringMap(item.Imgs)
+		item.ShareURLs = cloneStringMap(item.ShareURLs)
+		item.Defaults = cloneStringSliceMap(item.Defaults)
+		out[i] = item
+	}
+	return out
+}
+
+func cloneSceneOption(in *SceneOption) *SceneOption {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	cp.Contents = cloneStringMap(in.Contents)
+	cp.Prompts = cloneStringMap(in.Prompts)
+	cp.Items = cloneSceneItems(in.Items)
+	if in.Cascades != nil {
+		cp.Cascades = make(map[string][]SceneItem, len(in.Cascades))
+		for k, v := range in.Cascades {
+			cp.Cascades[k] = cloneSceneItems(v)
+		}
+	}
+	cp.Templates = cloneStringMap(in.Templates)
+	return &cp
+}
+
+func cloneScenes(in []Scene) []Scene {
+	out := make([]Scene, len(in))
+	for i, s := range in {
+		if s.Options != nil {
+			opts := make(map[string]*SceneOption, len(s.Options))
+			for k, v := range s.Options {
+				opts[k] = cloneSceneOption(v)
+			}
+			s.Options = opts
+		}
+		out[i] = s
+	}
+	return out
+}
+
+func loadSeedScenesCached() ([]Scene, error) {
+	seedScenesOnce.Do(func() {
+		// 嵌入式场景目录为编译期只读 JSON（~168 KiB），仅解析一次；对外返回深拷贝防止请求原地改写产生竞态。
+		out := []Scene{}
+		cachedSeedScenesErr = json.Unmarshal(sceneCatalogJSON, &out)
+		if cachedSeedScenesErr == nil {
+			cachedSeedScenes = out
+		}
+	})
+	return cachedSeedScenes, cachedSeedScenesErr
+}
+
 func seedScenes() ([]Scene, error) {
-	out := []Scene{}
-	err := json.Unmarshal(sceneCatalogJSON, &out)
-	return out, err
+	cached, err := loadSeedScenesCached()
+	if err != nil {
+		return nil, err
+	}
+	return cloneScenes(cached), nil
 }
 func sceneID(scene Scene, cascade, id string) string {
 	raw, _ := json.Marshal([]string{scene.Namespace, scene.Scene, cascade, id})
@@ -101,21 +208,28 @@ func itemEntry(scene Scene, cascade string, item SceneItem) Entry {
 	return Entry{ID: sceneID(scene, cascade, item.ID), Kind: kind, Source: "client-scenes", Enabled: true, Fields: Fields{Name: name, NameEN: item.Labels["en"], Description: item.Descs["cn"], DescriptionEN: item.Descs["en"], Content: content, ContentEN: item.Contents["en"], Tags: []string{scene.Scene}, Scene: scene.Scene, CronExpr: cron}}
 }
 func sceneEntries() ([]Entry, error) {
-	scenes, err := seedScenes()
-	if err != nil {
-		return nil, err
+	sceneEntriesOnce.Do(func() {
+		scenes, err := seedScenes()
+		if err != nil {
+			cachedSceneEntriesErr = err
+			return
+		}
+		entries := []Entry{}
+		for i := range scenes {
+			scene := &scenes[i]
+			walkPrompts(scene, func(cascade string, items []SceneItem) []SceneItem {
+				for _, item := range items {
+					entries = append(entries, itemEntry(*scene, cascade, item))
+				}
+				return items
+			})
+		}
+		cachedSceneEntries = entries
+	})
+	if cachedSceneEntriesErr != nil {
+		return nil, cachedSceneEntriesErr
 	}
-	entries := []Entry{}
-	for i := range scenes {
-		scene := &scenes[i]
-		walkPrompts(scene, func(cascade string, items []SceneItem) []SceneItem {
-			for _, item := range items {
-				entries = append(entries, itemEntry(*scene, cascade, item))
-			}
-			return items
-		})
-	}
-	return entries, nil
+	return cloneEntries(cachedSceneEntries), nil
 }
 func applyItem(scene *Scene, item SceneItem, e Entry) SceneItem {
 	if item.Labels == nil {

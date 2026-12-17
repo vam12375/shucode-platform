@@ -12,29 +12,78 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const referenceStreamFormats = "mov,matroska,webm,wav,mp3,aac,flac,ogg"
 
+var (
+	referenceStreamDepsMu       sync.RWMutex
+	referenceStreamDepsFFprobe  string
+	referenceStreamDepsFFmpeg   string
+	referenceStreamDepsVerified bool
+
+	// referenceFFmpegSlots 限制分轨参考视频导入时的并发 FFmpeg/FFprobe 解码与重编码数量，
+	// 防止少量同步导入请求打满整机 CPU 与内存并连带拖垮同进程 API 服务。
+	referenceFFmpegSlots = make(chan struct{}, max(2, min(4, runtime.NumCPU()/2)))
+
+	defaultReferenceStreamClientOnce sync.Once
+	defaultReferenceStreamClient     *http.Client
+)
+
+func sharedReferenceStreamClient() *http.Client {
+	defaultReferenceStreamClientOnce.Do(func() {
+		defaultReferenceStreamClient = NewReferenceHTTPClient(90 * time.Second)
+	})
+	return defaultReferenceStreamClient
+}
+
+func acquireReferenceFFmpegSlot(ctx context.Context) (func(), error) {
+	select {
+	case referenceFFmpegSlots <- struct{}{}:
+		return func() { <-referenceFFmpegSlots }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("source_import_cancelled")
+	}
+}
+
 func referenceStreamDependencies(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("source_import_cancelled")
 	}
-	if _, err := exec.LookPath("ffprobe"); err != nil {
+	ffprobePath, err := exec.LookPath("ffprobe")
+	if err != nil {
 		return fmt.Errorf("source_media_dependencies_missing")
+	}
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return fmt.Errorf("source_media_dependencies_missing")
+	}
+	// 按解析出的二进制路径缓存已验证结果，免去每次导入 fork 两次子进程，同时兼容运行时修改 PATH 的测试。
+	referenceStreamDepsMu.RLock()
+	cached := referenceStreamDepsVerified && referenceStreamDepsFFprobe == ffprobePath && referenceStreamDepsFFmpeg == ffmpegPath
+	referenceStreamDepsMu.RUnlock()
+	if cached {
+		return nil
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := exec.CommandContext(probeCtx, "ffprobe", "-v", "quiet", "-version").Run(); err != nil {
+	if err := exec.CommandContext(probeCtx, ffprobePath, "-v", "quiet", "-version").Run(); err != nil {
 		return fmt.Errorf("source_media_dependencies_missing")
 	}
-	raw, err := exec.CommandContext(probeCtx, "ffmpeg", "-hide_banner", "-encoders").Output()
+	raw, err := exec.CommandContext(probeCtx, ffmpegPath, "-hide_banner", "-encoders").Output()
 	if err != nil || !strings.Contains(string(raw), "libx264") || !strings.Contains(string(raw), " aac ") {
 		return fmt.Errorf("source_media_dependencies_missing")
 	}
+	referenceStreamDepsMu.Lock()
+	referenceStreamDepsFFprobe = ffprobePath
+	referenceStreamDepsFFmpeg = ffmpegPath
+	referenceStreamDepsVerified = true
+	referenceStreamDepsMu.Unlock()
 	return nil
 }
 
@@ -96,7 +145,7 @@ func downloadReferenceStream(ctx context.Context, baseClient *http.Client, rawUR
 		return fmt.Errorf("source_video_unavailable")
 	}
 	if baseClient == nil {
-		baseClient = NewReferenceHTTPClient(90 * time.Second)
+		baseClient = sharedReferenceStreamClient()
 	}
 	client := *baseClient
 	client.Jar = nil
@@ -234,16 +283,24 @@ func (s *Service) prepareReferenceStreams(ctx context.Context, team, source stri
 			return Asset{}, err
 		}
 	}
+	// FFmpeg/FFprobe 解码与重编码阶段受全局信号量保护，避免高并发导入耗尽 CPU/内存。
+	releaseSlot, err := acquireReferenceFFmpegSlot(ctx)
+	if err != nil {
+		return Asset{}, err
+	}
 	video, err := probeReferenceStream(ctx, videoPath, "video")
 	if err != nil {
+		releaseSlot()
 		return Asset{}, err
 	}
 	audio, err := probeReferenceStream(ctx, audioPath, "audio")
 	if err != nil {
+		releaseSlot()
 		return Asset{}, err
 	}
 	tolerance := math.Max(.25, math.Min(.5, video.Duration*.01))
 	if math.Abs(video.Duration-audio.Duration) > tolerance {
+		releaseSlot()
 		return Asset{}, fmt.Errorf("source_stream_duration_mismatch")
 	}
 	args := []string{"-nostdin", "-v", "error", "-xerror", "-threads", "2"}
@@ -265,20 +322,25 @@ func (s *Service) prepareReferenceStreams(ctx context.Context, team, source stri
 	merge := exec.CommandContext(ctx, "ffmpeg", args...)
 	merge.Stdout, merge.Stderr = io.Discard, io.Discard
 	if err := merge.Run(); err != nil {
+		releaseSlot()
 		return Asset{}, referenceStreamError(ctx, "source_stream_merge_failed")
 	}
 	info, err := os.Stat(outputPath)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		releaseSlot()
 		return Asset{}, fmt.Errorf("source_stream_merge_failed")
 	}
 	if info.Size() > MaxReferenceBytes {
+		releaseSlot()
 		return Asset{}, fmt.Errorf("source_video_too_large")
 	}
 	mergedVideo, err := probeReferenceStream(ctx, outputPath, "video")
 	if err != nil {
+		releaseSlot()
 		return Asset{}, err
 	}
 	mergedAudio, err := probeReferenceStream(ctx, outputPath, "audio")
+	releaseSlot()
 	if err != nil {
 		return Asset{}, err
 	}
