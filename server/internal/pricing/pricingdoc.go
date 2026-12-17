@@ -66,7 +66,8 @@ func ComputeDocVersion(entries []PricingEntry) string {
 	stable := make([]stableEntry, 0, len(entries))
 	for _, e := range entries {
 		stable = append(stable, stableEntry{
-			modelID: e.ModelID,
+			modelID:      e.ModelID,
+			lowerModelID: strings.ToLower(e.ModelID),
 			// 字段名与插入顺序必须与 TS 完全一致(modelId,displayName,input,output,cr,cw):
 			// Go 结构体按声明顺序序列化,不能用 map(map 会被按 key 字典序重排导致哈希漂移)。
 			value: stableEntryJSON{
@@ -85,7 +86,10 @@ func ComputeDocVersion(entries []PricingEntry) string {
 	// 近似:大小写无关比较、原串并列稳定(模型 ID 实际上是 ASCII 小写字母/数字/点/横线,
 	// 该口径与 ICU 主权重完全一致;病态的纯标点差异 ID 不存在于真实目录)。
 	sort.SliceStable(stable, func(i, j int) bool {
-		return localeOrder(stable[i].modelID, stable[j].modelID)
+		if stable[i].lowerModelID != stable[j].lowerModelID {
+			return stable[i].lowerModelID < stable[j].lowerModelID
+		}
+		return stable[i].modelID < stable[j].modelID
 	})
 	encoded, err := contracts.EncodeJSONCompact(extractValues(stable))
 	if err != nil {
@@ -97,8 +101,9 @@ func ComputeDocVersion(entries []PricingEntry) string {
 }
 
 type stableEntry struct {
-	modelID string
-	value   stableEntryJSON
+	modelID      string
+	lowerModelID string
+	value        stableEntryJSON
 }
 
 // stableEntryJSON 的 JSON 形态与 TS 的 stable 映射对象逐键一致。
@@ -178,7 +183,7 @@ func ParseDoc(value any) *Snapshot {
 			OffPeakMultiplier:           str("offPeakMultiplier"),
 			Currency:                    str("currency"),
 		}
-		extra := make(map[string]any, len(entryObj)-2)
+		var extra map[string]any
 		for k, v := range entryObj {
 			switch k {
 			case "modelId", "displayName", "inputCostPerMillion", "outputCostPerMillion",
@@ -186,6 +191,9 @@ func ParseDoc(value any) *Snapshot {
 				"offPeakMultiplier", "currency":
 				continue
 			default:
+				if extra == nil {
+					extra = make(map[string]any, 2)
+				}
 				extra[k] = v
 			}
 		}

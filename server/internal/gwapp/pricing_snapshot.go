@@ -17,22 +17,45 @@ type usagePricingCapture struct {
 	modelID      string
 	sale         store.UsagePriceSnapshot
 	doc          *store.PricingDocSnapshot
+	byModel      map[string]*store.PricingEntry
 	unknownCause string
 	holidays     map[string]bool
+	isPeak       bool
 }
 
 func captureUsagePricing(ctx context.Context, deps Deps, model *store.PlatformModelRecord, at time.Time) usagePricingCapture {
+	isPeak := pricing.IsPeakTime(at, deps.Env.PeakHoursHolidays)
 	multiplier := parseSnapshotMultiplier(model.OffPeakMultiplier)
-	factor := pricing.OffPeakMultiplierAt(at, multiplier, deps.Env.PeakHoursHolidays)
+	factor := 1.0
+	if !isPeak && multiplier > 0 && multiplier != 1 {
+		factor = multiplier
+	}
+	return captureUsagePricingAt(ctx, deps, model, at, factor, isPeak)
+}
+
+func captureUsagePricingAt(ctx context.Context, deps Deps, model *store.PlatformModelRecord, at time.Time, saleFactor float64, isPeak bool) usagePricingCapture {
 	capture := usagePricingCapture{
-		at: at, modelID: model.ModelID, holidays: deps.Env.PeakHoursHolidays,
+		at: at, modelID: model.ModelID, holidays: deps.Env.PeakHoursHolidays, isPeak: isPeak,
 		sale: store.UsagePriceSnapshot{
 			InputPerMtok: model.InputPricePerMtok, OutputPerMtok: model.OutputPricePerMtok,
 			CacheReadPerMtok: model.CacheReadPricePerMtok, CacheWritePerMtok: model.CacheWritePricePerMtok,
-			Multiplier: strconv.FormatFloat(factor, 'f', -1, 64), Currency: "CNY",
+			Multiplier: strconv.FormatFloat(saleFactor, 'f', -1, 64), Currency: "CNY",
 		},
 	}
 	// 成本库只是参考元数据；读取失败不改变额度执行，也不能把未知成本记成零。
+	if deps.ConfigCache != nil {
+		cached, err := deps.ConfigCache.GetModelPricing(ctx)
+		if err != nil {
+			deps.Logger.Warn("参考成本快照读取失败", "error", err)
+			capture.unknownCause = "pricing_unavailable"
+		} else if cached == nil || cached.doc == nil {
+			capture.unknownCause = "not_configured"
+		} else {
+			capture.doc = cached.doc
+			capture.byModel = cached.byModel
+		}
+		return capture
+	}
 	doc, err := deps.Store.GetModelPricing(ctx)
 	if err != nil {
 		deps.Logger.Warn("参考成本快照读取失败", "error", err)
@@ -64,15 +87,23 @@ func (capture usagePricingCapture) snapshot(target upstreamTarget, usage UsageCo
 	}
 	snapshot.Cost.PricingVersion = capture.doc.Version
 	var entry *store.PricingEntry
-	for _, modelID := range []string{target.UpstreamModel, capture.modelID} {
-		for i := range capture.doc.Entries {
-			if capture.doc.Entries[i].ModelID == modelID {
-				entry = &capture.doc.Entries[i]
+	if capture.byModel != nil {
+		if e := capture.byModel[target.UpstreamModel]; e != nil {
+			entry = e
+		} else if e := capture.byModel[capture.modelID]; e != nil {
+			entry = e
+		}
+	} else {
+		for _, modelID := range []string{target.UpstreamModel, capture.modelID} {
+			for i := range capture.doc.Entries {
+				if capture.doc.Entries[i].ModelID == modelID {
+					entry = &capture.doc.Entries[i]
+					break
+				}
+			}
+			if entry != nil {
 				break
 			}
-		}
-		if entry != nil {
-			break
 		}
 	}
 	if entry == nil {
@@ -107,7 +138,10 @@ func (capture usagePricingCapture) snapshot(target upstreamTarget, usage UsageCo
 			return snapshot
 		}
 	}
-	factor := pricing.OffPeakMultiplierAt(capture.at, multiplier, capture.holidays)
+	factor := 1.0
+	if !capture.isPeak && multiplier > 0 && multiplier != 1 {
+		factor = multiplier
+	}
 	snapshot.Cost.Rates = &store.UsagePriceSnapshot{
 		InputPerMtok: values[0], OutputPerMtok: values[1], CacheReadPerMtok: values[2], CacheWritePerMtok: values[3],
 		Multiplier: strconv.FormatFloat(factor, 'f', -1, 64), Currency: currency,

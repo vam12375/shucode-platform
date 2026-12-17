@@ -1,6 +1,7 @@
 package gwapp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,6 +78,15 @@ func deepSeekToolError(c *gin.Context, status int, typ, message string) {
 }
 
 func resolveDeepSeekToolSnapshot(ctx context.Context, deps Deps) (webtools.Snapshot, error) {
+	if deps.ConfigCache != nil {
+		return deps.ConfigCache.GetWebtools(ctx, func(loadCtx context.Context) (webtools.Snapshot, error) {
+			return loadDeepSeekToolSnapshot(loadCtx, deps)
+		})
+	}
+	return loadDeepSeekToolSnapshot(ctx, deps)
+}
+
+func loadDeepSeekToolSnapshot(ctx context.Context, deps Deps) (webtools.Snapshot, error) {
 	config, exists, err := webtools.Load(ctx, deps.Store)
 	if err != nil {
 		return webtools.Snapshot{}, err
@@ -112,11 +122,11 @@ func resolveDeepSeekToolSnapshot(ctx context.Context, deps Deps) (webtools.Snaps
 }
 
 func handleDeepSeekToolCapabilities(c *gin.Context, deps Deps) {
-	_, user, ok := authenticate(c.Request, deps, deepSeekToolError, c)
+	device, user, ok := authenticate(c.Request, deps, deepSeekToolError, c)
 	if !ok {
 		return
 	}
-	if _, _, ok = resolveGatewayTeam(c, deps, user.ID, deepSeekToolError); !ok {
+	if _, _, ok = resolveGatewayTeam(c, deps, user.ID, device, deepSeekToolError); !ok {
 		return
 	}
 	capabilities := contracts.WebToolsCapabilities{SchemaVersion: 1}
@@ -149,12 +159,14 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 	if !ok {
 		return
 	}
-	membership, policy, ok := resolveGatewayTeam(c, deps, user.ID, deepSeekToolError)
+	membership, policy, ok := resolveGatewayTeam(c, deps, user.ID, device, deepSeekToolError)
 	if !ok {
 		return
 	}
-	if err := deps.Store.TouchDeviceToken(c.Request.Context(), device.ID, deps.Now()); err != nil {
-		deps.Logger.Warn("设备活跃时间更新失败", "error", err)
+	if now := deps.Now(); deps.shouldTouchDevice(device.ID, device.LastUsedAt, now) {
+		if err := deps.Store.TouchDeviceToken(c.Request.Context(), device.ID, now); err != nil {
+			deps.Logger.Warn("设备活跃时间更新失败", "error", err)
+		}
 	}
 
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxDeepSeekToolBody)
@@ -163,15 +175,15 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 		deepSeekToolError(c, 413, "invalid_request_error", "请求体超过 1 MiB 上限")
 		return
 	}
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
 		deepSeekToolError(c, 400, "invalid_request_error", "请求体不是合法 JSON 对象")
 		return
 	}
 	var upstreamBody []byte
 	if kind == "search" {
 		var input deepSeekSearchRequest
-		if err := json.Unmarshal(raw, &input); err != nil || !validSearchRequest(input) {
+		if err := json.Unmarshal(trimmed, &input); err != nil || !validSearchRequest(input) {
 			deepSeekToolError(c, 400, "invalid_request_error", "Search 请求参数无效")
 			return
 		}
@@ -182,7 +194,7 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 		upstreamBody, _ = json.Marshal(input)
 	} else {
 		var input deepSeekFetchRequest
-		if err := json.Unmarshal(raw, &input); err != nil || !validFetchRequest(input) {
+		if err := json.Unmarshal(trimmed, &input); err != nil || !validFetchRequest(input) {
 			deepSeekToolError(c, 400, "invalid_request_error", "Fetch 请求参数无效")
 			return
 		}
@@ -396,7 +408,7 @@ func callDeepSeekTool(ctx context.Context, deps Deps, snapshot webtools.Snapshot
 	}
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, upstreamurl.Join(snapshot.BaseURL, path), strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, upstreamurl.Join(snapshot.BaseURL, path), bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, "tool_upstream_rejected", err
 	}
@@ -410,7 +422,10 @@ func callDeepSeekTool(ctx context.Context, deps Deps, snapshot webtools.Snapshot
 	if err != nil {
 		return nil, 0, "tool_outcome_unknown", err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 	// 官方仅将 HTTP 200 的有结果请求计费，其它 2xx 不能视作成功。
 	if resp.StatusCode != http.StatusOK {
 		status := resp.StatusCode

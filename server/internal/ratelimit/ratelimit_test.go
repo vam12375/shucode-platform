@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -64,6 +65,33 @@ func TestHashKeyIsStableAndBounded(t *testing.T) {
 	}
 	if hashed == hashKey("other") {
 		t.Fatal("不同 key 不应碰撞")
+	}
+}
+
+func TestInProcEvictsExpiredAndCapsMemory(t *testing.T) {
+	l := NewInProc(Window{Window: time.Minute, Max: 5})
+	l.maxKeys = 8
+	now := time.Now()
+	for i := 0; i < 8; i++ {
+		if !l.allowAt(fmt.Sprintf("k-%d", i), now) {
+			t.Fatalf("key %d should be allowed", i)
+		}
+	}
+	// 超过 maxKeys 时即便未过期也要淘汰最旧键保持有界。
+	for i := 8; i < 20; i++ {
+		if !l.allowAt(fmt.Sprintf("k-%d", i), now.Add(time.Duration(i)*time.Second)) {
+			t.Fatalf("key %d should be allowed", i)
+		}
+		if len(l.hit) > l.maxKeys {
+			t.Fatalf("map size exceeded maxKeys: %d > %d", len(l.hit), l.maxKeys)
+		}
+	}
+	// 窗口全部过期后触发清扫，旧键应全部删除，只剩最新键。
+	if !l.allowAt("fresh", now.Add(5*time.Minute)) {
+		t.Fatal("fresh key should be allowed")
+	}
+	if len(l.hit) != 1 {
+		t.Fatalf("expected expired keys to be evicted, got len=%d", len(l.hit))
 	}
 }
 

@@ -88,7 +88,10 @@ func processBackgroundGeneration(ctx context.Context, deps Deps, job store.Backg
 		retryBackgroundGeneration(ctx, deps, job, "上游后台任务查询失败: "+err.Error())
 		return
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		retryBackgroundGeneration(ctx, deps, job, fmt.Sprintf("上游后台任务查询返回 HTTP %d", resp.StatusCode))
 		return
@@ -389,7 +392,7 @@ func backgroundResponseIdentity(raw []byte) (string, string) {
 }
 
 func handleBackgroundResponseProxy(c *gin.Context, deps Deps, method string, cancel bool) {
-	_, user, ok := authenticate(c.Request, deps, openAIError, c)
+	device, user, ok := authenticate(c.Request, deps, openAIError, c)
 	if !ok {
 		return
 	}
@@ -402,7 +405,7 @@ func handleBackgroundResponseProxy(c *gin.Context, deps Deps, method string, can
 		openAIError(c, 404, "not_found_error", "后台生成任务不存在")
 		return
 	}
-	membership, _, ok := resolveGatewayTeam(c, deps, user.ID, openAIError)
+	membership, _, ok := resolveGatewayTeam(c, deps, user.ID, device, openAIError)
 	if !ok {
 		return
 	}
@@ -484,14 +487,9 @@ func handleBackgroundResponseProxy(c *gin.Context, deps Deps, method string, can
 		_, responseStatus := backgroundResponseIdentity(body)
 		if terminalBackgroundStatus(responseStatus) {
 			finishBackgroundGeneration(c.Request.Context(), deps, *job, redactSecret(body, apiKey), responseStatus, contentType)
-		} else {
-			var payload any
-			if json.Unmarshal(body, &payload) == nil {
-				if usage := ParseUsageFromResponsesJSON(payload); usage != nil {
-					if _, err := persistBackgroundUsage(c.Request.Context(), deps, *job, *usage); err != nil {
-						deps.Logger.Error("后台查询用量观察保存失败", "reservationId", job.ReservationID, "error", err)
-					}
-				}
+		} else if usage := parseUsageFromResponsesBytes(body); usage != nil {
+			if _, err := persistBackgroundUsage(c.Request.Context(), deps, *job, *usage); err != nil {
+				deps.Logger.Error("后台查询用量观察保存失败", "reservationId", job.ReservationID, "error", err)
 			}
 		}
 	}

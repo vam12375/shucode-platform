@@ -65,14 +65,27 @@ func hashKey(key string) string {
 
 // ---- 进程内滑动窗口(登录接口,参数 5min/10 次) ----
 
+const (
+	defaultInProcMaxKeys    = 65536
+	defaultInProcSweepEvery = 1024
+	defaultInProcShrinkCap  = 64
+)
+
 type InProc struct {
-	cfg Window
-	mu  sync.Mutex
-	hit map[string][]time.Time
+	cfg       Window
+	maxKeys   int
+	mu        sync.Mutex
+	hit       map[string][]time.Time
+	ops       int
+	lastSweep time.Time
 }
 
 func NewInProc(cfg Window) *InProc {
-	return &InProc{cfg: cfg, hit: map[string][]time.Time{}}
+	return &InProc{
+		cfg:     cfg,
+		maxKeys: defaultInProcMaxKeys,
+		hit:     map[string][]time.Time{},
+	}
 }
 
 func (l *InProc) Allow(_ context.Context, key string) (bool, error) {
@@ -84,19 +97,83 @@ func (l *InProc) allowAt(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cutoff := now.Add(-l.cfg.Window)
+	l.ops++
+	// 定期或达到容量阈值时摊还清理过期桶，防止无 Redis 模式下大量随机 IP/账号键无界增长触发 OOM。
+	if l.maxKeys <= 0 {
+		l.maxKeys = defaultInProcMaxKeys
+	}
+	if len(l.hit) >= l.maxKeys || (l.ops >= defaultInProcSweepEvery && (l.lastSweep.IsZero() || now.Sub(l.lastSweep) >= l.cfg.Window/2 || now.Before(l.lastSweep))) {
+		l.sweepLocked(cutoff, now)
+	}
 	times := l.hit[key]
+	kept := trimExpiredTimes(times, cutoff)
+	if len(kept) >= l.cfg.Max {
+		if len(kept) == 0 {
+			delete(l.hit, key)
+		} else {
+			l.hit[key] = shrinkTimeSlice(kept)
+		}
+		return false
+	}
+	if _, exists := l.hit[key]; !exists && len(l.hit) >= l.maxKeys {
+		// 全部键均未过期且触达上限时，淘汰最旧活跃键以保证内存严格有界。
+		l.evictOldestLocked()
+	}
+	l.hit[key] = append(shrinkTimeSlice(kept), now)
+	return true
+}
+
+func (l *InProc) sweepLocked(cutoff, now time.Time) {
+	l.ops = 0
+	l.lastSweep = now
+	for k, times := range l.hit {
+		kept := trimExpiredTimes(times, cutoff)
+		if len(kept) == 0 {
+			delete(l.hit, k)
+		} else {
+			l.hit[k] = shrinkTimeSlice(kept)
+		}
+	}
+}
+
+func (l *InProc) evictOldestLocked() {
+	var oldestKey string
+	var oldestAt time.Time
+	first := true
+	for k, times := range l.hit {
+		if len(times) == 0 {
+			delete(l.hit, k)
+			return
+		}
+		last := times[len(times)-1]
+		if first || last.Before(oldestAt) {
+			first = false
+			oldestKey = k
+			oldestAt = last
+		}
+	}
+	if !first {
+		delete(l.hit, oldestKey)
+	}
+}
+
+func trimExpiredTimes(times []time.Time, cutoff time.Time) []time.Time {
 	kept := times[:0]
 	for _, at := range times {
 		if at.After(cutoff) {
 			kept = append(kept, at)
 		}
 	}
-	if len(kept) >= l.cfg.Max {
-		l.hit[key] = kept
-		return false
+	return kept
+}
+
+func shrinkTimeSlice(kept []time.Time) []time.Time {
+	if cap(kept) > defaultInProcShrinkCap && len(kept)*4 < cap(kept) {
+		shrunk := make([]time.Time, len(kept))
+		copy(shrunk, kept)
+		return shrunk
 	}
-	l.hit[key] = append(kept, now)
-	return true
+	return kept
 }
 
 // ---- Redis 共享窗口(ZSET,原子 Lua:清旧 + 计数 + 记录) ----

@@ -80,28 +80,97 @@ func EstimateReservationMicroCredits(inputTokens, outputTokens int64, rates Mode
 }
 
 func validRates(rates ModelPriceRates) bool {
-	for _, rate := range []float64{rates.InputPerMtok, rates.OutputPerMtok, rates.CacheReadPerMtok, rates.CacheWritePerMtok} {
-		if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
-			return false
-		}
-	}
-	return true
+	return !math.IsNaN(rates.InputPerMtok) && !math.IsInf(rates.InputPerMtok, 0) && rates.InputPerMtok >= 0 &&
+		!math.IsNaN(rates.OutputPerMtok) && !math.IsInf(rates.OutputPerMtok, 0) && rates.OutputPerMtok >= 0 &&
+		!math.IsNaN(rates.CacheReadPerMtok) && !math.IsInf(rates.CacheReadPerMtok, 0) && rates.CacheReadPerMtok >= 0 &&
+		!math.IsNaN(rates.CacheWritePerMtok) && !math.IsInf(rates.CacheWritePerMtok, 0) && rates.CacheWritePerMtok >= 0
 }
 
 // FormatMicroCredits:micro → 定点 credit 字符串(numeric(18,8) 口径,8 位小数)。
 // 与 TS 的整型拆分实现等价(无浮点误差)。
 func FormatMicroCredits(micro int64) string {
-	negative := micro < 0
-	if negative {
-		micro = -micro
+	var buf [32]byte
+	out := buf[:0]
+	var abs uint64
+	if micro < 0 {
+		out = append(out, '-')
+		abs = uint64(-(micro + 1)) + 1
+	} else {
+		abs = uint64(micro)
 	}
-	whole := micro / MicroCreditsPerCredit
-	frac := micro % MicroCreditsPerCredit
-	s := fmt.Sprintf("%d.%0*d", whole, CreditDecimals, frac)
-	if negative {
-		return "-" + s
+	whole := abs / MicroCreditsPerCredit
+	frac := abs % MicroCreditsPerCredit
+	out = strconv.AppendUint(out, whole, 10)
+	out = append(out, '.')
+	var fracBuf [CreditDecimals]byte
+	for i := CreditDecimals - 1; i >= 0; i-- {
+		fracBuf[i] = byte('0' + frac%10)
+		frac /= 10
 	}
-	return s
+	out = append(out, fracBuf[:]...)
+	return string(out)
+}
+
+// parseFixedDecimalMicro 针对无科学计数法、整数位 <= 10 且小数位 <= 8 的常见定点小数走零分配整数快路径。
+func parseFixedDecimalMicro(v string) (int64, bool) {
+	if len(v) == 0 {
+		return 0, false
+	}
+	i := 0
+	neg := false
+	if v[0] == '-' {
+		neg = true
+		i = 1
+	} else if v[0] == '+' {
+		i = 1
+	}
+	if i >= len(v) {
+		return 0, false
+	}
+	var whole int64
+	var frac int64
+	intDigits := 0
+	fracDigits := 0
+	seenDot := false
+	seenDigit := false
+	for ; i < len(v); i++ {
+		c := v[i]
+		if c >= '0' && c <= '9' {
+			seenDigit = true
+			d := int64(c - '0')
+			if !seenDot {
+				if whole != 0 || d != 0 {
+					intDigits++
+					if intDigits > 10 {
+						return 0, false
+					}
+					whole = whole*10 + d
+				}
+			} else {
+				fracDigits++
+				if fracDigits > CreditDecimals {
+					return 0, false
+				}
+				frac = frac*10 + d
+			}
+		} else if c == '.' && !seenDot {
+			seenDot = true
+		} else {
+			return 0, false
+		}
+	}
+	if !seenDigit {
+		return 0, false
+	}
+	for fracDigits < CreditDecimals {
+		frac *= 10
+		fracDigits++
+	}
+	micro := whole*MicroCreditsPerCredit + frac
+	if neg {
+		return -micro, true
+	}
+	return micro, true
 }
 
 // ParseCreditsToMicro 使用十进制定点运算，避免浮点在大额余额上丢失 micro 精度。
@@ -110,6 +179,9 @@ func ParseCreditsToMicro(value string) (int64, error) {
 	invalid := func() (int64, error) { return 0, fmt.Errorf("非法或溢出 credit 数值") }
 	if len(v) == 0 || len(v) > 128 {
 		return invalid()
+	}
+	if micro, ok := parseFixedDecimalMicro(v); ok {
+		return micro, nil
 	}
 	for _, c := range v {
 		if !(c >= '0' && c <= '9') && !strings.ContainsRune("+-.eE", c) {

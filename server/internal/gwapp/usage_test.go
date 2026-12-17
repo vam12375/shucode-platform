@@ -86,6 +86,46 @@ func TestResponsesScanner(t *testing.T) {
 	}
 }
 
+func TestUsageWithEquivalentJSONEncoding(t *testing.T) {
+	chat := `{"\u0075sage":{"prompt_tokens":8,"completion_tokens":3}}`
+	if got := parseUsageFromOpenAIBytes([]byte(chat)); !countsEqual(got, 8, 3, 0, 0) {
+		t.Fatalf("OpenAI JSON usage = %+v", got)
+	}
+	openAI := NewOpenAIScanner()
+	openAI.ConsumeFrame(nil, [][]byte{[]byte(chat)})
+	openAI.ConsumeFrame(nil, [][]byte{bDone})
+	if got := openAI.Usage(); !openAI.UsageComplete() || !countsEqual(&got, 8, 3, 0, 0) {
+		t.Fatalf("OpenAI SSE usage = %+v", got)
+	}
+
+	ant := NewAnthropicScanner()
+	ant.ConsumeFrame(nil, [][]byte{[]byte(`{"type":"message_\u0073tart","message":{"usage":{"input_tokens":8}}}`)})
+	ant.ConsumeFrame(nil, [][]byte{[]byte(`{"type":"message_\u0064elta","usage":{"output_tokens":3}}`)})
+	ant.ConsumeFrame(nil, [][]byte{[]byte(`{"type":"message_\u0073top"}`)})
+	if got := ant.Usage(); !ant.UsageComplete() || !countsEqual(&got, 8, 3, 0, 0) {
+		t.Fatalf("Anthropic SSE usage = %+v", got)
+	}
+
+	responses := NewResponsesScanner()
+	responses.ConsumeFrame(nil, [][]byte{[]byte(`{"response":{"id":"example","usage":{"input_tokens":8,"output_tokens":3}}}`)})
+	responses.ConsumeFrame(nil, [][]byte{[]byte(`{"type":"response.\u0063ompleted"}`)})
+	if got := responses.Usage(); !responses.UsageComplete() || !countsEqual(&got, 8, 3, 0, 0) || responses.ResponseID() != "example" {
+		t.Fatalf("Responses SSE usage = %+v, id = %q", got, responses.ResponseID())
+	}
+}
+
+func TestResponsesUsageKeepsTopLevelPrecedence(t *testing.T) {
+	raw := []byte(`{"usage":{"input_tokens":8},"response":{"usage":{"input_tokens":8,"output_tokens":3}}}`)
+	if got := parseUsageFromResponsesBytes(raw); got != nil {
+		t.Fatalf("incomplete top-level usage = %+v", got)
+	}
+	scanner := NewResponsesScanner()
+	scanner.ConsumeFrame(nil, [][]byte{raw})
+	if scanner.UsageObserved() {
+		t.Fatalf("incomplete top-level SSE usage = %+v", scanner.Usage())
+	}
+}
+
 func BenchmarkSSESplitterBatch(b *testing.B) {
 	chunk := strings.Repeat("data: {\"choices\":[]}\r\n\r\n", 256)
 	b.ReportAllocs()

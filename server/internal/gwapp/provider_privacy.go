@@ -4,20 +4,32 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strings"
 )
 
 const publicProviderFailure = "模型服务暂时不可用，请稍后重试"
 
+var (
+	bEventPrefix    = []byte("event:")
+	bDataPrefix     = []byte("data:")
+	bErrorWord      = []byte("error")
+	bKeepAliveFrame = []byte(": keep-alive\n\n")
+)
+
+type sseFrameConsumer interface {
+	ConsumeFrame(eventName []byte, dataLines [][]byte)
+}
+
 // 仅删除已识别的协议错误信息，成功内容和合法 usage 保持原样。
 // 上游错误可能包含渠道名称、地址或凭据，替换密钥子串不足以保护这些信息。
 func publicProviderPayload(raw []byte, errorEvent bool) []byte {
-	var body map[string]any
-	valid := json.Unmarshal(raw, &body) == nil && body != nil
-	response, _ := body["response"].(map[string]any)
-	kind, _ := body["type"].(string)
-	failed := body["error"] != nil || kind == "error" || kind == "response.failed" || response["error"] != nil
-	if !errorEvent && (!valid || !failed) {
+	if !errorEvent && !possiblyContainsJSONMarker(raw, `"error"`, "response.failed") {
+		return raw
+	}
+	body, _ := rawJSONObject(raw)
+	response, _ := rawJSONObject(body["response"])
+	kind, _ := readRawString(body["type"])
+	failed := rawNonNull(body["error"]) || kind == "error" || kind == "response.failed" || rawNonNull(response["error"])
+	if !errorEvent && !failed {
 		return raw
 	}
 	errBody := map[string]any{"type": "api_error", "code": "upstream_error", "message": publicProviderFailure}
@@ -25,7 +37,7 @@ func publicProviderPayload(raw []byte, errorEvent bool) []byte {
 	if kind == "error" {
 		result["type"] = "error"
 	}
-	if response != nil || body["object"] == "response" {
+	if objectType, _ := readRawString(body["object"]); response != nil || objectType == "response" {
 		source := response
 		if source == nil {
 			source = body
@@ -49,22 +61,47 @@ func publicProviderPayload(raw []byte, errorEvent bool) []byte {
 	return encoded
 }
 
-type providerEventFilter struct{ pending []byte }
+type providerEventFilter struct {
+	pending      []byte
+	dataLinesBuf [][]byte
+	payloadBuf   []byte
+	visibleBuf   []byte
+}
 
-// 转发侧沿用 LF、CRLF、CR 三种分隔符。扫描到第一处就停止，避免每帧对整个余串搜索三遍。
+// 转发侧兼容 LF、CRLF、CR 以及混合换行分隔符；扫描到第一处就停止。
 func providerEventBoundary(buf []byte, start int) (int, int) {
 	for i := start; i+1 < len(buf); i++ {
-		if buf[i] == '\n' && buf[i+1] == '\n' || buf[i] == '\r' && buf[i+1] == '\r' {
-			return i, 2
-		}
-		if buf[i] == '\r' && i+3 < len(buf) && buf[i+1] == '\n' && buf[i+2] == '\r' && buf[i+3] == '\n' {
-			return i, 4
+		if buf[i] == '\n' {
+			if buf[i+1] == '\n' {
+				return i, 2
+			}
+			if buf[i+1] == '\r' && i+2 < len(buf) && buf[i+2] == '\n' {
+				return i, 3
+			}
+		} else if buf[i] == '\r' {
+			if buf[i+1] == '\r' {
+				return i, 2
+			}
+			if buf[i+1] == '\n' {
+				if i+2 < len(buf) && buf[i+2] == '\n' {
+					return i, 3
+				}
+				if i+3 < len(buf) && buf[i+2] == '\r' && buf[i+3] == '\n' {
+					return i, 4
+				}
+			}
 		}
 	}
 	return -1, 0
 }
 
 func (f *providerEventFilter) push(raw []byte) ([]byte, error) {
+	return f.pushWithScanner(raw, nil)
+}
+
+// pushWithScanner 合并 SSE 切帧、usage 采集与供应商错误脱敏为单遍字节处理：
+// 直接在 []byte 上按行切片，零 string 拷贝、零 strings.ReplaceAll；正常 delta 帧零 json.Unmarshal。
+func (f *providerEventFilter) pushWithScanner(raw []byte, scanner sseFrameConsumer) ([]byte, error) {
 	start := max(0, len(f.pending)-3)
 	if len(f.pending) > 0 {
 		f.pending = append(f.pending, raw...)
@@ -84,46 +121,132 @@ func (f *providerEventFilter) push(raw []byte) ([]byte, error) {
 		if end > maxSSEBufferChars {
 			return nil, errors.New("upstream_event_too_large")
 		}
+		if out == nil {
+			out = make([]byte, 0, len(raw))
+		}
 		frame := raw[:end+width]
-		text := strings.ReplaceAll(strings.ReplaceAll(string(frame), "\r\n", "\n"), "\r", "\n")
-		var data []string
-		event := ""
-		var visibleLines []string
+		body := raw[:end]
+
+		var eventName []byte
+		f.dataLinesBuf = f.dataLinesBuf[:0]
 		hasComment := false
-		for _, line := range strings.Split(text, "\n") {
-			if strings.HasPrefix(line, ":") {
+		// 单遍扫描帧内各行（兼容 \r\n、\n、\r）。
+		for pos := 0; pos <= len(body); {
+			lineEnd := pos
+			nextPos := len(body) + 1
+			for j := pos; j < len(body); j++ {
+				if body[j] == '\n' {
+					lineEnd = j
+					nextPos = j + 1
+					break
+				}
+				if body[j] == '\r' {
+					lineEnd = j
+					if j+1 < len(body) && body[j+1] == '\n' {
+						nextPos = j + 2
+					} else {
+						nextPos = j + 1
+					}
+					break
+				}
+				lineEnd = j + 1
+			}
+			line := body[pos:lineEnd]
+			pos = nextPos
+			if len(line) > 0 && line[0] == ':' {
 				hasComment = true
 				continue
 			}
-			visibleLines = append(visibleLines, line)
-			if strings.HasPrefix(line, "data:") {
-				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-			}
-			if strings.HasPrefix(line, "event:") {
-				event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			if bytes.HasPrefix(line, bDataPrefix) {
+				val := line[len(bDataPrefix):]
+				if len(val) > 0 && val[0] == ' ' {
+					val = val[1:]
+				}
+				f.dataLinesBuf = append(f.dataLinesBuf, val)
+			} else if bytes.HasPrefix(line, bEventPrefix) {
+				eventName = bytes.TrimSpace(line[len(bEventPrefix):])
 			}
 		}
-		payload := []byte(strings.Join(data, "\n"))
-		clean := publicProviderPayload(payload, event == "error" || event == "response.failed")
-		if bytes.Equal(clean, payload) {
+
+		if scanner != nil {
+			scanner.ConsumeFrame(eventName, f.dataLinesBuf)
+		}
+
+		errorEvent := bytes.Equal(eventName, bErrorWord) || bytes.Equal(eventName, bResponseFailed)
+		var payload []byte
+		if len(f.dataLinesBuf) == 1 {
+			payload = f.dataLinesBuf[0]
+		} else if len(f.dataLinesBuf) > 1 {
+			f.payloadBuf = f.payloadBuf[:0]
+			for i, dl := range f.dataLinesBuf {
+				if i > 0 {
+					f.payloadBuf = append(f.payloadBuf, '\n')
+				}
+				f.payloadBuf = append(f.payloadBuf, dl...)
+			}
+			payload = f.payloadBuf
+		}
+
+		var clean []byte
+		rewritten := false
+		if errorEvent || len(payload) > 0 {
+			clean = publicProviderPayload(payload, errorEvent)
+			rewritten = !bytes.Equal(clean, payload)
+		}
+		if !rewritten {
 			if hasComment {
 				// SSE 注释可能携带渠道 banner；只保留中性心跳和实际协议字段。
-				visible := strings.Join(visibleLines, "\n")
-				if strings.TrimSpace(visible) == "" {
-					visible = ": keep-alive\n\n"
+				f.visibleBuf = f.visibleBuf[:0]
+				for pos := 0; pos <= len(body); {
+					lineEnd := pos
+					nextPos := len(body) + 1
+					for j := pos; j < len(body); j++ {
+						if body[j] == '\n' {
+							lineEnd = j
+							nextPos = j + 1
+							break
+						}
+						if body[j] == '\r' {
+							lineEnd = j
+							if j+1 < len(body) && body[j+1] == '\n' {
+								nextPos = j + 2
+							} else {
+								nextPos = j + 1
+							}
+							break
+						}
+						lineEnd = j + 1
+					}
+					line := body[pos:lineEnd]
+					pos = nextPos
+					if len(line) > 0 && line[0] == ':' {
+						continue
+					}
+					if len(f.visibleBuf) > 0 {
+						f.visibleBuf = append(f.visibleBuf, '\n')
+					}
+					f.visibleBuf = append(f.visibleBuf, line...)
 				}
-				out = append(out, []byte(visible)...)
+				if len(bytes.TrimSpace(f.visibleBuf)) == 0 {
+					out = append(out, bKeepAliveFrame...)
+				} else {
+					out = append(out, f.visibleBuf...)
+					out = append(out, '\n', '\n')
+				}
 			} else {
 				out = append(out, frame...)
 			}
 		} else {
-			if event != "" {
-				if event != "response.failed" {
-					event = "error"
+			if len(eventName) > 0 {
+				out = append(out, "event: "...)
+				if bytes.Equal(eventName, bResponseFailed) {
+					out = append(out, bResponseFailed...)
+				} else {
+					out = append(out, bErrorWord...)
 				}
-				out = append(out, []byte("event: "+event+"\n")...)
+				out = append(out, '\n')
 			}
-			out = append(out, []byte("data: ")...)
+			out = append(out, "data: "...)
 			out = append(out, clean...)
 			out = append(out, '\n', '\n')
 		}

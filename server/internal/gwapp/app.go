@@ -14,10 +14,10 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +26,7 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/contracts"
 	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/crypto"
+	"github.com/vam12375/shucode-platform/server/internal/events"
 	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/pricing"
 	"github.com/vam12375/shucode-platform/server/internal/ratelimit"
@@ -54,12 +55,103 @@ type Deps struct {
 	Trusted    trustedProxies
 	// RateLimiter 为 nil 时跳过团队级限流（测试/极简部署）。
 	RateLimiter *ratelimit.GatewayLimiter
+	// ConfigEvents 与 ConfigCache 为可选的事件驱动不可变快照缓存；测试未注入时直连 Store。
+	ConfigEvents events.Bus
+	ConfigCache  *GatewayConfigCache
 	// SettlementFallback:结算重试耗尽后的持久化补偿（nil 时只记日志）。
 	SettlementFallback SettlementFallback
 	// AttemptRecorder:记录每个上游 attempt（含供应商请求 ID），便于故障转移对账。
 	AttemptRecorder AttemptRecorder
 	// RoutePool 为当前网关实例共享的供应商轮转状态，不能按请求重建。
 	RoutePool *routepool.Scheduler
+}
+
+var (
+	bTrue          = []byte("true")
+	bFalse         = []byte("false")
+	streamReadPool = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
+)
+
+func readRawString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '"' {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// JSON 字段名和事件类型都可能使用 Unicode 转义。存在转义时继续解析，
+// 保持安全检查和 usage 采集与解码后的协议字段一致。
+func possiblyContainsJSONMarker(raw []byte, markers ...string) bool {
+	for _, marker := range markers {
+		if bytes.Contains(raw, []byte(marker)) {
+			return true
+		}
+	}
+	return bytes.Contains(raw, []byte(`\u`))
+}
+
+func rawJSONObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var object map[string]json.RawMessage
+	err := json.Unmarshal(raw, &object)
+	if _, nonObject := err.(*json.UnmarshalTypeError); nonObject {
+		return nil, nil
+	}
+	return object, err
+}
+
+func rawNonNull(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && !bytes.Equal(raw, bNull)
+}
+
+func rawBoolTrue(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), bTrue)
+}
+
+func rawBoolFalse(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), bFalse)
+}
+
+func readRawFloat64(raw json.RawMessage) (float64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] == '"' || trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == 't' || trimmed[0] == 'f' || trimmed[0] == 'n' {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(string(trimmed), 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func setRawInt64(body map[string]json.RawMessage, key string, val int64) {
+	body[key] = json.RawMessage(strconv.AppendInt(make([]byte, 0, 12), val, 10))
+}
+
+func setRawString(body map[string]json.RawMessage, key, val string) {
+	encoded, err := json.Marshal(val)
+	if err == nil {
+		body[key] = json.RawMessage(encoded)
+	}
+}
+
+func readGatewayRequestBody(r *http.Request) ([]byte, error) {
+	if r.ContentLength > 0 && r.ContentLength <= maxGatewayRequestBytes {
+		buf := bytes.NewBuffer(make([]byte, 0, r.ContentLength+1))
+		if _, err := buf.ReadFrom(r.Body); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
+	return io.ReadAll(r.Body)
 }
 
 type SettlementFallback interface {
@@ -98,19 +190,20 @@ type protocolSpec struct {
 	upstreamPath  string
 	family        string // "openai" | "anthropic"
 	errorResponse errorResponder
-	readModelID   func(body map[string]any) string
-	readMaxTokens func(body map[string]any) int64
+	readModelID   func(body map[string]json.RawMessage) string
+	readMaxTokens func(body map[string]json.RawMessage) int64
 	// applyOutputLimit:把平台实际采用的输出上限写回上游请求。
 	// 缺省值/夹紧值必须写回上游，确保实际执行遵守平台输出上限。
-	applyOutputLimit func(body map[string]any, limit int64)
-	isStream         func(body map[string]any) bool
-	buildUpstream    func(r *http.Request, body map[string]any, upstreamModel string, stream bool, apiKey, anthropicVersion string) (map[string]string, []byte)
-	parseUsageJSON   func(text string) *UsageCounts
+	applyOutputLimit func(body map[string]json.RawMessage, limit int64)
+	isStream         func(body map[string]json.RawMessage) bool
+	buildUpstream    func(r *http.Request, body map[string]json.RawMessage, upstreamModel string, stream bool, apiKey, anthropicVersion string) (map[string]string, []byte)
+	parseUsageJSON   func(raw []byte) *UsageCounts
 	newScanner       func() streamScanner
 }
 
 type streamScanner interface {
 	Push(chunk string)
+	ConsumeFrame(eventName []byte, dataLines [][]byte)
 	Usage() UsageCounts
 	// UsageObserved:上游是否真的返回过 usage；零用量与缺少计量必须区分。
 	UsageObserved() bool
@@ -124,18 +217,18 @@ func buildAnthropicSpec() protocolSpec {
 		upstreamPath:  "/v1/messages",
 		family:        "anthropic",
 		errorResponse: anthropicError,
-		readModelID: func(body map[string]any) string {
-			if model, ok := body["model"].(string); ok {
+		readModelID: func(body map[string]json.RawMessage) string {
+			if model, ok := readRawString(body["model"]); ok {
 				return strings.TrimSpace(model)
 			}
 			return ""
 		},
-		readMaxTokens: func(body map[string]any) int64 { return readMaxTokensFrom(body["max_tokens"]) },
-		applyOutputLimit: func(body map[string]any, limit int64) {
-			body["max_tokens"] = float64(limit)
+		readMaxTokens: func(body map[string]json.RawMessage) int64 { return readMaxTokensFromRaw(body["max_tokens"]) },
+		applyOutputLimit: func(body map[string]json.RawMessage, limit int64) {
+			setRawInt64(body, "max_tokens", limit)
 		},
-		isStream: func(body map[string]any) bool { return body["stream"] == true },
-		buildUpstream: func(r *http.Request, body map[string]any, upstreamModel string, _ bool, apiKey, anthropicVersion string) (map[string]string, []byte) {
+		isStream: func(body map[string]json.RawMessage) bool { return rawBoolTrue(body["stream"]) },
+		buildUpstream: func(r *http.Request, body map[string]json.RawMessage, upstreamModel string, _ bool, apiKey, anthropicVersion string) (map[string]string, []byte) {
 			headers := map[string]string{
 				"content-type":      "application/json",
 				"anthropic-version": anthropicVersion,
@@ -150,17 +243,11 @@ func buildAnthropicSpec() protocolSpec {
 			if apiKey != "" {
 				headers["x-api-key"] = apiKey
 			}
-			body["model"] = upstreamModel
+			setRawString(body, "model", upstreamModel)
 			return headers, mustJSON(body)
 		},
-		parseUsageJSON: func(text string) *UsageCounts {
-			var body any
-			if err := json.Unmarshal([]byte(text), &body); err != nil {
-				return nil
-			}
-			return ParseUsageFromAnthropicJSON(body)
-		},
-		newScanner: func() streamScanner { return NewAnthropicScanner() },
+		parseUsageJSON: parseUsageFromAnthropicBytes,
+		newScanner:     func() streamScanner { return NewAnthropicScanner() },
 	}
 }
 
@@ -170,54 +257,51 @@ func buildOpenAISpec() protocolSpec {
 		upstreamPath:  "/v1/chat/completions",
 		family:        "openai",
 		errorResponse: openAIError,
-		readModelID: func(body map[string]any) string {
-			if model, ok := body["model"].(string); ok {
+		readModelID: func(body map[string]json.RawMessage) string {
+			if model, ok := readRawString(body["model"]); ok {
 				return strings.TrimSpace(model)
 			}
 			return ""
 		},
-		readMaxTokens: func(body map[string]any) int64 {
-			if _, ok := body["max_completion_tokens"]; ok {
-				return readMaxTokensFrom(body["max_completion_tokens"])
+		readMaxTokens: func(body map[string]json.RawMessage) int64 {
+			if raw, ok := body["max_completion_tokens"]; ok {
+				return readMaxTokensFromRaw(raw)
 			}
-			return readMaxTokensFrom(body["max_tokens"])
+			return readMaxTokensFromRaw(body["max_tokens"])
 		},
-		applyOutputLimit: func(body map[string]any, limit int64) {
+		applyOutputLimit: func(body map[string]json.RawMessage, limit int64) {
 			// 保留客户端使用的字段：新版推理模型只认 max_completion_tokens。
 			if _, ok := body["max_completion_tokens"]; ok {
 				delete(body, "max_tokens")
-				body["max_completion_tokens"] = float64(limit)
+				setRawInt64(body, "max_completion_tokens", limit)
 				return
 			}
-			body["max_tokens"] = float64(limit)
+			setRawInt64(body, "max_tokens", limit)
 		},
-		isStream: func(body map[string]any) bool { return body["stream"] == true },
-		buildUpstream: func(_ *http.Request, body map[string]any, upstreamModel string, stream bool, apiKey, _ string) (map[string]string, []byte) {
+		isStream: func(body map[string]json.RawMessage) bool { return rawBoolTrue(body["stream"]) },
+		buildUpstream: func(_ *http.Request, body map[string]json.RawMessage, upstreamModel string, stream bool, apiKey, _ string) (map[string]string, []byte) {
 			headers := map[string]string{"content-type": "application/json"}
 			if apiKey != "" {
 				headers["authorization"] = "Bearer " + apiKey
 			}
-			body["model"] = upstreamModel
+			setRawString(body, "model", upstreamModel)
 			// 计量选项必须由网关强制控制：客户端显式关闭 include_usage 时也要覆盖，
 			// 否则上游不返回最终 usage，会形成“有内容、零扣费”的缺口。
 			if stream {
-				options, _ := body["stream_options"].(map[string]any)
-				if options == nil {
-					options = map[string]any{}
+				var options map[string]json.RawMessage
+				if rawOpt := bytes.TrimSpace(body["stream_options"]); len(rawOpt) > 0 && rawOpt[0] == '{' {
+					_ = json.Unmarshal(rawOpt, &options)
 				}
-				options["include_usage"] = true
-				body["stream_options"] = options
+				if options == nil {
+					options = map[string]json.RawMessage{}
+				}
+				options["include_usage"] = bTrue
+				body["stream_options"] = json.RawMessage(mustJSON(options))
 			}
 			return headers, mustJSON(body)
 		},
-		parseUsageJSON: func(text string) *UsageCounts {
-			var body any
-			if err := json.Unmarshal([]byte(text), &body); err != nil {
-				return nil
-			}
-			return ParseUsageFromOpenAIJSON(body)
-		},
-		newScanner: func() streamScanner { return NewOpenAIScanner() },
+		parseUsageJSON: parseUsageFromOpenAIBytes,
+		newScanner:     func() streamScanner { return NewOpenAIScanner() },
 	}
 }
 
@@ -227,41 +311,35 @@ func buildOpenAIResponsesSpec() protocolSpec {
 		upstreamPath:  "/v1/responses",
 		family:        "openai",
 		errorResponse: openAIError,
-		readModelID: func(body map[string]any) string {
-			if model, ok := body["model"].(string); ok {
+		readModelID: func(body map[string]json.RawMessage) string {
+			if model, ok := readRawString(body["model"]); ok {
 				return strings.TrimSpace(model)
 			}
 			return ""
 		},
-		readMaxTokens: func(body map[string]any) int64 {
-			if _, ok := body["max_output_tokens"]; ok {
-				return readMaxTokensFrom(body["max_output_tokens"])
+		readMaxTokens: func(body map[string]json.RawMessage) int64 {
+			if raw, ok := body["max_output_tokens"]; ok {
+				return readMaxTokensFromRaw(raw)
 			}
-			return readMaxTokensFrom(body["max_tokens"])
+			return readMaxTokensFromRaw(body["max_tokens"])
 		},
-		applyOutputLimit: func(body map[string]any, limit int64) {
+		applyOutputLimit: func(body map[string]json.RawMessage, limit int64) {
 			// 只保留协议的规范字段，避免别名携带更高上限绕过预留。
 			delete(body, "max_tokens")
 			delete(body, "max_completion_tokens")
-			body["max_output_tokens"] = float64(limit)
+			setRawInt64(body, "max_output_tokens", limit)
 		},
-		isStream: func(body map[string]any) bool { return body["stream"] == true },
-		buildUpstream: func(_ *http.Request, body map[string]any, upstreamModel string, _ bool, apiKey, _ string) (map[string]string, []byte) {
+		isStream: func(body map[string]json.RawMessage) bool { return rawBoolTrue(body["stream"]) },
+		buildUpstream: func(_ *http.Request, body map[string]json.RawMessage, upstreamModel string, _ bool, apiKey, _ string) (map[string]string, []byte) {
 			headers := map[string]string{"content-type": "application/json"}
 			if apiKey != "" {
 				headers["authorization"] = "Bearer " + apiKey
 			}
-			body["model"] = upstreamModel
+			setRawString(body, "model", upstreamModel)
 			return headers, mustJSON(body)
 		},
-		parseUsageJSON: func(text string) *UsageCounts {
-			var body any
-			if err := json.Unmarshal([]byte(text), &body); err != nil {
-				return nil
-			}
-			return ParseUsageFromResponsesJSON(body)
-		},
-		newScanner: func() streamScanner { return NewResponsesScanner() },
+		parseUsageJSON: parseUsageFromResponsesBytes,
+		newScanner:     func() streamScanner { return NewResponsesScanner() },
 	}
 }
 
@@ -352,24 +430,29 @@ func authenticate(r *http.Request, deps Deps, errorResponse errorResponder, c *g
 }
 
 // 消费账户由显式模式唯一解析；准入后 reservation 冻结账本，切换模式不能改写在途扣费归属。
-func resolveGatewayTeam(c *gin.Context, deps Deps, userID string, errorResponse errorResponder) (*store.TeamMembership, *store.TeamPolicyRecord, bool) {
+func resolveGatewayTeam(c *gin.Context, deps Deps, userID string, device *store.DeviceTokenRecord, errorResponse errorResponder) (*store.TeamMembership, *store.TeamPolicyRecord, bool) {
 	membership, err := func() (*store.TeamMembership, error) {
 		bindingID := strings.TrimSpace(c.GetHeader(billingBindingHeader))
 		if bindingID == "" {
 			return store.ResolveBillingAccount(c.Request.Context(), deps.Store, userID)
 		}
-		token := readGatewayToken(c.Request)
-		if token == "" {
-			return nil, store.ErrBillingBindingForbidden
-		}
-		device, e := deps.Store.FindDeviceTokenByHash(c.Request.Context(), crypto.HashToken(token))
-		if e != nil || device == nil || device.UserID != userID {
+		// 复用 authenticate 已查出的设备凭据，消除二次 SHA-256 与二次 FindDeviceTokenByHash 查询。
+		dev := device
+		if dev == nil {
+			token := readGatewayToken(c.Request)
+			if token == "" {
+				return nil, store.ErrBillingBindingForbidden
+			}
+			var e error
+			dev, e = deps.Store.FindDeviceTokenByHash(c.Request.Context(), crypto.HashToken(token))
 			if e != nil {
 				return nil, e
 			}
+		}
+		if dev == nil || dev.UserID != userID {
 			return nil, store.ErrBillingBindingForbidden
 		}
-		binding, e := deps.Store.ResolveBillingSessionBinding(c.Request.Context(), bindingID, userID, device.ID)
+		binding, e := deps.Store.ResolveBillingSessionBinding(c.Request.Context(), bindingID, userID, dev.ID)
 		if e != nil {
 			return nil, e
 		}
@@ -405,7 +488,7 @@ func resolveGatewayTeam(c *gin.Context, deps Deps, userID string, errorResponse 
 		errorResponse(c, 403, "permission_error", "当前消费账户不可用，请检查个人/团队消费归属")
 		return nil, nil, false
 	}
-	policy, err := deps.Store.GetTeamPolicy(c.Request.Context(), membership.Team.ID)
+	policy, err := deps.getTeamPolicy(c.Request.Context(), membership.Team.ID)
 	if err != nil {
 		deps.Logger.Error("团队策略查询失败", "error", err)
 		errorResponse(c, 500, "api_error", "网关内部错误")
@@ -420,7 +503,14 @@ func handleModelsRequest(c *gin.Context, deps Deps) {
 	if !ok {
 		return
 	}
-	models, err := deps.Store.ListModels(c.Request.Context(), false)
+	var models []store.PlatformModelRecord
+	var cachedSnap *catalogSnapshot
+	var err error
+	if deps.ConfigCache != nil {
+		models, cachedSnap, err = deps.ConfigCache.ListEnabledModels(c.Request.Context())
+	} else {
+		models, err = deps.Store.ListModels(c.Request.Context(), false)
+	}
 	if err != nil {
 		deps.Logger.Error("模型目录查询失败", "error", err)
 		openAIError(c, 500, "api_error", "网关内部错误")
@@ -432,16 +522,20 @@ func handleModelsRequest(c *gin.Context, deps Deps) {
 	})
 	var bindings map[string][]store.ModelProtocolBinding
 	if personal && len(models) > 0 {
-		// 逐模型解析会重复查同一渠道。批查保留停用池，仅在没有路由时使用模型单绑定。
-		ids := make([]string, len(models))
-		for i := range models {
-			ids[i] = models[i].ModelID
-		}
-		bindings, err = deps.Store.ModelProtocolBindings(c.Request.Context(), ids)
-		if err != nil {
-			deps.Logger.Error("模型协议绑定查询失败", "error", err)
-			openAIError(c, 500, "api_error", "网关内部错误")
-			return
+		if cachedSnap != nil {
+			bindings = cachedSnap.bindingsByModel
+		} else {
+			// 逐模型解析会重复查同一渠道。批查保留停用池，仅在没有路由时使用模型单绑定。
+			ids := make([]string, len(models))
+			for i := range models {
+				ids[i] = models[i].ModelID
+			}
+			bindings, err = deps.Store.ModelProtocolBindings(c.Request.Context(), ids)
+			if err != nil {
+				deps.Logger.Error("模型协议绑定查询失败", "error", err)
+				openAIError(c, 500, "api_error", "网关内部错误")
+				return
+			}
 		}
 	}
 	validKeys := make(map[string]bool)
@@ -470,6 +564,11 @@ func handleModelsRequest(c *gin.Context, deps Deps) {
 }
 
 func priceRates(model *store.PlatformModelRecord, at time.Time, holidays map[string]bool) credits.ModelPriceRates {
+	rates, _ := priceRatesAt(model, pricing.IsPeakTime(at, holidays))
+	return rates
+}
+
+func priceRatesAt(model *store.PlatformModelRecord, isPeak bool) (credits.ModelPriceRates, float64) {
 	parse := func(value string) float64 {
 		parsed, err := strconv.ParseFloat(value, 64)
 		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 {
@@ -481,21 +580,24 @@ func priceRates(model *store.PlatformModelRecord, at time.Time, holidays map[str
 	if parsed := parse(model.OffPeakMultiplier); parsed > 0 {
 		multiplier = parsed
 	}
-	factor := pricing.OffPeakMultiplierAt(at, multiplier, holidays)
+	factor := 1.0
+	if !isPeak && multiplier > 0 && multiplier != 1 {
+		factor = multiplier
+	}
 	return credits.ModelPriceRates{
 		InputPerMtok:      parse(model.InputPricePerMtok) * factor,
 		OutputPerMtok:     parse(model.OutputPricePerMtok) * factor,
 		CacheReadPerMtok:  parse(model.CacheReadPricePerMtok) * factor,
 		CacheWritePerMtok: parse(model.CacheWritePricePerMtok) * factor,
-	}
+	}, factor
 }
 
-func requestedOutputCount(body map[string]any, max int64) (int64, bool) {
+func requestedOutputCount(body map[string]json.RawMessage, max int64) (int64, bool) {
 	raw, exists := body["n"]
 	if !exists {
 		return 1, true
 	}
-	numeric, ok := raw.(float64)
+	numeric, ok := readRawFloat64(raw)
 	if !ok || math.IsNaN(numeric) || math.IsInf(numeric, 0) ||
 		numeric != math.Trunc(numeric) || numeric < 1 || numeric > float64(max) {
 		return 0, false
@@ -504,18 +606,22 @@ func requestedOutputCount(body map[string]any, max int64) (int64, bool) {
 }
 
 // clampRequestedMaxTokens:内部夹紧值必须同步写回上游，否则准入预留与实际输出上限不一致。
-func clampRequestedMaxTokens(body map[string]any) {
+func clampRequestedMaxTokens(body map[string]json.RawMessage) {
 	for _, key := range []string{"max_completion_tokens", "max_tokens", "max_output_tokens"} {
-		value, ok := body[key].(float64)
+		raw, exists := body[key]
+		if !exists {
+			continue
+		}
+		value, ok := readRawFloat64(raw)
 		if !ok || math.IsNaN(value) || math.IsInf(value, 0) || value <= maxMaxTokens {
 			continue
 		}
-		body[key] = float64(maxMaxTokens)
+		setRawInt64(body, key, maxMaxTokens)
 	}
 }
 
-func readMaxTokensFrom(value any) int64 {
-	if raw, ok := value.(float64); ok {
+func readMaxTokensFromRaw(value json.RawMessage) int64 {
+	if raw, ok := readRawFloat64(value); ok {
 		if math.IsNaN(raw) || math.IsInf(raw, 0) || raw <= 0 {
 			return defaultMaxTokens
 		}
@@ -561,16 +667,19 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	}
 	effectiveTeam := effectiveTeamLimits(caller.team, caller.policy)
 	primary := &effectiveTeam
-	if caller.deviceID != "" {
-		if err := deps.Store.TouchDeviceToken(ctx, caller.deviceID, deps.Now()); err != nil {
+	if now := deps.Now(); deps.shouldTouchDevice(caller.deviceID, caller.deviceLastUsedAt, now) {
+		if err := deps.Store.TouchDeviceToken(ctx, caller.deviceID, now); err != nil {
 			deps.Logger.Warn("设备活跃时间更新失败", "error", err)
 		}
 	}
-	clientIP := clientIPOf(c, deps)
+	clientIP := caller.clientIP
+	if caller.apiKeyID == "" {
+		clientIP = clientIPOf(c, deps)
+	}
 
-	// ---- 请求体校验 ----
+	// ---- 请求体校验（顶层 map[string]json.RawMessage，避免解析/拷贝 32 MiB Base64 多模态载荷） ----
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxGatewayRequestBytes)
-	rawBody, err := io.ReadAll(c.Request.Body)
+	rawBody, err := readGatewayRequestBody(c.Request)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -580,17 +689,23 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		spec.errorResponse(c, 400, "invalid_request_error", "请求体不是合法 JSON")
 		return
 	}
-	var parsed any
-	if err := json.Unmarshal(rawBody, &parsed); err != nil {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			spec.errorResponse(c, 400, "invalid_request_error", "请求体必须是 JSON 对象")
+			return
+		}
 		spec.errorResponse(c, 400, "invalid_request_error", "请求体不是合法 JSON")
 		return
 	}
-	body, ok := parsed.(map[string]any)
-	if !ok {
+	// 顶层 RawMessage 已复制所需片段，立即释放原始请求体字节缓冲。
+	rawBody = nil
+	if body == nil {
 		spec.errorResponse(c, 400, "invalid_request_error", "请求体必须是 JSON 对象")
 		return
 	}
-	backgroundGeneration := spec.routePath == "/v1/responses" && body["background"] == true
+	backgroundGeneration := spec.routePath == "/v1/responses" && rawBoolTrue(body["background"])
 	if caller.apiKeyID != "" && !validatePersonalAPIKeyRequest(c, spec, body) {
 		return
 	}
@@ -608,7 +723,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		spec.errorResponse(c, 403, "permission_error", "该 API Key 未授权使用该模型："+modelID)
 		return
 	}
-	model, err := deps.Store.GetModel(ctx, modelID)
+	model, err := deps.getModel(ctx, modelID)
 	if err != nil {
 		deps.Logger.Error("模型查询失败", "error", err)
 		spec.errorResponse(c, 500, "api_error", "网关内部错误")
@@ -644,12 +759,13 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 
 	}
 	priceCapturedAt := deps.Now()
-	rates := priceRates(model, priceCapturedAt, deps.Env.PeakHoursHolidays)
+	isPeak := pricing.IsPeakTime(priceCapturedAt, deps.Env.PeakHoursHolidays)
+	rates, saleFactor := priceRatesAt(model, isPeak)
 	if !validPriceRates(rates) {
 		spec.errorResponse(c, 503, "api_error", "模型计费配置无效，已阻止上游调用")
 		return
 	}
-	priceCapture := captureUsagePricing(ctx, deps, model, priceCapturedAt)
+	priceCapture := captureUsagePricingAt(ctx, deps, model, priceCapturedAt, saleFactor, isPeak)
 	if analysisScoped {
 		// 原片分析的总价由 media owner 结算；本请求保留token与成本，用户token售价为零。
 		rates = credits.ModelPriceRates{}
@@ -702,7 +818,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 			}
 		}
 		if primary.TPMLimit > 0 {
-			cost := estimateRequestTokens(body, maxTokens)
+			cost := estimateRequestTokensRaw(body, maxTokens)
 			allowed, err := deps.RateLimiter.AllowTPM(ctx, primary.ID, primary.TPMLimit, cost)
 			if err != nil {
 				deps.Logger.Warn("TPM 限流不可用，按 fail-open 放行", "error", err)
@@ -802,11 +918,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	lastTarget := targets[0]
 
 	providerHost := func(target upstreamTarget) string {
-		parsed, err := url.Parse(target.BaseURL)
-		if err != nil || parsed.Host == "" {
-			return target.BaseURL
-		}
-		return parsed.Host
+		return canonicalProviderBaseHost(target)
 	}
 	providerRequestIDFrom := func(resp *http.Response) string {
 		if resp == nil {
@@ -1021,6 +1133,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		}
 		if disabled {
 			deps.Logger.Warn("上游供应商连续失败，已自动停用", "providerId", providerID, "reason", reason)
+			deps.notifyProvidersChanged()
 		}
 	}
 	// 只有完整成功（非流式响应体读完 / 流式正常结束）才清零连续失败计数。
@@ -1165,6 +1278,13 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 			return
 		}
 
+		// 上游已返回 2xx，不再发生重试：立即释放可能高达 32 MiB 的请求体、upstreamBody 与 resp.Request 引用，
+		// 避免整条数分钟的 SSE 生命周期内钉住大请求内存无法被 GC 回收。
+		body = nil
+		upstreamBody = nil
+		req = nil
+		resp.Request = nil
+
 		// ---- 非流式:一次结算(header 限时覆盖整个响应体读取) ----
 		if !stream {
 			text, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamResponseBytes+1))
@@ -1208,7 +1328,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 			reportSuccess(target.ProviderID)
 			if backgroundGeneration {
 				responseID, responseStatus := backgroundResponseIdentity(text)
-				if !persistBackground(target, responseID, spec.parseUsageJSON(string(text))) {
+				if !persistBackground(target, responseID, spec.parseUsageJSON(text)) {
 					spec.errorResponse(c, 502, "api_error", "后台任务已提交但状态暂不可确认，请联系管理员核对")
 					return
 				}
@@ -1222,7 +1342,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 				return
 			}
 
-			parsedUsage := spec.parseUsageJSON(string(text))
+			parsedUsage := spec.parseUsageJSON(text)
 			if parsedUsage == nil {
 				deps.Logger.Warn("上游成功响应缺少 usage，不估算扣费，记录待核对", "requestId", requestID)
 				settleMissingUsage(target, store.UsageStatusError, "usage_missing")
@@ -1334,12 +1454,15 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		c.Writer.Flush()
 
 		filter := &providerEventFilter{}
-		buf := make([]byte, 32*1024)
+		bufPtr := streamReadPool.Get().(*[]byte)
+		defer streamReadPool.Put(bufPtr)
+		buf := *bufPtr
 		for {
 			n, readErr := resp.Body.Read(buf)
 			if n > 0 {
 				idleTimer.Reset(time.Duration(upstreamIdleTimeoutMs) * time.Millisecond)
-				scanner.Push(string(buf[:n]))
+				// 单遍字节切帧：同时驱动 usage 扫描与供应商错误脱敏，正常 delta 帧零 json.Unmarshal。
+				visible, filterErr := filter.pushWithScanner(buf[:n], scanner)
 				if backgroundGeneration && !backgroundSaved {
 					if responses, ok := scanner.(*ResponsesScanner); ok && responses.ResponseID() != "" {
 						var observed *UsageCounts
@@ -1357,7 +1480,6 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 					}
 				}
 				persistObservedBackgroundUsage()
-				visible, filterErr := filter.push(buf[:n])
 				if filterErr != nil {
 					idleTimer.Stop()
 					cancelUpstream()
@@ -1365,17 +1487,19 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 					finalize(store.UsageStatusError)
 					return
 				}
-				if _, writeErr := c.Writer.Write(visible); writeErr != nil {
-					// 客户端断开同步终止上游并按已观察用量结算，不能估算未知尾部。
-					resp.Body.Close()
-					if errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
-						finalizeLifetimeTimeout()
+				if len(visible) > 0 {
+					if _, writeErr := c.Writer.Write(visible); writeErr != nil {
+						// 客户端断开同步终止上游并按已观察用量结算，不能估算未知尾部。
+						resp.Body.Close()
+						if errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
+							finalizeLifetimeTimeout()
+							return
+						}
+						finalize(store.UsageStatusAborted)
 						return
 					}
-					finalize(store.UsageStatusAborted)
-					return
+					c.Writer.Flush()
 				}
-				c.Writer.Flush()
 			}
 			if readErr == nil {
 				continue
@@ -1420,7 +1544,11 @@ func redactSecret(text []byte, secret string) []byte {
 	if secret == "" {
 		return text
 	}
-	return []byte(strings.ReplaceAll(string(text), secret, "[redacted]"))
+	needle := []byte(secret)
+	if !bytes.Contains(text, needle) {
+		return text
+	}
+	return bytes.ReplaceAll(text, needle, []byte("[redacted]"))
 }
 
 func retryableUpstreamStatus(status int) bool {

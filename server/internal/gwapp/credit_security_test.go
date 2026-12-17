@@ -142,21 +142,21 @@ func TestTransportUnknownSettlesReservationWithoutRetry(t *testing.T) {
 func TestOutputAliasesCannotOverrideReservedLimit(t *testing.T) {
 	for _, tc := range []struct {
 		spec protocolSpec
-		body map[string]any
+		body map[string]json.RawMessage
 		key  string
 	}{
-		{buildOpenAISpec(), map[string]any{"max_completion_tokens": float64(1), "max_tokens": float64(256000)}, "max_completion_tokens"},
-		{buildOpenAIResponsesSpec(), map[string]any{"max_output_tokens": float64(1), "max_tokens": float64(256000)}, "max_output_tokens"},
+		{buildOpenAISpec(), map[string]json.RawMessage{"max_completion_tokens": json.RawMessage("1"), "max_tokens": json.RawMessage("256000")}, "max_completion_tokens"},
+		{buildOpenAIResponsesSpec(), map[string]json.RawMessage{"max_output_tokens": json.RawMessage("1"), "max_tokens": json.RawMessage("256000")}, "max_output_tokens"},
 	} {
 		tc.spec.applyOutputLimit(tc.body, 1)
-		if tc.body[tc.key] != float64(1) {
+		if string(tc.body[tc.key]) != "1" {
 			t.Fatal("有效上限未写回")
 		}
 		if _, exists := tc.body["max_tokens"]; exists {
 			t.Fatal("别名不能保留另一套更高输出上限")
 		}
 	}
-	if got := readMaxTokensFrom(float64(1e30)); got != maxMaxTokens {
+	if got := readMaxTokensFromRaw(json.RawMessage("1e30")); got != maxMaxTokens {
 		t.Fatalf("巨大上限必须夹紧不能整型溢出: %d", got)
 	}
 }

@@ -14,8 +14,11 @@ func IsPeakTime(now time.Time, holidays map[string]bool) bool {
 	if weekday == time.Saturday || weekday == time.Sunday {
 		return false
 	}
-	if holidays != nil && holidays[local.Format("2006-01-02")] {
-		return false
+	if len(holidays) > 0 {
+		var buf [10]byte
+		if holidays[string(local.AppendFormat(buf[:0], "2006-01-02"))] {
+			return false
+		}
 	}
 	hour := local.Hour()
 	return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18)

@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,66 @@ func TestInProcUnsubscribe(t *testing.T) {
 		// 通道关闭或事件被丢弃都可以接受;关键是没向已关闭通道发送导致 panic。
 	}
 	bus.Close()
+}
+
+func TestInProcSubscribeWithCanceledContext(t *testing.T) {
+	bus := NewInProc()
+	defer bus.Close()
+	ctx, cancelContext := context.WithCancel(t.Context())
+	cancelContext()
+	for range 20 {
+		ch, cancel := bus.Subscribe(ctx)
+		select {
+		case _, ok := <-ch:
+			if ok {
+				t.Fatal("上下文取消后订阅通道应关闭")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("等待订阅通道关闭超时")
+		}
+		cancel()
+	}
+}
+
+func TestSnapshotReloadsWhenInvalidatedDuringFirstLoad(t *testing.T) {
+	var snapshot Snapshot[int]
+	var calls atomic.Int32
+	loading := make(chan struct{})
+	resume := make(chan struct{})
+	result := make(chan int, 1)
+	go func() {
+		value, err := snapshot.Get(t.Context(), time.Now, time.Minute, time.Second, func(ctx context.Context) (int, error) {
+			if calls.Add(1) == 1 {
+				close(loading)
+				select {
+				case <-resume:
+					return 1, nil
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				}
+			}
+			return 2, nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		result <- value
+	}()
+	select {
+	case <-loading:
+	case <-time.After(time.Second):
+		t.Fatal("等待首次快照加载超时")
+	}
+	snapshot.Invalidate()
+	close(resume)
+	if got := <-result; got != 2 {
+		t.Fatalf("失效后的快照应重新加载，实际返回 %d", got)
+	}
+	if got, err := snapshot.Get(t.Context(), time.Now, time.Minute, time.Second, func(context.Context) (int, error) {
+		return 3, nil
+	}); err != nil || got != 2 {
+		t.Fatalf("后续读取应命中新快照，实际返回 %d, %v", got, err)
+	}
 }
 
 func TestRedisBusFanout(t *testing.T) {

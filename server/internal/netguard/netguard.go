@@ -79,12 +79,12 @@ func NewTransport(allowPrivate bool) *http.Transport {
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
-			host := address
+			var addr netip.Addr
 			if parsed, err := netip.ParseAddrPort(address); err == nil {
-				host = parsed.Addr().Unmap().String()
-			}
-			addr, err := netip.ParseAddr(host)
-			if err != nil {
+				addr = parsed.Addr().Unmap()
+			} else if parsedAddr, err := netip.ParseAddr(address); err == nil {
+				addr = parsedAddr.Unmap()
+			} else {
 				return ErrBlockedTarget
 			}
 			// 这里是「DNS 已解析、socket 尚未 connect」的最后一跳，
@@ -99,13 +99,19 @@ func NewTransport(allowPrivate bool) *http.Transport {
 			return nil
 		},
 	}
+	// 上游流量高度集中在少数域名；未设 MaxIdleConnsPerHost 会退化为标准库默认值 2，
+	// 导致高并发场景频繁销毁空闲连接并重复 TCP/TLS 握手。
 	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		MaxConnsPerHost:       256,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		ReadBufferSize:        32 << 10,
+		WriteBufferSize:       32 << 10,
 	}
 }

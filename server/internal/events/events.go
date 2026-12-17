@@ -39,6 +39,7 @@ type Bus interface {
 
 type InProc struct {
 	mu        sync.Mutex
+	closed    bool
 	listeners map[int]chan []string
 	pending   map[string]struct{}
 	timer     *time.Timer
@@ -52,6 +53,9 @@ func NewInProc() *InProc {
 func (b *InProc) Emit(domains ...string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
 	for _, domain := range domains {
 		if domain != "" {
 			b.pending[domain] = struct{}{}
@@ -95,28 +99,43 @@ func drainPending(pending map[string]struct{}) []string {
 	return domains
 }
 
-func (b *InProc) Subscribe(_ context.Context) (<-chan []string, func()) {
+func (b *InProc) Subscribe(ctx context.Context) (<-chan []string, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	ch := make(chan []string, 8)
+	if b.closed {
+		close(ch)
+		return ch, func() {}
+	}
 	id := b.nextID
 	b.nextID++
-	ch := make(chan []string, 8)
 	b.listeners[id] = ch
 	var once sync.Once
-	cancel := func() {
+	remove := func() {
 		once.Do(func() {
 			b.mu.Lock()
-			delete(b.listeners, id)
-			close(ch)
+			if cur, ok := b.listeners[id]; ok {
+				delete(b.listeners, id)
+				close(cur)
+			}
 			b.mu.Unlock()
 		})
 	}
-	return ch, cancel
+	// 已取消的 ctx 可能在 AfterFunc 返回前开始执行。回调只执行清理，手动取消才调用 stop。
+	if ctx != nil && ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, remove)
+		return ch, func() {
+			stop()
+			remove()
+		}
+	}
+	return ch, remove
 }
 
 func (b *InProc) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.closed = true
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
@@ -170,8 +189,10 @@ func (b *RedisBus) Emit(domains ...string) {
 	if err != nil {
 		return
 	}
-	// 发布失败:仍本地合并一次,避免单实例场景完全静默(错误由调用方日志观测)。
-	if err := b.client.Publish(context.Background(), redisChannel, payload).Err(); err != nil {
+	// 发布加短超时防止 Redis 异常阻塞业务写请求；发布失败仍本地合并一次。
+	pubCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := b.client.Publish(pubCtx, redisChannel, payload).Err(); err != nil {
 		b.inner.Emit(domains...)
 	}
 }

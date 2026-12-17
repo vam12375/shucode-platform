@@ -1,8 +1,11 @@
 package gwapp
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -15,9 +18,11 @@ import (
 const billingBindingHeader = "x-mendao-billing-binding"
 
 type modelCaller struct {
-	userID   string
-	deviceID string
-	apiKeyID string
+	userID           string
+	deviceID         string
+	deviceLastUsedAt *time.Time
+	apiKeyID         string
+	clientIP         *string
 	// keyLimits 仅个人 API Key 调用方有值；桌面设备调用方保持零值（全部不限）。
 	keyLimits store.APIKeyLimits
 	team      store.TeamRecord
@@ -44,10 +49,10 @@ func personalModelEndpoints(deps Deps, bindings []store.ModelProtocolBinding, va
 	}
 	var endpoints []string
 	if chat {
-		endpoints = append(endpoints, buildOpenAISpec().routePath)
+		endpoints = append(endpoints, "/v1/chat/completions")
 	}
 	if responses {
-		endpoints = append(endpoints, buildOpenAIResponsesSpec().routePath)
+		endpoints = append(endpoints, "/v1/responses")
 	}
 	return endpoints
 }
@@ -60,8 +65,8 @@ func personalAPIKeyInvalid(c *gin.Context, respond errorResponder) {
 	respond(c, 401, "authentication_error", "个人 API Key 无效、已吊销或已过期")
 }
 
-func validatePersonalAPIKeyRequest(c *gin.Context, spec protocolSpec, body map[string]any) bool {
-	if background := body["background"]; background != nil && background != false {
+func validatePersonalAPIKeyRequest(c *gin.Context, spec protocolSpec, body map[string]json.RawMessage) bool {
+	if raw := bytes.TrimSpace(body["background"]); len(raw) > 0 && !bytes.Equal(raw, bNull) && !bytes.Equal(raw, bFalse) {
 		spec.errorResponse(c, 400, "invalid_request_error", "个人 API Key 仅支持前台请求")
 		return false
 	}
@@ -80,45 +85,47 @@ func validatePersonalAPIKeyRequest(c *gin.Context, spec protocolSpec, body map[s
 }
 
 // 供应商凭据由网关共用，无法用于校验已保存对象的个人所有权。
-func responsesReferencesUpstreamState(body map[string]any) bool {
-	if body["previous_response_id"] != nil || body["conversation"] != nil || body["prompt"] != nil {
+func responsesReferencesUpstreamState(body map[string]json.RawMessage) bool {
+	if rawNonNull(body["previous_response_id"]) || rawNonNull(body["conversation"]) || rawNonNull(body["prompt"]) {
 		return true
 	}
-	input, _ := body["input"].([]any)
-	for _, value := range input {
-		item, _ := value.(map[string]any)
-		if item["type"] == "item_reference" || item["file_id"] != nil {
+	// 逐项解析以兼容异构协议数据。单个字段类型异常时仍须校验同批的其他条目。
+	for _, raw := range rawJSONArray(body["input"]) {
+		item, _ := rawJSONObject(raw)
+		if kind, _ := readRawString(item["type"]); kind == "item_reference" || rawNonNull(item["file_id"]) {
 			return true
 		}
 		for _, field := range []string{"content", "output"} {
-			parts, _ := item[field].([]any)
-			for _, value := range parts {
-				part, _ := value.(map[string]any)
-				if part["file_id"] != nil {
+			for _, rawPart := range rawJSONArray(item[field]) {
+				part, _ := rawJSONObject(rawPart)
+				if rawNonNull(part["file_id"]) {
 					return true
 				}
 			}
 		}
 	}
-	tools, _ := body["tools"].([]any)
-	for _, value := range tools {
-		tool, _ := value.(map[string]any)
-		switch tool["type"] {
+	for _, raw := range rawJSONArray(body["tools"]) {
+		tool, _ := rawJSONObject(raw)
+		switch kind, _ := readRawString(tool["type"]); kind {
 		case "file_search":
 			return true
 		case "code_interpreter":
-			container, _ := tool["container"].(map[string]any)
-			if _, referencesContainer := tool["container"].(string); referencesContainer || container["file_ids"] != nil {
+			containerRaw := bytes.TrimSpace(tool["container"])
+			if len(containerRaw) > 0 && containerRaw[0] == '"' {
+				return true
+			}
+			container, _ := rawJSONObject(containerRaw)
+			if rawNonNull(container["file_ids"]) {
 				return true
 			}
 		case "image_generation":
-			mask, _ := tool["input_image_mask"].(map[string]any)
-			if mask["file_id"] != nil {
+			mask, _ := rawJSONObject(tool["input_image_mask"])
+			if rawNonNull(mask["file_id"]) {
 				return true
 			}
 		case "shell":
-			environment, _ := tool["environment"].(map[string]any)
-			if environment["container_id"] != nil || environment["file_ids"] != nil {
+			environment, _ := rawJSONObject(tool["environment"])
+			if rawNonNull(environment["container_id"]) || rawNonNull(environment["file_ids"]) {
 				return true
 			}
 		}
@@ -126,24 +133,34 @@ func responsesReferencesUpstreamState(body map[string]any) bool {
 	return false
 }
 
-func chatReferencesUpstreamState(body map[string]any) bool {
-	messages, _ := body["messages"].([]any)
-	for _, value := range messages {
-		message, _ := value.(map[string]any)
-		audio, _ := message["audio"].(map[string]any)
-		if audio["id"] != nil {
+func chatReferencesUpstreamState(body map[string]json.RawMessage) bool {
+	msgRaw := body["messages"]
+	if !possiblyContainsJSONMarker(msgRaw, `"audio"`, `"file_id"`) {
+		return false
+	}
+	for _, raw := range rawJSONArray(msgRaw) {
+		message, _ := rawJSONObject(raw)
+		audio, _ := rawJSONObject(message["audio"])
+		if rawNonNull(audio["id"]) {
 			return true
 		}
-		parts, _ := message["content"].([]any)
-		for _, value := range parts {
-			part, _ := value.(map[string]any)
-			file, _ := part["file"].(map[string]any)
-			if file["file_id"] != nil {
+		for _, rawPart := range rawJSONArray(message["content"]) {
+			part, _ := rawJSONObject(rawPart)
+			file, _ := rawJSONObject(part["file"])
+			if rawNonNull(file["file_id"]) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func rawJSONArray(raw json.RawMessage) []json.RawMessage {
+	var items []json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &items) == nil {
+		return items
+	}
+	return nil
 }
 
 func authenticateModelCaller(c *gin.Context, deps Deps, respond errorResponder, allowsPersonalKey bool) (modelCaller, bool) {
@@ -159,11 +176,17 @@ func authenticateModelCaller(c *gin.Context, deps Deps, respond errorResponder, 
 	if !ok {
 		return modelCaller{}, false
 	}
-	membership, policy, ok := resolveGatewayTeam(c, deps, user.ID, respond)
+	membership, policy, ok := resolveGatewayTeam(c, deps, user.ID, device, respond)
 	if !ok {
 		return modelCaller{}, false
 	}
-	return modelCaller{userID: user.ID, deviceID: device.ID, team: membership.Team, policy: policy}, true
+	return modelCaller{
+		userID:           user.ID,
+		deviceID:         device.ID,
+		deviceLastUsedAt: device.LastUsedAt,
+		team:             membership.Team,
+		policy:           policy,
+	}, true
 }
 
 func authenticatePersonalAPIKey(c *gin.Context, deps Deps, respond errorResponder, token string) (modelCaller, bool) {
@@ -178,7 +201,8 @@ func authenticatePersonalAPIKey(c *gin.Context, deps Deps, respond errorResponde
 		personalAPIKeyInvalid(c, respond)
 		return modelCaller{}, false
 	}
-	if !apiKeyIPAllowed(key.APIKeyLimits, clientIPOf(c, deps)) {
+	clientIP := clientIPOf(c, deps)
+	if !apiKeyIPAllowed(key.APIKeyLimits, clientIP) {
 		respond(c, 403, "permission_error", "当前来源 IP 不在该密钥允许范围内")
 		return modelCaller{}, false
 	}
@@ -213,13 +237,20 @@ func authenticatePersonalAPIKey(c *gin.Context, deps Deps, respond errorResponde
 		respond(c, 403, "permission_error", "个人消费账户不可用")
 		return modelCaller{}, false
 	}
-	policy, err := deps.Store.GetTeamPolicy(ctx, account.ID)
+	policy, err := deps.getTeamPolicy(ctx, account.ID)
 	if err != nil {
 		deps.Logger.Error("个人消费账户策略查询失败", "error", err)
 		respond(c, 500, "api_error", "网关内部错误")
 		return modelCaller{}, false
 	}
-	return modelCaller{userID: key.UserID, apiKeyID: key.ID, keyLimits: key.APIKeyLimits, team: *account, policy: policy}, true
+	return modelCaller{
+		userID:    key.UserID,
+		apiKeyID:  key.ID,
+		clientIP:  clientIP,
+		keyLimits: key.APIKeyLimits,
+		team:      *account,
+		policy:    policy,
+	}, true
 }
 
 // apiKeyIPAllowed 先判黑名单，再判白名单；白名单非空时无法确定来源 IP 也拒绝。

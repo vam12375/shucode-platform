@@ -2,8 +2,11 @@ package gwapp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +23,7 @@ type upstreamTarget struct {
 	ProviderName     string
 	Protocol         store.UpstreamProtocol
 	BaseURL          string
+	BaseHost         string
 	APIKey           string
 	AnthropicVersion string
 	UpstreamModel    string
@@ -104,10 +108,23 @@ func providerCompatibleWithAny(provider *store.UpstreamProviderRecord, specs []p
 
 // 渠道池优先，其次检查单一供应商和环境配置。读取模型目录与实际转发共用可用性判断，目录不推进渠道轮转。
 func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRecord, options routeOptions, specs ...protocolSpec) ([]upstreamTarget, *routeFailure) {
-	routes, err := deps.Store.ListUpstreamRoutes(ctx, model.ModelID, true)
-	if err != nil {
-		deps.Logger.Error("模型路由查询失败", "model", model.ModelID, "error", err)
-		return nil, &routeFailure{Status: 500, Type: "api_error", Message: "网关内部错误"}
+	var routes []store.UpstreamRouteRecord
+	var cachedProviders map[string]cachedProvider
+	if deps.ConfigCache != nil {
+		snap, err := deps.ConfigCache.GetCatalog(ctx)
+		if err != nil {
+			deps.Logger.Error("模型路由缓存加载失败", "model", model.ModelID, "error", err)
+			return nil, &routeFailure{Status: 500, Type: "api_error", Message: "网关内部错误"}
+		}
+		routes = snap.routesByModel[model.ModelID]
+		cachedProviders = snap.providers
+	} else {
+		var err error
+		routes, err = deps.Store.ListUpstreamRoutes(ctx, model.ModelID, true)
+		if err != nil {
+			deps.Logger.Error("模型路由查询失败", "model", model.ModelID, "error", err)
+			return nil, &routeFailure{Status: 500, Type: "api_error", Message: "网关内部错误"}
+		}
 	}
 	configuredRoutes := len(routes) > 0
 	targets := []upstreamTarget{}
@@ -116,10 +133,21 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 		if !route.Enabled {
 			continue
 		}
-		provider, err := deps.Store.GetUpstreamProvider(ctx, route.ProviderID)
-		if err != nil {
-			deps.Logger.Error("供应商查询失败", "providerId", route.ProviderID, "error", err)
-			continue
+		var provider *store.UpstreamProviderRecord
+		var baseHost string
+		if cachedProviders != nil {
+			if cp, ok := cachedProviders[route.ProviderID]; ok {
+				rec := cp.record
+				provider = &rec
+				baseHost = cp.baseHost
+			}
+		} else {
+			var err error
+			provider, err = deps.Store.GetUpstreamProvider(ctx, route.ProviderID)
+			if err != nil {
+				deps.Logger.Error("供应商查询失败", "providerId", route.ProviderID, "error", err)
+				continue
+			}
 		}
 		if provider == nil || !provider.Enabled {
 			if provider != nil {
@@ -146,7 +174,7 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 		}
 		targets = append(targets, upstreamTarget{
 			ProviderID: provider.ID, ProviderName: provider.Name, Protocol: provider.Protocol,
-			BaseURL: provider.BaseURL, APIKey: apiKey,
+			BaseURL: provider.BaseURL, BaseHost: baseHost, APIKey: apiKey,
 			AnthropicVersion: provider.AnthropicVersion,
 			UpstreamModel:    upstreamModel, TimeoutMs: provider.TimeoutMs,
 			Priority: route.Priority, Weight: route.Weight,
@@ -169,10 +197,21 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 
 	// 兼容回退：模型自身仍绑定单一供应商。
 	if model.UpstreamProviderID != "" {
-		provider, err := deps.Store.GetUpstreamProvider(ctx, model.UpstreamProviderID)
-		if err != nil {
-			deps.Logger.Error("供应商查询失败", "providerId", model.UpstreamProviderID, "error", err)
-			return nil, &routeFailure{Status: 500, Type: "api_error", Message: "网关内部错误"}
+		var provider *store.UpstreamProviderRecord
+		var baseHost string
+		if cachedProviders != nil {
+			if cp, ok := cachedProviders[model.UpstreamProviderID]; ok {
+				rec := cp.record
+				provider = &rec
+				baseHost = cp.baseHost
+			}
+		} else {
+			var err error
+			provider, err = deps.Store.GetUpstreamProvider(ctx, model.UpstreamProviderID)
+			if err != nil {
+				deps.Logger.Error("供应商查询失败", "providerId", model.UpstreamProviderID, "error", err)
+				return nil, &routeFailure{Status: 500, Type: "api_error", Message: "网关内部错误"}
+			}
 		}
 		if provider == nil || !provider.Enabled {
 			if provider != nil {
@@ -196,7 +235,7 @@ func resolveTargets(ctx context.Context, deps Deps, model *store.PlatformModelRe
 		}
 		return []upstreamTarget{{
 			ProviderID: provider.ID, ProviderName: provider.Name, Protocol: provider.Protocol,
-			BaseURL: provider.BaseURL, APIKey: apiKey,
+			BaseURL: provider.BaseURL, BaseHost: baseHost, APIKey: apiKey,
 			AnthropicVersion: provider.AnthropicVersion,
 			UpstreamModel:    upstreamModel, TimeoutMs: provider.TimeoutMs,
 			Priority: 100, Weight: 1,
@@ -285,6 +324,7 @@ func probeAutoDisabledProviders(ctx context.Context, deps Deps) {
 		}
 		if recovered {
 			deps.Logger.Info("供应商已自动恢复", "providerId", provider.ID, "name", provider.Name)
+			deps.notifyProvidersChanged()
 		}
 	}
 }
@@ -319,7 +359,11 @@ func probeProvider(ctx context.Context, deps Deps, provider store.UpstreamProvid
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		// 排空有限响应体后再关闭，保持上游探测连接可复用。
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("upstream status %d", resp.StatusCode)
 	}
@@ -329,6 +373,24 @@ func probeProvider(ctx context.Context, deps Deps, provider store.UpstreamProvid
 func estimatePromptTokens(body map[string]any) int64 {
 	// 费用准入保留完整 JSON 字节数加网关改写余量的保守口径。
 	return int64(len(mustJSON(body))) + 128
+}
+
+func estimateRequestTokensRaw(body map[string]json.RawMessage, maxTokens int64) int64 {
+	var textBytes, imageTokens int64
+	for key, raw := range body {
+		textBytes += int64(len(key))
+		var decoded any
+		if json.Unmarshal(raw, &decoded) == nil {
+			text, images := estimateMultimodalInput(decoded)
+			textBytes += text
+			imageTokens += images
+		}
+	}
+	total := ceilDiv(textBytes, 4) + imageTokens + maxTokens
+	if total < 1 {
+		return 1
+	}
+	return total
 }
 
 func estimateRequestTokens(body map[string]any, maxTokens int64) int64 {
@@ -426,7 +488,23 @@ func imagePayloadMetadataBytes(value any) int64 {
 		if key == "url" || key == "data" {
 			continue
 		}
-		textBytes += int64(len(mustJSON(item)))
+		switch v := item.(type) {
+		case string:
+			textBytes += int64(len(v)) + 2
+		case bool:
+			if v {
+				textBytes += 4
+			} else {
+				textBytes += 5
+			}
+		case float64:
+			var buf [32]byte
+			textBytes += int64(len(strconv.AppendFloat(buf[:0], v, 'g', -1, 64)))
+		case nil:
+			textBytes += 4
+		default:
+			textBytes += int64(len(mustJSON(item)))
+		}
 	}
 	return textBytes
 }

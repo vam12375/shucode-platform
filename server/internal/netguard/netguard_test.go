@@ -95,3 +95,19 @@ func TestEmbeddedV4NormalizesNat64(t *testing.T) {
 		}
 	}
 }
+
+func TestNewTransportPoolTuning(t *testing.T) {
+	tr := NewTransport(false)
+	if tr.MaxIdleConns < 256 {
+		t.Fatalf("MaxIdleConns 过小: %d", tr.MaxIdleConns)
+	}
+	if tr.MaxIdleConnsPerHost < 64 {
+		t.Fatalf("MaxIdleConnsPerHost 不应退化为默认值 2: %d", tr.MaxIdleConnsPerHost)
+	}
+	if tr.MaxConnsPerHost < 64 {
+		t.Fatalf("MaxConnsPerHost 应设合理上限: %d", tr.MaxConnsPerHost)
+	}
+	if tr.ReadBufferSize != 32<<10 || tr.WriteBufferSize != 32<<10 {
+		t.Fatalf("unexpected buffers: read=%d write=%d", tr.ReadBufferSize, tr.WriteBufferSize)
+	}
+}

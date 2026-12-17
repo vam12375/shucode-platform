@@ -1,11 +1,216 @@
 package gwapp
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
 )
+
+var (
+	bDone           = []byte(`[DONE]`)
+	bNull           = []byte(`null`)
+	bMsgStart       = []byte(`message_start`)
+	bMsgDelta       = []byte(`message_delta`)
+	bMsgStop        = []byte(`message_stop`)
+	bResponseFailed = []byte(`response.failed`)
+)
+
+func parseRawCount(raw json.RawMessage) (int64, bool, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, false, false
+	}
+	// 存在于 JSON 对象中，但为 null/bool/array/object 时视为非法计数。
+	var n float64
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return 0, true, false
+		}
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if err != nil {
+			return 0, true, false
+		}
+		n = parsed
+	} else {
+		parsed, err := strconv.ParseFloat(string(trimmed), 64)
+		if err != nil {
+			return 0, true, false
+		}
+		n = parsed
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 9_007_199_254_740_991 || n != math.Trunc(n) {
+		return 0, true, false
+	}
+	return int64(n), true, true
+}
+
+func parseAnthropicUsageRaw(raw json.RawMessage) (*UsageCounts, bool, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false, false
+	}
+	u, err := rawJSONObject(trimmed)
+	if err != nil {
+		return nil, false, false
+	}
+	inVal, hasIn, okIn := parseRawCount(u["input_tokens"])
+	if hasIn && !okIn {
+		return nil, false, false
+	}
+	outVal, hasOut, okOut := parseRawCount(u["output_tokens"])
+	if hasOut && !okOut {
+		return nil, false, false
+	}
+	crVal, hasCR, okCR := parseRawCount(u["cache_read_input_tokens"])
+	if hasCR && !okCR {
+		return nil, false, false
+	}
+	ccVal, hasCC, okCC := parseRawCount(u["cache_creation_input_tokens"])
+	if hasCC && !okCC {
+		return nil, false, false
+	}
+	if !hasIn && !hasOut && !hasCR && !hasCC {
+		return nil, false, false
+	}
+	return &UsageCounts{
+		InputTokens:         inVal,
+		OutputTokens:        outVal,
+		CacheReadTokens:     crVal,
+		CacheCreationTokens: ccVal,
+	}, hasIn && okIn, hasOut && okOut
+}
+
+func parseOpenAIUsageRaw(raw json.RawMessage) (UsageCounts, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return UsageCounts{}, false
+	}
+	u, err := rawJSONObject(trimmed)
+	if err != nil {
+		return UsageCounts{}, false
+	}
+	prompt, hasPrompt, okPrompt := parseRawCount(u["prompt_tokens"])
+	completion, hasComp, okComp := parseRawCount(u["completion_tokens"])
+	if !hasPrompt || !okPrompt || !hasComp || !okComp {
+		return UsageCounts{}, false
+	}
+	hit, hasHit, okHit := parseRawCount(u["prompt_cache_hit_tokens"])
+	if hasHit && !okHit {
+		return UsageCounts{}, false
+	}
+	var cached int64
+	if detailsRaw := bytes.TrimSpace(u["prompt_tokens_details"]); len(detailsRaw) > 0 && !bytes.Equal(detailsRaw, bNull) {
+		if detailsRaw[0] != '{' {
+			return UsageCounts{}, false
+		}
+		details, err := rawJSONObject(detailsRaw)
+		if err != nil {
+			return UsageCounts{}, false
+		}
+		c, hasC, okC := parseRawCount(details["cached_tokens"])
+		if hasC && !okC {
+			return UsageCounts{}, false
+		}
+		if c > prompt {
+			return UsageCounts{}, false
+		}
+		cached = c
+	}
+	if hit > prompt {
+		return UsageCounts{}, false
+	}
+	if cached == 0 {
+		cached = hit
+	}
+	fresh := prompt - cached
+	if fresh < 0 {
+		fresh = 0
+	}
+	return UsageCounts{InputTokens: fresh, OutputTokens: completion, CacheReadTokens: cached}, true
+}
+
+func parseResponsesUsageRaw(raw json.RawMessage) *UsageCounts {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	u, err := rawJSONObject(trimmed)
+	if err != nil {
+		return nil
+	}
+	input, hasIn, okIn := parseRawCount(u["input_tokens"])
+	output, hasOut, okOut := parseRawCount(u["output_tokens"])
+	if !hasIn || !okIn || !hasOut || !okOut {
+		return nil
+	}
+	var cached int64
+	if detailsRaw := bytes.TrimSpace(u["input_tokens_details"]); len(detailsRaw) > 0 && !bytes.Equal(detailsRaw, bNull) {
+		if detailsRaw[0] != '{' {
+			return nil
+		}
+		details, err := rawJSONObject(detailsRaw)
+		if err != nil {
+			return nil
+		}
+		c, hasC, okC := parseRawCount(details["cached_tokens"])
+		if hasC && !okC {
+			return nil
+		}
+		if c > input {
+			return nil
+		}
+		cached = c
+	}
+	fresh := input - cached
+	if fresh < 0 {
+		fresh = 0
+	}
+	return &UsageCounts{InputTokens: fresh, OutputTokens: output, CacheReadTokens: cached}
+}
+
+func parseUsageFromAnthropicBytes(raw []byte) *UsageCounts {
+	if !possiblyContainsJSONMarker(raw, `"usage"`) {
+		return nil
+	}
+	record, _ := rawJSONObject(raw)
+	counts, hasIn, hasOut := parseAnthropicUsageRaw(record["usage"])
+	if counts == nil || !hasIn || !hasOut {
+		return nil
+	}
+	return counts
+}
+
+func parseUsageFromOpenAIBytes(raw []byte) *UsageCounts {
+	if !possiblyContainsJSONMarker(raw, `"usage"`) {
+		return nil
+	}
+	record, _ := rawJSONObject(raw)
+	counts, ok := parseOpenAIUsageRaw(record["usage"])
+	if !ok {
+		return nil
+	}
+	return &counts
+}
+
+func parseUsageFromResponsesBytes(raw []byte) *UsageCounts {
+	if !possiblyContainsJSONMarker(raw, `"usage"`) {
+		return nil
+	}
+	record, _ := rawJSONObject(raw)
+	response, _ := rawJSONObject(record["response"])
+	return responsesUsageFromRaw(record, response)
+}
+
+func responsesUsageFromRaw(record, response map[string]json.RawMessage) *UsageCounts {
+	usage := bytes.TrimSpace(record["usage"])
+	if len(usage) == 0 || usage[0] != '{' {
+		usage = response["usage"]
+	}
+	return parseResponsesUsageRaw(usage)
+}
 
 // usage.ts 的镜像:三协议的 usage 解析与 SSE 采集。
 // 计费口径:OpenAI/Responses 的 prompt/input 是「含缓存」总量,
@@ -267,41 +472,50 @@ func NewOpenAIScanner() *OpenAIScanner {
 			if !strings.HasPrefix(line, "data:") {
 				continue
 			}
-			data := strings.TrimSpace(line[5:])
-			if data == "[DONE]" {
-				scanner.terminal = true
-				continue
-			}
-			if data == "" {
-				continue
-			}
-			var parsed any
-			if err := json.Unmarshal([]byte(data), &parsed); err != nil {
-				scanner.malformed++
-				continue
-			}
-			record, ok := parsed.(map[string]any)
-			if !ok {
-				continue
-			}
-			usageValue, exists := record["usage"]
-			if !exists {
-				continue
-			}
-			usage, ok := usageValue.(map[string]any)
-			if !ok {
-				continue
-			}
-			if !validOpenAIUsage(usage) {
-				scanner.malformed++
-				continue
-			}
-			counts := countsFromOpenAIUsage(usage)
-			scanner.usage = counts
-			scanner.observed = true
+			scanner.handleDataBytes([]byte(line[5:]))
 		}
 	})
 	return scanner
+}
+
+func (s *OpenAIScanner) handleDataBytes(raw []byte) {
+	data := bytes.TrimSpace(raw)
+	if len(data) == 0 {
+		return
+	}
+	if bytes.Equal(data, bDone) {
+		s.terminal = true
+		return
+	}
+	// 非关键增量帧快路径：不含 "usage" 时跳过 json.Unmarshal，仅做零分配 json.Valid 维持坏帧计数语义。
+	if !possiblyContainsJSONMarker(data, `"usage"`) {
+		if !json.Valid(data) {
+			s.malformed++
+		}
+		return
+	}
+	record, err := rawJSONObject(data)
+	if err != nil {
+		s.malformed++
+		return
+	}
+	usageRaw := bytes.TrimSpace(record["usage"])
+	if len(usageRaw) == 0 || usageRaw[0] != '{' {
+		return
+	}
+	counts, ok := parseOpenAIUsageRaw(usageRaw)
+	if !ok {
+		s.malformed++
+		return
+	}
+	s.usage = counts
+	s.observed = true
+}
+
+func (s *OpenAIScanner) ConsumeFrame(_ []byte, dataLines [][]byte) {
+	for _, line := range dataLines {
+		s.handleDataBytes(line)
+	}
 }
 
 func (s *OpenAIScanner) Push(chunk string)   { s.splitter.push(chunk) }
@@ -331,68 +545,78 @@ func NewAnthropicScanner() *AnthropicScanner {
 }
 
 func (s *AnthropicScanner) handleRawEvent(rawEvent string) {
-	eventName := ""
-	var dataLines []string
+	var eventName []byte
+	var dataLines [][]byte
 	for line := range strings.SplitSeq(rawEvent, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if strings.HasPrefix(line, "event:") {
-			eventName = strings.TrimSpace(line[6:])
+			eventName = bytes.TrimSpace([]byte(line[6:]))
 		} else if strings.HasPrefix(line, "data:") {
-			data := line[5:]
-			dataLines = append(dataLines, strings.TrimLeft(data, " \t"))
+			dataLines = append(dataLines, bytes.TrimLeft([]byte(line[5:]), " \t"))
 		}
 	}
-	dataText := strings.Join(dataLines, "\n")
-	if dataText == "" || dataText == "[DONE]" {
+	s.ConsumeFrame(eventName, dataLines)
+}
+
+func (s *AnthropicScanner) ConsumeFrame(eventName []byte, dataLines [][]byte) {
+	if len(dataLines) == 0 {
 		return
 	}
-	var parsed any
-	if err := json.Unmarshal([]byte(dataText), &parsed); err != nil {
+	var data []byte
+	if len(dataLines) == 1 {
+		data = bytes.TrimLeft(dataLines[0], " \t")
+	} else {
+		total := len(dataLines) - 1
+		for _, line := range dataLines {
+			total += len(bytes.TrimLeft(line, " \t"))
+		}
+		joined := make([]byte, 0, total)
+		for i, line := range dataLines {
+			if i > 0 {
+				joined = append(joined, '\n')
+			}
+			joined = append(joined, bytes.TrimLeft(line, " \t")...)
+		}
+		data = joined
+	}
+	if len(data) == 0 || bytes.Equal(data, bDone) {
+		return
+	}
+	// 非关键帧快路径（content_block_delta/ping 等）：既非关键 event 名也不含关键 type 字串时跳过 json.Unmarshal。
+	isKeyEvent := bytes.Equal(eventName, bMsgStart) || bytes.Equal(eventName, bMsgDelta) || bytes.Equal(eventName, bMsgStop)
+	if !isKeyEvent && !possiblyContainsJSONMarker(data, "message_start", "message_delta", "message_stop") {
+		if !json.Valid(data) {
+			s.malformed++
+		}
+		return
+	}
+	record, err := rawJSONObject(data)
+	if err != nil {
 		s.malformed++
 		return
 	}
-	if record, ok := parsed.(map[string]any); ok && eventName != "" {
-		if _, hasType := record["type"]; !hasType {
-			record["type"] = eventName
-		}
+	kind, _ := readRawString(record["type"])
+	if _, hasType := record["type"]; !hasType && record != nil {
+		kind = string(eventName)
 	}
-	s.observe(parsed)
-}
-
-func (s *AnthropicScanner) observe(message any) {
-	record, ok := message.(map[string]any)
-	if !ok {
-		return
-	}
-	switch record["type"] {
+	switch kind {
 	case "message_stop":
 		s.terminal = true
 	case "message_start":
-		startMessage, ok := record["message"].(map[string]any)
-		if !ok {
-			return
-		}
-		usage, ok := startMessage["usage"].(map[string]any)
-		if !ok {
-			return
-		}
-		counts := countsFromUsageRecord(usage)
+		message, _ := rawJSONObject(record["message"])
+		counts, hasIn, _ := parseAnthropicUsageRaw(message["usage"])
 		if counts != nil {
 			s.usage = *counts
 			s.observed = true
-			s.inputObserved = validCount(usage, "input_tokens", true)
+			s.inputObserved = hasIn
 		}
 	case "message_delta":
-		usage, ok := record["usage"].(map[string]any)
-		if !ok {
-			return
-		}
-		counts := countsFromUsageRecord(usage)
+		counts, _, hasOut := parseAnthropicUsageRaw(record["usage"])
 		if counts == nil {
 			return
 		}
 		s.observed = true
-		s.outputObserved = validCount(usage, "output_tokens", true)
+		s.outputObserved = hasOut
 		// message_delta 的 output_tokens 是累计值,直接覆盖;输入侧仅非零时更新。
 		s.usage.OutputTokens = counts.OutputTokens
 		if counts.InputTokens > 0 {
@@ -434,34 +658,47 @@ func NewResponsesScanner() *ResponsesScanner {
 			if !strings.HasPrefix(line, "data:") {
 				continue
 			}
-			data := strings.TrimSpace(line[5:])
-			if data == "" || data == "[DONE]" {
-				continue
-			}
-			var parsed any
-			if err := json.Unmarshal([]byte(data), &parsed); err != nil {
-				scanner.malformed++
-				continue
-			}
-			if record, ok := parsed.(map[string]any); ok {
-				if response, ok := record["response"].(map[string]any); ok {
-					if id, ok := response["id"].(string); ok && id != "" {
-						scanner.responseID = id
-					}
-				}
-				switch record["type"] {
-				case "response.completed", "response.incomplete", "response.failed":
-					scanner.terminal = true
-				}
-			}
-			counts := ParseUsageFromResponsesJSON(parsed)
-			if counts != nil {
-				scanner.usage = *counts
-				scanner.observed = true
-			}
+			scanner.handleDataBytes([]byte(line[5:]))
 		}
 	})
 	return scanner
+}
+
+func (s *ResponsesScanner) handleDataBytes(raw []byte) {
+	data := bytes.TrimSpace(raw)
+	if len(data) == 0 || bytes.Equal(data, bDone) {
+		return
+	}
+	// 非关键增量帧只做语法校验，usage 和 response 对象按解码后的字段名判断。
+	if !possiblyContainsJSONMarker(data, `"usage"`, `"response"`, "response.completed", "response.incomplete", "response.failed") {
+		if !json.Valid(data) {
+			s.malformed++
+		}
+		return
+	}
+	record, err := rawJSONObject(data)
+	if err != nil {
+		s.malformed++
+		return
+	}
+	response, _ := rawJSONObject(record["response"])
+	if id, _ := readRawString(response["id"]); id != "" {
+		s.responseID = id
+	}
+	switch kind, _ := readRawString(record["type"]); kind {
+	case "response.completed", "response.incomplete", "response.failed":
+		s.terminal = true
+	}
+	if counts := responsesUsageFromRaw(record, response); counts != nil {
+		s.usage = *counts
+		s.observed = true
+	}
+}
+
+func (s *ResponsesScanner) ConsumeFrame(_ []byte, dataLines [][]byte) {
+	for _, line := range dataLines {
+		s.handleDataBytes(line)
+	}
 }
 
 func (s *ResponsesScanner) Push(chunk string)   { s.splitter.push(chunk) }
