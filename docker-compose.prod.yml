@@ -48,3 +48,17 @@ services:
       - "127.0.0.1:${GATEWAY_HOST_PORT:-8788}:8788"
     environment:
       <<: *prod-database-url
+      GATEWAY_NET_DIR: /run/host-net
+      GATEWAY_EGRESS_INTERFACE: ${GATEWAY_EGRESS_INTERFACE:-auto}
+    # 反代在宿主机，只读其出口计数和 IPv4 路由，容器不共享 host 网络。
+    volumes:
+      - type: bind
+        source: /proc/1/net/dev
+        target: /run/host-net/dev
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /proc/1/net/route
+        target: /run/host-net/route
+        read_only: true
+        bind: { create_host_path: false }

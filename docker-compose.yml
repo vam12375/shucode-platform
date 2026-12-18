@@ -13,7 +13,7 @@ x-app-env: &app-env
   DATABASE_URL: postgres://mendao:mendao@postgres:5432/mendao
   # 防止 .env 里的 MEMORY_DB=1 让容器退回内存模式。
   MEMORY_DB: ""
-  # 共享限流与配置事件总线;网关不消费该变量。
+  # API 与网关共享限流及配置事件总线。
   REDIS_URL: redis://redis:6379/0
 
 services:
@@ -85,6 +85,7 @@ services:
     environment:
       <<: *app-env
       PORT: "8787"
+      GATEWAY_STATS_FILE: /app/data/gateway-stats/current.json
       # 让 Go GC 感知容器 mem_limit，降低高并发堆尖峰触碰 cgroup OOMKiller 的风险。
       GOMEMLIMIT: ${API_GOMEMLIMIT:-400MiB}
       CONSOLE_DIST_DIR: /app/apps/console/dist
@@ -114,6 +115,7 @@ services:
       - shucode-pending-settlements:/app/data/pending-settlements
       - shucode-audit-outbox:/app/data/audit-outbox
       - shucode-media:/app/data/media
+      - shucode-gateway-stats:/app/data/gateway-stats:ro
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     pids_limit: 256
@@ -127,6 +129,7 @@ services:
     environment:
       <<: *app-env
       GATEWAY_PORT: "8788"
+      GATEWAY_STATS_FILE: /app/data/gateway-stats/current.json
       GOMEMLIMIT: ${GATEWAY_GOMEMLIMIT:-400MiB}
       SNAPANY_API_KEY: ""
     ports:
@@ -134,6 +137,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8788/healthz"]
       interval: 10s
@@ -147,6 +152,7 @@ services:
     volumes:
       # 与 api 共享：网关写入 spool，任一进程恢复后都能回灌待结算表。
       - shucode-pending-settlements:/app/data/pending-settlements
+      - shucode-gateway-stats:/app/data/gateway-stats
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     pids_limit: 256
@@ -167,6 +173,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  shucode-gateway-stats:
   shucode-media:
   mendao-pg:
   shucode-pending-settlements:

@@ -31,6 +31,24 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # 未提供测试库时，迁移回退、并发计费及跨实例租约用例会被直接跳过。
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - "127.0.0.1:5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+        ports:
+          - "127.0.0.1:6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -43,8 +61,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - name: 源站访问策略生成器检查
-        run: python3 -m unittest discover -s deploy/nginx -p 'test_edgeone_policy.py'
+      - name: 部署流程与 Nginx 配置检查
+        run: |
+          bash -n deploy/production.sh
+          python3 -m unittest discover -s deploy
+          python3 -m unittest discover -s deploy/nginx
       # Go 后端(server/,specs/go-rewrite.md):与本地 server/Makefile 的容器口径同版本。
       # 固定到包含标准库安全修复的补丁版本，避免缓存命中旧工具链。
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -56,6 +77,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-noto-cjk
       - name: Go 检查(gofmt + vet + test)
+        env:
+          TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          TEST_MIGRATIONS_DIR: ${{ github.workspace }}/server/migrations
         run: |
           cd server
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
@@ -117,14 +142,14 @@ jobs:
         with:
           persist-credentials: false
       # Nginx 文件只同步到项目目录，安装站点、证书与 reload 由运维按部署指南执行。
-      - name: 同步 Compose 与 Nginx 部署文件到服务器
+      - name: 同步 Compose、部署脚本与 Nginx 配置到服务器
         uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           fingerprint: ${{ secrets.SSH_HOST_FINGERPRINT }}
-          source: "docker-compose.yml,docker-compose.prod.yml,deploy/nginx,apps/console/public,apps/site"
+          source: "docker-compose.yml,docker-compose.prod.yml,deploy/production.sh,deploy/nginx,apps/console/public,apps/site"
           target: /opt/shucode-platform/
           overwrite: true
       - name: 拉取新镜像并重启
@@ -143,6 +168,5 @@ jobs:
             cd /opt/shucode-platform
             [ -f .env ] && chmod 600 .env
             export IMAGE_TAG="${IMAGE_TAG:?缺少 IMAGE_TAG}"
-            docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
-            docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --remove-orphans
+            bash deploy/production.sh
             docker image prune -f
