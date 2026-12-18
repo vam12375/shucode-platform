@@ -26,7 +26,7 @@ COPY --chown=node:node packages/contracts/ ./packages/contracts/
 RUN pnpm --filter @shucode-platform/console build
 
 # Go 后端：静态编译四个二进制（linux/amd64，生产镜像无 CGO 依赖）。
-FROM golang:1.26.12-alpine@sha256:d34389256c71ba781b9caf896befc399bc5327885fe91de8d3edf449a6c04b2c AS go-builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go-builder
 WORKDIR /src
 ENV CGO_ENABLED=0
 # 本地中转构建可能无法直连官方模块源；允许显式覆盖代理，依赖仍受 go.sum 校验。
