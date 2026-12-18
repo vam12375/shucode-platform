@@ -495,12 +495,16 @@ export function UsagePage() {
 
   const exportUsage = useCallback(async (): Promise<void> => {
     const params = usageParams();
-    const response = await fetch(
-      apiUrl(`/usage/export${params.size > 0 ? `?${params.toString()}` : ""}`),
-      {
-        credentials: "include",
-      },
-    );
+    let response: Response;
+    try {
+      response = await fetch(
+        apiUrl(`/usage/export${params.size > 0 ? `?${params.toString()}` : ""}`),
+        { credentials: "include" },
+      );
+    } catch {
+      toastErr("无法连接导出服务，请稍后重试。", "导出失败");
+      return;
+    }
     if (response.status === 429) {
       const seconds = Number(response.headers.get("retry-after"));
       const wait = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 5;
@@ -512,7 +516,14 @@ export function UsagePage() {
       return;
     }
     const truncated = response.headers.get("x-usage-export-truncated") === "1";
-    const blob = await response.blob();
+    // 服务端已发出 200 后仍可能在下一批查询时中断，必须等正文接收完整才能保存。
+    let blob: Blob;
+    try {
+      blob = await response.blob();
+    } catch {
+      toastErr("下载中断，未保存不完整的 CSV。请重新导出。", "导出失败");
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -521,8 +532,8 @@ export function UsagePage() {
     URL.revokeObjectURL(url);
     if (truncated) {
       showToast(
-        "导出达到 100000 条上限，结果可能被截断；请缩小日期范围或增加筛选条件。",
-        { tone: "warn", k: "导出可能不完整" },
+        "仅导出了最近 100000 条记录。请缩小日期范围或增加筛选条件。",
+        { tone: "warn", k: "导出已截断" },
       );
     }
   }, [usageParams]);

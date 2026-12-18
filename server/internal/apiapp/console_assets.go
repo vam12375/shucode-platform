@@ -1,7 +1,11 @@
 package apiapp
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -14,9 +18,85 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
+const consoleAssetMaxInlineBytes = 2 << 20
+
+var consoleAssetMimeTypes = map[string]string{
+	".html":  "text/html; charset=utf-8",
+	".js":    "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".svg":   "image/svg+xml",
+	".png":   "image/png",
+	".ico":   "image/x-icon",
+	".woff2": "font/woff2",
+}
+
+type consoleAssetEntry struct {
+	access       string
+	isIndex      bool
+	contentType  string
+	cacheControl string
+	etag         string
+	modTime      time.Time
+	size         int64
+	body         []byte
+}
+
 type consoleAssetManifest struct {
 	Version int               `json:"version"`
 	Files   map[string]string `json:"files"`
+}
+
+func loadConsoleAssetCache(root *os.Root, manifest consoleAssetManifest) map[string]*consoleAssetEntry {
+	cache := make(map[string]*consoleAssetEntry, len(manifest.Files)+1)
+	loadOne := func(relative, access string, isIndex bool) {
+		file, err := root.Open(relative)
+		if err != nil {
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			return
+		}
+		var body []byte
+		var sum [32]byte
+		if info.Size() <= consoleAssetMaxInlineBytes {
+			data, err := io.ReadAll(file)
+			if err != nil {
+				return
+			}
+			body = data
+			sum = sha256.Sum256(data)
+		} else {
+			h := sha256.New()
+			if _, err := io.Copy(h, file); err != nil {
+				return
+			}
+			copy(sum[:], h.Sum(nil))
+		}
+		cacheControl := ""
+		if access == "public" && !isIndex {
+			cacheControl = "public, max-age=3600"
+			if strings.HasPrefix(relative, "assets/") {
+				cacheControl = "public, max-age=31536000, immutable"
+			}
+		}
+		cache[relative] = &consoleAssetEntry{
+			access:       access,
+			isIndex:      isIndex,
+			contentType:  consoleAssetMimeTypes[strings.ToLower(filepath.Ext(relative))],
+			cacheControl: cacheControl,
+			etag:         `"` + hex.EncodeToString(sum[:16]) + `"`,
+			modTime:      info.ModTime().UTC(),
+			size:         info.Size(),
+			body:         body,
+		}
+	}
+	loadOne("index.html", "public", true)
+	for name, access := range manifest.Files {
+		loadOne(name, access, false)
+	}
+	return cache
 }
 
 func consoleStaticMiddleware(deps *Deps) gin.HandlerFunc {
@@ -25,8 +105,15 @@ func consoleStaticMiddleware(deps *Deps) gin.HandlerFunc {
 		rootPath = deps.Env.ConsoleDistDir
 	}
 	manifest := readConsoleAssetManifest(rootPath)
+	var staticRoot *os.Root
+	var assets map[string]*consoleAssetEntry
 	if manifest.Version != 1 {
 		deps.Logger.Error("控制台资源清单无效，已停止交付静态资源")
+	} else if r, openErr := os.OpenRoot(rootPath); openErr == nil {
+		// 启动期打开一次 os.Root 并预加载文件元数据、内容哈希 ETag 与热路径小文件字节，
+		// 消除每次请求的 os.OpenRoot、mime map 分配与磁盘重复读取。
+		staticRoot = r
+		assets = loadConsoleAssetCache(staticRoot, manifest)
 	}
 	return func(c *gin.Context) {
 		requestPath := c.Request.URL.Path
@@ -43,7 +130,7 @@ func consoleStaticMiddleware(deps *Deps) gin.HandlerFunc {
 		c.Header("X-Robots-Tag", "noindex, nofollow, noarchive")
 		c.Abort()
 		reject := func() { c.Status(http.StatusNotFound) }
-		if manifest.Version != 1 || (c.Request.Method != "GET" && c.Request.Method != "HEAD") {
+		if manifest.Version != 1 || staticRoot == nil || (c.Request.Method != "GET" && c.Request.Method != "HEAD") {
 			reject()
 			return
 		}
@@ -64,34 +151,62 @@ func consoleStaticMiddleware(deps *Deps) gin.HandlerFunc {
 			reject()
 			return
 		}
-		// os.Root 防止符号链接和路径规范化绕过静态目录边界。
-		root, err := os.OpenRoot(rootPath)
-		if err != nil {
+		// 通过启动期持有的 os.Root 验证目标仍是目录内常规文件，防止运行期符号链接越界。
+		info, err := staticRoot.Stat(relative)
+		if err != nil || !info.Mode().IsRegular() {
 			reject()
 			return
 		}
-		defer root.Close()
-		file, err := root.Open(relative)
+		entry := assets[relative]
+		contentType := consoleAssetMimeTypes[strings.ToLower(filepath.Ext(relative))]
+		if entry != nil && entry.contentType != "" {
+			contentType = entry.contentType
+		}
+		c.Header("Content-Type", contentType)
+		if access == "public" && !isIndex {
+			if entry != nil && entry.cacheControl != "" {
+				c.Header("Cache-Control", entry.cacheControl)
+			} else {
+				c.Header("Cache-Control", "public, max-age=3600")
+				if strings.HasPrefix(relative, "assets/") {
+					c.Header("Cache-Control", "public, max-age=31536000, immutable")
+				}
+			}
+		}
+		// 文件未发生磁盘变更且命中启动期缓存时，直接设置 ETag 并从只读内存表响应（支持 304 Not Modified）；
+		// 私有资源在通过鉴权后依然维持 Cache-Control: private, no-store 且不暴露修改时间。
+		if entry != nil && info.Size() == entry.size && info.ModTime().UTC().Equal(entry.modTime) {
+			if entry.etag != "" {
+				c.Header("ETag", entry.etag)
+			}
+			serveTime := time.Time{}
+			if access == "public" {
+				serveTime = entry.modTime
+			}
+			if entry.body != nil {
+				http.ServeContent(c.Writer, c.Request, relative, serveTime, bytes.NewReader(entry.body))
+				return
+			}
+			file, openErr := staticRoot.Open(relative)
+			if openErr != nil {
+				reject()
+				return
+			}
+			defer file.Close()
+			http.ServeContent(c.Writer, c.Request, relative, serveTime, file)
+			return
+		}
+		file, err := staticRoot.Open(relative)
 		if err != nil {
 			reject()
 			return
 		}
 		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			reject()
-			return
+		serveTime := time.Time{}
+		if access == "public" {
+			serveTime = info.ModTime().UTC()
 		}
-		mime := map[string]string{".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2"}
-		c.Header("Content-Type", mime[strings.ToLower(filepath.Ext(relative))])
-		if access == "public" && !isIndex {
-			c.Header("Cache-Control", "public, max-age=3600")
-			if strings.HasPrefix(relative, "assets/") {
-				c.Header("Cache-Control", "public, max-age=31536000, immutable")
-			}
-		}
-		// 私有资源不提供修改时间，条件请求也必须重新鉴权，禁止缓存跨会话复用。
-		http.ServeContent(c.Writer, c.Request, relative, time.Time{}, file)
+		http.ServeContent(c.Writer, c.Request, relative, serveTime, file)
 	}
 }
 

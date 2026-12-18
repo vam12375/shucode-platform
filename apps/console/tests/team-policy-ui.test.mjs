@@ -11,9 +11,9 @@ const compiled = ts.transpileModule(source, {
 const snapshot = { teamId: "a", revision: 3, dailyBudgetCredits: "5.000000", monthlyBudgetCredits: "20.000000",
   allowedModelIds: ["paid-model"], availableModels: [], budgetAlertPercent: 80, rpmLimit: 5, tpmLimit: 0, concurrencyLimit: 2 };
 
-function mount(api) {
+function mount(api, initialSection = "policy") {
   const slots = [], effects = [];
-  let cursor = 0, teamId = "a";
+  let cursor = 0, teamId = "a", section = initialSection;
   const jsx = (type, props) => ({ type, props });
   const same = (a, b) => a?.length === b?.length && b.every((value, i) => a[i] === value);
   const react = {
@@ -37,22 +37,24 @@ function mount(api) {
   };
   const output = {};
   runInNewContext(compiled, {
-    exports: output, Error, require(name) {
+    exports: output, Error, AbortController, require(name) {
       if (name === "react") return react;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "../auth.js") return { useAuth: () => ({ teamId }) };
       if (name === "../api.js") return { api };
+      if (name === "@shucode-platform/contracts/credits") return { formatCreditsDisplay: String };
       if (name === "../components/Feedback.js") return { toastOk() {} };
       return {};
     },
   });
   const render = () => {
     cursor = 0;
-    const page = output.TenantPage({ section: "policy" });
+    const page = output.TenantPage({ section });
     effects.splice(0).forEach((run) => run());
     return page;
   };
-  return { render, settle: async () => { await new Promise(setImmediate); return render(); }, switchTeam(id) { teamId = id; } };
+  return { render, settle: async () => { await new Promise(setImmediate); return render(); },
+    switchTeam(id) { teamId = id; }, switchSection(next) { section = next; } };
 }
 
 function nodes(tree, type) {
@@ -109,4 +111,56 @@ test("late policy for the previous team cannot enable saves for the selected tea
   assert.equal(button(await ui.settle(), "保存消费策略"), undefined);
   b.resolve({ ...snapshot, teamId: "b" });
   assert.equal(button(await ui.settle(), "保存消费策略").props.disabled, true);
+});
+
+test("direct policy navigation loads the canvas revision and consecutive saves use the latest response", async () => {
+  const pending = Promise.withResolvers();
+  const reads = [], versions = [];
+  const canvas = { teamId: "a", revision: 8, enabled: true, allowedOperations: ["add_node"] };
+  const ui = mount(async (path, options) => {
+    if (options?.method === "PUT") {
+      assert.equal(path, "/teams/a/canvas-tool-policy");
+      versions.push(options.headers["if-match"]);
+      return { ...canvas, ...JSON.parse(options.body), revision: 8 + versions.length };
+    }
+    reads.push(path);
+    return path === "/teams/a/policy" ? snapshot : pending.promise;
+  });
+  ui.render();
+  let tree = await ui.settle();
+  assert.deepEqual(reads.sort(), ["/teams/a/canvas-tool-policy", "/teams/a/policy"]);
+  assert.equal(button(tree, "保存门道画布策略"), undefined);
+  pending.resolve(canvas);
+  tree = await ui.settle();
+  for (const checked of [false, true]) {
+    const toggle = nodes(tree, "input").find(input => input.props.type === "checkbox");
+    assert.equal(toggle.props.checked, !checked);
+    toggle.props.onChange({ target: { checked } });
+    nodes(ui.render(), "form").at(-1).props.onSubmit({ preventDefault() {} });
+    tree = await ui.settle();
+  }
+  assert.deepEqual(versions, ['"canvas-tool-8"', '"canvas-tool-9"']);
+});
+
+test("team overview reads budgets, while team settings does not fetch either policy", async () => {
+  const reads = [];
+  const ui = mount(async (path) => {
+    reads.push(path);
+    if (path === "/teams/a/policy") return snapshot;
+    if (path === "/teams/a/notifications") return { notifications: [] };
+    if (path === "/teams/a") return { team: { id: "a", name: "A" }, members: [] };
+    throw new Error("unnecessary request");
+  }, "team-settings");
+  ui.render();
+  await ui.settle();
+  assert.deepEqual(reads, ["/teams/a"]);
+  reads.length = 0;
+  ui.switchSection("team");
+  ui.render();
+  const tree = await ui.settle();
+  assert.deepEqual(reads.sort(), ["/teams/a", "/teams/a/notifications", "/teams/a/policy"]);
+  const values = nodes(tree, "p").filter(node => node.props.className === "stat-value").map(node => node.props.children);
+  assert.equal(values[0], "5 credit");
+  assert.equal(values[1], "20 credit");
+  assert.equal(values[2][0], 1);
 });

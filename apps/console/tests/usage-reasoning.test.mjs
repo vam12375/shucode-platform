@@ -16,13 +16,14 @@ import * as colors from "../src/components/polar-colors.ts";
 const require = createRequire(import.meta.url);
 const chipSource = await readFile(new URL("../src/components/StatusChip.tsx", import.meta.url), "utf8");
 const modelSource = await readFile(new URL("../src/components/UsageModel.tsx", import.meta.url), "utf8");
-function compile(source, imports = {}) {
+function compile(source, imports = {}, globals = {}) {
   const exports = {};
   runInNewContext(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, {
     exports,
     URLSearchParams, AbortController,
+    ...globals,
     require(name) { return imports[name] ?? require(name); },
   });
   return exports;
@@ -132,6 +133,7 @@ async function mountUsage(records, canManagePlatform = true, usageOptions = {}, 
     react: hooks,
     "@shucode-platform/contracts/credits": { MICRO_CREDITS_PER_CREDIT: 100_000_000, formatCreditsDisplay: String },
     "../api.js": {
+      apiUrl: (path) => path,
       sharedGet: async (path) => { calls.push(path); assert.match(path, /^\/devices\?id=.+&limit=1$/); return { devices: [] }; },
       api: async (path) => {
         calls.push(path);
@@ -165,14 +167,14 @@ async function mountUsage(records, canManagePlatform = true, usageOptions = {}, 
     "./polar-metrics.css": {},
     // 静态行为测试不加载 CSS；布局效果由实际浏览器验收。
     "./polar-ops-layout.css": {},
-    "../components/Feedback.js": {},
+    "../components/Feedback.js": usageOptions.feedback ?? {},
     "../components/Gauge.js": { formatPct: String },
     "../components/Select.js": { Select: "select" },
     "../components/StatusChip.js": chips,
     "../time.js": time,
     "../usage-range.js": ranges,
     "../components/UsageDateRange.js": { UsageDateRange: "UsageDateRange" },
-  });
+  }, usageOptions.globals);
   const render = () => {
     cursor = 0;
     const tree = output.UsagePage();
@@ -189,6 +191,40 @@ function elements(tree, type) {
   if (Array.isArray(tree)) return tree.flatMap((node) => elements(node, type));
   return [...(type === undefined || tree.type === type ? [tree] : []), ...elements(tree.props?.children, type)];
 }
+
+test("export discards an interrupted body and warns only on a complete truncated download", async () => {
+  const errors = [], warnings = [], downloads = [];
+  let interrupted = true;
+  const ui = await mountUsage([], true, {
+    feedback: {
+      toastErr: (message) => errors.push(message),
+      showToast: (_, options) => warnings.push(options.k),
+    },
+    globals: {
+      fetch: async () => ({
+        ok: true, status: 200,
+        headers: new Headers({ "x-usage-export-truncated": "1" }),
+        async blob() {
+          if (interrupted) throw new Error("connection closed");
+          return new Blob(["csv"]);
+        },
+      }),
+      URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+      document: { createElement: () => ({ click() { downloads.push(this.href); } }) },
+    },
+  });
+  const button = elements(ui.render(), "button").find((node) => nodeText(node).includes("导出 CSV"));
+  button.props.onClick();
+  await new Promise(setImmediate);
+  assert.match(errors[0], /下载中断/);
+  assert.deepEqual(downloads, []);
+  assert.deepEqual(warnings, []);
+  interrupted = false;
+  button.props.onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(downloads, ["blob:test"]);
+  assert.deepEqual(warnings, ["导出已截断"]);
+});
 
 test("usage list and request details consume each response's recorded effort and budget", async () => {
   const record = {

@@ -79,17 +79,12 @@ async function readPolicy(teamId: string): Promise<PolicySnapshot> {
   }
   return policy;
 }
-const EMPTY_CANVAS_TOOL_POLICY: CanvasToolPolicy = {
-  teamId: "",
-  revision: 0,
-  enabled: false,
-  allowedOperations: [],
-  requireStructureConfirmation: true,
-  requireMediaConfirmation: true,
-  maxMediaQuoteMicroPerOperation: null,
-  maxMediaOperationsPerDay: null,
-  maxConcurrentMediaOperations: null,
-};
+function checkedCanvasPolicy(teamId: string, policy: CanvasToolPolicy): CanvasToolPolicy {
+  if (policy.teamId !== teamId || !Number.isSafeInteger(policy.revision) || policy.revision < 0) {
+    throw new Error("未取得当前团队的画布策略版本，请重新读取。");
+  }
+  return policy;
+}
 const CANVAS_TOOL_OPERATIONS = [
   ["add_node", "新增节点"],
   ["update_node", "编辑节点"],
@@ -107,7 +102,7 @@ function money(value?: string): string {
 }
 
 export function TenantPage({ section }: { section: string }) {
-  const { teamId, canManagePlatform, refreshSession } = useAuth();
+  const { teamId, team: sessionTeam, canManagePlatform, refreshSession } = useAuth();
   const [team, setTeam] = useState<ConsoleTeam | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
@@ -118,7 +113,10 @@ export function TenantPage({ section }: { section: string }) {
   const [policyAttempt, setPolicyAttempt] = useState(0);
   const policyReady = policyBase !== null && policyBase.teamId === teamId;
   const models = policyReady ? policyBase.availableModels : [];
-  const [canvasPolicy, setCanvasPolicy] = useState<CanvasToolPolicy>(EMPTY_CANVAS_TOOL_POLICY);
+  const [canvasSnapshot, setCanvasPolicy] = useState<CanvasToolPolicy | null>(null);
+  const canvasPolicy = canvasSnapshot?.teamId === teamId ? canvasSnapshot : null;
+  const [canvasError, setCanvasError] = useState("");
+  const [canvasAttempt, setCanvasAttempt] = useState(0);
   const [notifications, setNotifications] = useState<
     Array<{ kind: string; message: string; tone: string }>
   >([]);
@@ -128,67 +126,57 @@ export function TenantPage({ section }: { section: string }) {
   const [inviteUrl, setInviteUrl] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const load = useCallback(async () => {
-    if (!teamId) return;
-    // 按当前子页按需拉取：切到 /policy 等页面不再无条件并发拉取 invitations/notifications/canvas-tool-policy。
-    const needDetail = section === "team" || section === "members" || section === "team-settings";
-    const needInvitations = section === "members";
-    const needNotifications = section === "team";
-    const needCanvasPolicy = section === "team-settings";
-    if (!needDetail && !needInvitations && !needNotifications && !needCanvasPolicy) return;
+  const load = useCallback(async (signal?: AbortSignal) => {
+    if (!teamId || section === "policy") return;
     try {
-      const [detail, invitationData, noticeData, canvasPolicyData] =
+      const [detail, invitationData, noticeData] =
         await Promise.all([
-          needDetail
-            ? api<{ team: ConsoleTeam; members: Member[] }>(`/teams/${teamId}`)
+          api<{ team: ConsoleTeam; members: Member[] }>(`/teams/${teamId}`, { signal }),
+          section === "members"
+            ? api<{ invitations: Invitation[] }>(`/teams/${teamId}/invitations`, { signal })
             : Promise.resolve(null),
-          needInvitations
-            ? api<{ invitations: Invitation[] }>(`/teams/${teamId}/invitations`)
-            : Promise.resolve(null),
-          needNotifications
+          section === "team"
             ? api<{
                 notifications: Array<{
                   kind: string;
                   message: string;
                   tone: string;
                 }>;
-              }>(`/teams/${teamId}/notifications`)
-            : Promise.resolve(null),
-          needCanvasPolicy
-            ? api<CanvasToolPolicy>(`/teams/${teamId}/canvas-tool-policy`)
+              }>(`/teams/${teamId}/notifications`, { signal })
             : Promise.resolve(null),
         ]);
-      if (detail) {
-        setTeam(detail.team);
-        setName(detail.team.name);
-        setMembers(detail.members);
-        setBudgets(
-          Object.fromEntries(
-            detail.members.map((item) => [
-              item.user.id,
-              item.monthlyBudgetCredits ?? "",
-            ]),
-          ),
-        );
-      }
+      if (signal?.aborted) return;
+      setTeam(detail.team);
+      setName(detail.team.name);
+      setMembers(detail.members);
+      setBudgets(
+        Object.fromEntries(
+          detail.members.map((item) => [
+            item.user.id,
+            item.monthlyBudgetCredits ?? "",
+          ]),
+        ),
+      );
       if (invitationData) setInvitations(invitationData.invitations);
-      if (canvasPolicyData) setCanvasPolicy({ ...EMPTY_CANVAS_TOOL_POLICY, ...canvasPolicyData });
       if (noticeData) setNotifications(noticeData.notifications);
       setError("");
     } catch (e) {
-      setError(errorMessage(e));
+      if (!signal?.aborted) setError(errorMessage(e));
     }
   }, [teamId, section]);
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    setError("");
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
   useEffect(() => {
     let current = true;
     setPolicyBase(null);
     setPolicyError("");
     setPolicyConflict(false);
-    if (teamId && section === "policy") {
-      // 消费策略独立按需读取，其他面板的失败不能使空预算、空白名单成为可提交的草稿。
+    if (teamId && (section === "team" || section === "policy")) {
+      // 概览的预算与可用模型依赖消费策略，不能只在编辑页加载。
       void readPolicy(teamId).then((snapshot) => {
         if (current) {
           setPolicyBase(snapshot);
@@ -198,6 +186,43 @@ export function TenantPage({ section }: { section: string }) {
     }
     return () => { current = false; };
   }, [teamId, section, policyAttempt]);
+  useEffect(() => {
+    let current = true;
+    setCanvasPolicy(null);
+    setCanvasError("");
+    // 画布策略编辑器位于预算页，误绑到团队设置会令直达用户永远拿空草稿和版本 0 提交。
+    if (teamId && section === "policy") {
+      void api<CanvasToolPolicy>(`/teams/${teamId}/canvas-tool-policy`)
+        .then((snapshot) => { if (current) setCanvasPolicy(checkedCanvasPolicy(teamId, snapshot)); })
+        .catch((cause) => { if (current) setCanvasError(errorMessage(cause)); });
+    }
+    return () => { current = false; };
+  }, [teamId, section, canvasAttempt]);
+  const saveCanvasPolicy = async () => {
+    if (!canvasPolicy || busy) return;
+    setBusy(true);
+    try {
+      const saved = await api<CanvasToolPolicy>(`/teams/${teamId}/canvas-tool-policy`, {
+        method: "PUT",
+        headers: { "if-match": `"canvas-tool-${canvasPolicy.revision}"` },
+        body: JSON.stringify({
+          enabled: canvasPolicy.enabled,
+          allowedOperations: canvasPolicy.allowedOperations,
+          maxMediaQuoteMicroPerOperation: canvasPolicy.maxMediaQuoteMicroPerOperation,
+          maxMediaOperationsPerDay: canvasPolicy.maxMediaOperationsPerDay,
+          maxConcurrentMediaOperations: canvasPolicy.maxConcurrentMediaOperations,
+        }),
+      });
+      // 采用服务端递增后的版本，连续保存时不能继续使用上次的 If-Match。
+      setCanvasPolicy(checkedCanvasPolicy(teamId, saved));
+      setCanvasError("");
+      toastOk("门道协作策略已保存");
+    } catch (cause) {
+      setCanvasError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
   const savePolicy = async () => {
     if (!policyReady || busy || policyConflict) return;
     const changes = policyChanges(policyBase, policy);
@@ -254,6 +279,7 @@ export function TenantPage({ section }: { section: string }) {
         请联系团队管理员获取邀请链接。你仍可查看本人设备、修改个人资料。
       </Notice>
     );
+  const currentTeam = section === "policy" ? sessionTeam ?? team : team;
   const title =
     section === "members"
       ? "成员管理"
@@ -274,10 +300,10 @@ export function TenantPage({ section }: { section: string }) {
     <div className="organization-tenant-page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">团队工作台 / {team?.name ?? "加载中"}</p>
+          <p className="eyebrow">团队工作台 / {currentTeam?.name ?? "加载中"}</p>
           <PageTitle icon={titleIcon}>{title}</PageTitle>
         </div>
-        <span className="readout">仅当前团队 · {members.length} 位成员</span>
+        <span className="readout">仅当前团队{team ? ` · ${members.length} 位成员` : ""}</span>
       </header>
       {error ? (
         <Notice tone="stop" k="加载失败">
@@ -286,6 +312,9 @@ export function TenantPage({ section }: { section: string }) {
       ) : null}
       {section === "team" && team ? (
         <>
+          {policyError && <Notice tone="stop" k="消费策略">
+            {policyError} <button type="button" className="btn btn-ghost" onClick={() => setPolicyAttempt((value) => value + 1)}>重新读取策略</button>
+          </Notice>}
           {notifications.map((notice, index) => (
             <Notice
               key={`${notice.kind}:${index}`}
@@ -723,9 +752,9 @@ export function TenantPage({ section }: { section: string }) {
                 0
                 继承平台上限。实际取团队限制与平台上限中较小的非零值，无法放大平台上限；平台上限为不限时，可设置团队限制。
               </p>
-              {team ? (
+              {currentTeam ? (
                 <p className="readout">
-                  平台上限：{team.rpmLimit || "不限"} RPM · {team.tpmLimit || "不限"} TPM · {team.concurrencyLimit || "不限"} 并发
+                  平台上限：{currentTeam.rpmLimit || "不限"} RPM · {currentTeam.tpmLimit || "不限"} TPM · {currentTeam.concurrencyLimit || "不限"} 并发
                 </p>
               ) : null}
               <div className="tenant-rate-limits">
@@ -795,25 +824,15 @@ export function TenantPage({ section }: { section: string }) {
             <h2>门道自然语言画布协作策略</h2>
             <span className="readout">工具与单次报价限制已在服务端执行</span>
           </div>
+          {canvasError && <Notice tone="stop" k="画布策略">
+            {canvasError} <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setCanvasAttempt((value) => value + 1)}>重新读取画布策略</button>
+          </Notice>}
+          {!canvasPolicy ? (!canvasError && <div className="pane-b readout">正在读取画布策略…</div>) : (
           <form
             className="pane-b tenant-form"
             onSubmit={(event) => {
               event.preventDefault();
-              void run(
-                () =>
-                  api(`/teams/${teamId}/canvas-tool-policy`, {
-                    method: "PUT",
-                    headers: { "if-match": `"canvas-tool-${canvasPolicy.revision}"` },
-                    body: JSON.stringify({
-                      enabled: canvasPolicy.enabled,
-                      allowedOperations: canvasPolicy.allowedOperations,
-                      maxMediaQuoteMicroPerOperation: canvasPolicy.maxMediaQuoteMicroPerOperation,
-                      maxMediaOperationsPerDay: canvasPolicy.maxMediaOperationsPerDay,
-                      maxConcurrentMediaOperations: canvasPolicy.maxConcurrentMediaOperations,
-                    }),
-                  }),
-                "门道协作策略已保存",
-              );
+              void saveCanvasPolicy();
             }}
           >
             <p className="readout" role="status">
@@ -823,13 +842,14 @@ export function TenantPage({ section }: { section: string }) {
               <input
                 type="checkbox"
                 checked={canvasPolicy.enabled}
+                disabled={busy}
                 onChange={(event) =>
                   setCanvasPolicy({ ...canvasPolicy, enabled: event.target.checked })
                 }
               />
               允许门道使用自然语言操作画布
             </label>
-            <fieldset>
+            <fieldset disabled={busy}>
               <legend>允许的操作</legend>
               <p className="readout">服务端会复核自然语言工具触发的媒体生成；节点和连线操作由客户端 Host 校验。</p>
               <div className="model-checkboxes">
@@ -852,7 +872,7 @@ export function TenantPage({ section }: { section: string }) {
                 ))}
               </div>
             </fieldset>
-            <fieldset>
+            <fieldset disabled={busy}>
               <legend>确认与媒体上限</legend>
               <p className="readout">
                 结构修改和媒体生成始终需要用户确认，团队策略不能关闭。单次报价上限会在门道自然语言画布媒体入口执行；每日与并发上限尚未接入原子计数。
@@ -889,7 +909,7 @@ export function TenantPage({ section }: { section: string }) {
             <button className="btn" disabled={busy}>
               {busy ? "保存中…" : "保存门道画布策略"}
             </button>
-          </form>
+          </form>)}
         </section>
         </>
       ) : null}

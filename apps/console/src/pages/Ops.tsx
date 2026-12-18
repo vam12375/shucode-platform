@@ -1,5 +1,8 @@
 import { MICRO_CREDITS_PER_CREDIT } from "@shucode-platform/contracts/credits";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useAuth } from "../auth.js";
+import { GatewayMonitor } from "./GatewayMonitor.js";
+import { useOpsPolling } from "./useOpsPolling.js";
 import { Activity, ArrowDownRight, ArrowUpRight, Minus, RefreshCw, TriangleAlert } from "lucide-react";
 import { api, sharedGet } from "../api.js";
 import { MediaFailures } from "./MediaFailures.js";
@@ -196,55 +199,12 @@ function formatLatency(value: number | null): string {
   return value === null ? "—" : `${Math.round(value)} ms`;
 }
 
-// 自动刷新在上一轮结束后再计时。切换窗口或写入后主动刷新则撤销旧请求，避免旧结果覆盖新状态。
-function useOpsPolling(read: (signal: AbortSignal) => Promise<void>, delay: number) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const refresh = useRef<() => Promise<void>>(async () => {});
-  useEffect(() => {
-    let pending: AbortController | undefined;
-    let timer: number | undefined;
-    const run = async () => {
-      window.clearTimeout(timer);
-      pending?.abort();
-      const controller = new AbortController();
-      pending = controller;
-      setLoading(true);
-      try {
-        await read(controller.signal);
-        if (!controller.signal.aborted) setError(null);
-      } catch (cause) {
-        if (!controller.signal.aborted) {
-          controller.abort();
-          setError(cause instanceof Error ? cause.message : "加载失败");
-        }
-      } finally {
-        if (pending === controller) {
-          pending = undefined;
-          setLoading(false);
-          timer = window.setTimeout(() => { timer = undefined; poll(); }, delay);
-        }
-      }
-    };
-    const poll = () => {
-      if (!document.hidden && !pending && timer === undefined) void run();
-    };
-    refresh.current = run;
-    setError(null);
-    poll();
-    document.addEventListener("visibilitychange", poll);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", poll);
-      pending?.abort();
-      pending = undefined;
-      refresh.current = async () => {};
-    };
-  }, [read, delay]);
-  return { loading, error, refresh };
+export function OpsPage() {
+  const { canManagePlatform } = useAuth();
+  return canManagePlatform ? <RootOps /> : null;
 }
 
-export function OpsPage() {
+function RootOps() {
   const [hours, setHours] = useState("6");
   const [overview, setOverview] = useState<OpsOverview | null>(null);
   const [series, setSeries] = useState<OpsSeriesRow[]>([]);
@@ -443,7 +403,7 @@ export function OpsPage() {
         <div>
           <p className="eyebrow">Operations · {HOUR_OPTIONS.find((option) => option.value === hours)?.label}</p>
           <PageTitle icon={Activity}>运维大盘</PageTitle>
-          <p className="page-sub">5 分钟分桶 · 指标每 30 秒刷新 · 规则与供应商配置每 5 分钟刷新</p>
+          <p className="page-sub">网关每 2 秒刷新 · 趋势每 30 秒刷新 · 规则与供应商每 5 分钟刷新</p>
         </div>
         <div className="form-row" style={{ gap: 8 }}>
           <Select
@@ -465,6 +425,8 @@ export function OpsPage() {
           {error}
         </Notice>
       ) : null}
+
+      <GatewayMonitor />
 
       <section className="polar-ops-live-grid" aria-label="实时运维指标">
         <div className="ops-live-metric"><p className="stat-label">请求 / 5 分钟</p><p className="stat-value">{latest?.requests.toLocaleString("en-US") ?? "—"}</p><div className="polar-ops-kpi-row">{change(latest?.requests, previousHour?.requests)}<PolarSparkline values={series.map((row) => row.requests)} width={120} area /></div></div>
