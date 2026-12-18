@@ -430,7 +430,7 @@ export function ModelsPage() {
             <input className="input" type="search" value={query} aria-label="筛选模型清单"
               placeholder="按名称或模型 ID 查找" onChange={event => setQuery(event.target.value)} />
             <span className="readout">
-              剪辑 Agent 需要文字输入输出和原生工具调用。请在团队消费策略中核对白名单。
+              MG 创作与剪辑 Agent 共用文字模型。请核对原生工具调用能力、上游路由和团队白名单。
             </span>
           </div>
           <div className="model-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(460px, 100%), 1fr))" }}>
@@ -547,7 +547,7 @@ export function ModelsPage() {
                     </button>
                   </div>
                   <div className="model-card-row agent-capabilities">
-                    <strong>剪辑 Agent</strong>
+                    <strong>MG 创作与剪辑 Agent</strong>
                     <Chip tone={draft.enabled && editor?.tools ? "ok" : "mute"}>
                       {!draft.enabled ? "模型已停用" : !editor ? "待核对官方规则" :
                         editor.tools ? "支持原生工具调用" : "缺少原生工具调用"}

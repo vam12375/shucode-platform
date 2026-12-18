@@ -174,7 +174,7 @@ test("disabling reasoning omits the option so official rules stay inherited", as
 test("剪辑能力预览随当前工具开关和思考档位变化，查看不会保存", async () => {
   const ui = await mount();
   let tree = ui.render();
-  assert.match(text(tree), /剪辑 Agent/);
+  assert.match(text(tree), /MG 创作与剪辑 Agent/);
   assert.match(text(tree), /可指定低 \/ 高/);
   byText(tree, "高 · high").props.onClick();
   tree = ui.render();

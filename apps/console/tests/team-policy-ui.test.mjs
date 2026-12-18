@@ -187,7 +187,10 @@ test("白名单按 ID 筛选，勾选剪辑模型保留筛选外的原授权，�
   assert.deepEqual(writes, [{expectedRevision:3,allowedModelIds:["paid-model","editor-model"]}]);
 });
 
-test("剪辑筛选只列服务端已确认的模型，授权计数随草稿更新，空白名单仍表示允许全部", async () => {
+const text = node => !node ? "" : Array.isArray(node) ? node.map(text).join("") :
+  typeof node === "object" ? text(node.props?.children) : String(node);
+
+test("MG 创作与剪辑共用团队授权，空白名单允许全部，筛选显示服务端确认的候选", async () => {
   const ui = mount(async (path) => {
     if (path !== "/teams/a/policy") throw new Error("unavailable");
     return { ...snapshot, availableModels: [
@@ -198,17 +201,54 @@ test("剪辑筛选只列服务端已确认的模型，授权计数随草稿更�
   });
   ui.render();
   let tree = await ui.settle();
-  const text = node => !node ? "" : Array.isArray(node) ? node.map(text).join("") :
-    typeof node === "object" ? text(node.props?.children) : String(node);
   assert.match(text(tree), /缺少原生工具调用/);
   assert.match(text(tree), /思考强度 · 低 \/ 中/);
-  assert.match(text(tree), /剪辑 Agent 授权 0 \/ 1/);
+  assert.match(text(tree), /MG 创作与剪辑 Agent 授权 0 \/ 1/);
+  assert.match(text(tree), /待勾选/);
+  assert.match(text(tree), /请勾选.*保存/);
   nodes(tree, "input").find(el=>el.props.checked).props.onChange({target:{checked:false}});
   tree = ui.render();
-  assert.match(text(tree), /剪辑 Agent 授权 1 \/ 1/);
+  assert.match(text(tree), /MG 创作与剪辑 Agent 授权 1 \/ 1/);
+  assert.doesNotMatch(text(tree), /待勾选|请勾选/);
   assert.match(text(tree), /保存后团队将能使用全部/);
-  button(tree,"仅看剪辑可用").props.onClick();
+  button(tree,"仅看支持的模型").props.onClick();
   tree = ui.render();
   assert.equal(nodes(tree,"input").filter(el=>el.props.type==="checkbox").length,1);
   assert.match(text(tree),/文字/);
+});
+
+test("区分候选能力不足和白名单未授权，保留配置排查提示", async () => {
+  const ui = mount(async path => {
+    if (path !== "/teams/a/policy") throw new Error("unavailable");
+    return { ...snapshot, availableModels: [
+      {modelId:"paid-model", displayName:"甲", editing:{available:false,reasoningLevels:[],unavailableReason:"model_config_invalid"}},
+      {modelId:"offline", displayName:"乙", editing:{available:false,reasoningLevels:["high"],unavailableReason:"upstream_unavailable"}},
+    ] };
+  });
+  ui.render();
+  const tree = await ui.settle();
+  assert.match(text(tree), /请联系平台管理员/);
+  assert.match(text(tree), /文字输入输出和思考档位/);
+  assert.match(text(tree), /供应商和路由/);
+  assert.doesNotMatch(text(tree), /请勾选|思考强度 · 高/);
+  assert.ok(button(tree, "仅看支持的模型").props.disabled);
+});
+
+test("旧目录和媒体不推断能力，支持工具但无公开档位时跟随模型", async () => {
+  for (const editing of [undefined, {available:true, reasoningLevels:[]}]) {
+    const ui = mount(async path => {
+      if (path !== "/teams/a/policy") throw new Error("unavailable");
+      return { ...snapshot, availableModels: [
+        {modelId:"paid-model", displayName:"甲", editing}, {modelId:"image",displayName:"媒体"},
+      ] };
+    });
+    ui.render();
+    const tree = await ui.settle();
+    if (editing) {
+      assert.match(text(tree), /思考强度跟随模型/);
+      assert.match(text(tree), /MG 创作与剪辑 Agent 授权 1 \/ 1/);
+    } else {
+      assert.doesNotMatch(text(tree), /请联系平台管理员|Agent 授权|思考强度/);
+    }
+  }
 });

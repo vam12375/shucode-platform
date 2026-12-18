@@ -36,18 +36,21 @@ interface Model {
     unavailableReason?: "tool_call_required" | "model_config_invalid" | "upstream_unavailable";
   };
 }
-function editingModelLabel(editing: NonNullable<Model["editing"]>): string {
+function editingModelSummary(editing: NonNullable<Model["editing"]>, allowed: boolean) {
   if (!editing.available) {
     switch (editing.unavailableReason) {
-      case "tool_call_required": return "缺少原生工具调用";
-      case "model_config_invalid": return "模型配置无效";
-      case "upstream_unavailable": return "上游不可用";
-      default: return "剪辑不可用";
+      case "tool_call_required": return { label: "缺少原生工具调用", detail: "请选择支持工具调用的文字模型" };
+      case "model_config_invalid": return { label: "模型配置无效", detail: "核对文字输入输出和思考档位、输出限制" };
+      case "upstream_unavailable": return { label: "上游不可用", detail: "检查供应商和路由是否启用、协议是否匹配" };
+      default: return { label: "Agent 不可用", detail: "请核对模型能力" };
     }
   }
   const names = { low: "低", medium: "中", high: "高" };
   const levels = editing.reasoningLevels.map((level) => names[level]).filter(Boolean);
-  return levels.length ? `思考强度 · ${levels.join(" / ")}` : "思考强度跟随模型";
+  return {
+    label: allowed ? "Agent 可用" : "支持 Agent · 待勾选",
+    detail: levels.length ? `思考强度 · ${levels.join(" / ")}` : "思考强度跟随模型",
+  };
 }
 
 interface Policy {
@@ -135,11 +138,13 @@ export function TenantPage({ section }: { section: string }) {
   const policyReady = policyBase !== null && policyBase.teamId === teamId;
   const models = policyReady ? policyBase.availableModels : [];
   const modelFilter = modelQuery.trim().toLowerCase();
+  const hasEditingInfo = models.some(model => model.editing);
   const editingModels = models.filter(model => model.editing?.available);
-  const allowedEditing = editingModels.filter(model =>
-    !policy.allowedModelIds.length || policy.allowedModelIds.includes(model.modelId),
-  ).length;
-  const visibleModels = (editingOnly ? editingModels : models).filter(model =>
+  const allowed = (model: Model) => !policy.allowedModelIds.length || policy.allowedModelIds.includes(model.modelId);
+  const allowedEditing = editingModels.filter(allowed).length;
+  // 切换团队后若没有候选，保留完整清单和排查提示，避免空筛选遮住不可用原因。
+  const filterEditing = editingOnly && editingModels.length > 0;
+  const visibleModels = (filterEditing ? editingModels : models).filter(model =>
     [model.modelId, model.displayName].some(value => value.toLowerCase().includes(modelFilter)),
   );
   const [canvasSnapshot, setCanvasPolicy] = useState<CanvasToolPolicy | null>(null);
@@ -821,11 +826,12 @@ export function TenantPage({ section }: { section: string }) {
                 <input className="input" type="search" value={modelQuery} aria-label="筛选白名单"
                   placeholder="按名称或模型 ID 查找" onChange={event => setModelQuery(event.target.value)}
                   onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
-                {models.some(model => model.editing) && <>
-                  <button type="button" className={editingOnly ? "btn btn-sm" : "btn btn-ghost btn-sm"}
-                    aria-pressed={editingOnly} onClick={() => setEditingOnly(!editingOnly)}>仅看剪辑可用</button>
+                {hasEditingInfo && <>
+                  <button type="button" className={filterEditing ? "btn btn-sm" : "btn btn-ghost btn-sm"}
+                    disabled={!editingModels.length} aria-pressed={filterEditing}
+                    onClick={() => setEditingOnly(!filterEditing)}>仅看支持的模型</button>
                   <Chip tone={allowedEditing ? "ok" : "mute"}>
-                    {`剪辑 Agent 授权 ${allowedEditing} / ${editingModels.length}`}
+                    {`MG 创作与剪辑 Agent 授权 ${allowedEditing} / ${editingModels.length}`}
                   </Chip>
                 </>}
                 <Chip tone={policy.allowedModelIds.length ? "ok" : "mute"}>
@@ -835,15 +841,23 @@ export function TenantPage({ section }: { section: string }) {
                 </Chip>
               </div>
               <p className="readout">
-                未勾选时允许全部开放模型，勾选后仅允许所选模型。剪辑 Agent 需授权支持原生工具调用的文字模型。
+                未勾选时允许全部开放模型，勾选后仅允许所选模型。MG 创作与剪辑共用支持原生工具调用的文字模型。
                 {canManagePlatform && <a href="#/models">查看模型目录</a>}
               </p>
+              {hasEditingInfo && !allowedEditing && (
+                <Notice k="MG 创作与剪辑暂不可用">
+                  {editingModels.length
+                    ? "请勾选至少一个支持 Agent 的模型并保存消费策略。"
+                    : "当前没有支持 Agent 的模型，请联系平台管理员核对模型能力和上游路由。"}
+                </Notice>
+              )}
               {!policy.allowedModelIds.length && policyBase.allowedModelIds.length > 0 &&
                 <Notice k="授权范围扩大">保存后团队将能使用全部开放模型。</Notice>}
               <div className="agent-policy-models">
                 {!visibleModels.length && <span className="readout">没有匹配的模型</span>}
-                {visibleModels.map((model) => (
-                  <label key={model.modelId}>
+                {visibleModels.map((model) => {
+                  const summary = model.editing && editingModelSummary(model.editing, allowed(model));
+                  return <label key={model.modelId}>
                     <input
                       type="checkbox"
                       checked={policy.allowedModelIds.includes(model.modelId)}
@@ -861,15 +875,13 @@ export function TenantPage({ section }: { section: string }) {
                     <span>
                       <strong>{model.displayName || model.modelId}</strong>
                       {model.displayName !== model.modelId && <small>{model.modelId}</small>}
-                      {model.editing && <span className="agent-policy-detail">
-                        <Chip tone={model.editing.available ? "ok" : "mute"}>
-                          {model.editing.available ? "剪辑可用" : editingModelLabel(model.editing)}
-                        </Chip>
-                        {model.editing.available && <small>{editingModelLabel(model.editing)}</small>}
+                      {summary && <span className="agent-policy-detail">
+                        <Chip tone={model.editing?.available && allowed(model) ? "ok" : "mute"}>{summary.label}</Chip>
+                        <small>{summary.detail}</small>
                       </span>}
                     </span>
-                  </label>
-                ))}
+                  </label>;
+                })}
               </div>
             </fieldset>
             {policyConflict && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void refreshPolicyDraft()}>读取最新版并保留本地修改</button>}

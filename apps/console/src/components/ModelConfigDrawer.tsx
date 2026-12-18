@@ -277,14 +277,15 @@ export function ModelConfigDrawer({
 
           <section className="drawer-sec">
             <div className="form-row">
-              <h4 className="drawer-sec-title">剪辑 Agent</h4>
+              <h4 className="drawer-sec-title">MG 创作与剪辑 Agent</h4>
               <Chip tone={editor?.tools ? "ok" : "mute"}>
                 {!editor ? "待核对" : editor.tools ? "支持原生工具调用" : "缺少原生工具调用"}
               </Chip>
             </div>
             <p className="readout config-hint">
               {editor?.tools && (editor.levels ? `思考强度可指定${editor.levels}。` : "思考强度跟随模型。")}
-              纯文本模型可用，无需视觉能力或高思考强度。请核实上游原生支持工具调用，并在团队消费策略中确认授权。
+              两种用途共用文字模型。请核实上游支持原生工具调用，并在团队消费策略中确认授权。
+              仅展示模型支持的低、中、高档位。纯文本模型可用。
             </p>
           </section>
 
