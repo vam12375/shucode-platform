@@ -164,3 +164,51 @@ test("team overview reads budgets, while team settings does not fetch either pol
   assert.equal(values[1], "20 credit");
   assert.equal(values[2][0], 1);
 });
+
+test("白名单按 ID 筛选，勾选剪辑模型保留筛选外的原授权，只提交原有白名单字段", async () => {
+  const writes = [];
+  const ui = mount(async (path, options) => {
+    if (path !== "/teams/a/policy") throw new Error("unavailable");
+    if (options?.method === "PUT") writes.push(JSON.parse(options.body));
+    return { ...snapshot, availableModels: [
+      { modelId: "paid-model", displayName: "原模型" },
+      { modelId: "editor-model", displayName: "文字模型" },
+    ] };
+  });
+  ui.render();
+  const tree = await ui.settle();
+  const search = nodes(tree,"input").find(el => el.props.type==="search");
+  search.props.onChange({target:{value:"EDITOR"}});
+  const options = nodes(ui.render(),"input").filter(el => el.props.type==="checkbox");
+  assert.equal(options.length,1);
+  options[0].props.onChange({target:{checked:true}});
+  submit(ui.render());
+  await ui.settle();
+  assert.deepEqual(writes, [{expectedRevision:3,allowedModelIds:["paid-model","editor-model"]}]);
+});
+
+test("剪辑筛选只列服务端已确认的模型，授权计数随草稿更新，空白名单仍表示允许全部", async () => {
+  const ui = mount(async (path) => {
+    if (path !== "/teams/a/policy") throw new Error("unavailable");
+    return { ...snapshot, availableModels: [
+      {modelId:"paid-model",displayName:"普通模型",editing:{available:false,reasoningLevels:[],unavailableReason:"tool_call_required"}},
+      {modelId:"editor",displayName:"文字",editing:{available:true,reasoningLevels:["low","medium"]}},
+      {modelId:"image",displayName:"媒体"},
+    ] };
+  });
+  ui.render();
+  let tree = await ui.settle();
+  const text = node => !node ? "" : Array.isArray(node) ? node.map(text).join("") :
+    typeof node === "object" ? text(node.props?.children) : String(node);
+  assert.match(text(tree), /缺少原生工具调用/);
+  assert.match(text(tree), /思考强度 · 低 \/ 中/);
+  assert.match(text(tree), /剪辑 Agent 授权 0 \/ 1/);
+  nodes(tree, "input").find(el=>el.props.checked).props.onChange({target:{checked:false}});
+  tree = ui.render();
+  assert.match(text(tree), /剪辑 Agent 授权 1 \/ 1/);
+  assert.match(text(tree), /保存后团队将能使用全部/);
+  button(tree,"仅看剪辑可用").props.onClick();
+  tree = ui.render();
+  assert.equal(nodes(tree,"input").filter(el=>el.props.type==="checkbox").length,1);
+  assert.match(text(tree),/文字/);
+});

@@ -30,7 +30,26 @@ interface Invitation {
 interface Model {
   modelId: string;
   displayName: string;
+  editing?: {
+    available: boolean;
+    reasoningLevels: Array<"low" | "medium" | "high">;
+    unavailableReason?: "tool_call_required" | "model_config_invalid" | "upstream_unavailable";
+  };
 }
+function editingModelLabel(editing: NonNullable<Model["editing"]>): string {
+  if (!editing.available) {
+    switch (editing.unavailableReason) {
+      case "tool_call_required": return "缺少原生工具调用";
+      case "model_config_invalid": return "模型配置无效";
+      case "upstream_unavailable": return "上游不可用";
+      default: return "剪辑不可用";
+    }
+  }
+  const names = { low: "低", medium: "中", high: "高" };
+  const levels = editing.reasoningLevels.map((level) => names[level]).filter(Boolean);
+  return levels.length ? `思考强度 · ${levels.join(" / ")}` : "思考强度跟随模型";
+}
+
 interface Policy {
   dailyBudgetCredits: string;
   monthlyBudgetCredits: string;
@@ -106,6 +125,8 @@ export function TenantPage({ section }: { section: string }) {
   const [team, setTeam] = useState<ConsoleTeam | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [editingOnly, setEditingOnly] = useState(false);
+  const [modelQuery, setModelQuery] = useState("");
   const [policy, setPolicy] = useState<Policy>(EMPTY_POLICY);
   const [policyBase, setPolicyBase] = useState<PolicySnapshot | null>(null);
   const [policyError, setPolicyError] = useState("");
@@ -113,6 +134,14 @@ export function TenantPage({ section }: { section: string }) {
   const [policyAttempt, setPolicyAttempt] = useState(0);
   const policyReady = policyBase !== null && policyBase.teamId === teamId;
   const models = policyReady ? policyBase.availableModels : [];
+  const modelFilter = modelQuery.trim().toLowerCase();
+  const editingModels = models.filter(model => model.editing?.available);
+  const allowedEditing = editingModels.filter(model =>
+    !policy.allowedModelIds.length || policy.allowedModelIds.includes(model.modelId),
+  ).length;
+  const visibleModels = (editingOnly ? editingModels : models).filter(model =>
+    [model.modelId, model.displayName].some(value => value.toLowerCase().includes(modelFilter)),
+  );
   const [canvasSnapshot, setCanvasPolicy] = useState<CanvasToolPolicy | null>(null);
   const canvasPolicy = canvasSnapshot?.teamId === teamId ? canvasSnapshot : null;
   const [canvasError, setCanvasError] = useState("");
@@ -788,11 +817,32 @@ export function TenantPage({ section }: { section: string }) {
             </fieldset>
             <fieldset disabled={busy}>
               <legend>模型白名单</legend>
+              <div className="agent-policy-bar">
+                <input className="input" type="search" value={modelQuery} aria-label="筛选白名单"
+                  placeholder="按名称或模型 ID 查找" onChange={event => setModelQuery(event.target.value)}
+                  onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
+                {models.some(model => model.editing) && <>
+                  <button type="button" className={editingOnly ? "btn btn-sm" : "btn btn-ghost btn-sm"}
+                    aria-pressed={editingOnly} onClick={() => setEditingOnly(!editingOnly)}>仅看剪辑可用</button>
+                  <Chip tone={allowedEditing ? "ok" : "mute"}>
+                    {`剪辑 Agent 授权 ${allowedEditing} / ${editingModels.length}`}
+                  </Chip>
+                </>}
+                <Chip tone={policy.allowedModelIds.length ? "ok" : "mute"}>
+                  {policy.allowedModelIds.length
+                    ? `仅允许已选 ${policy.allowedModelIds.length} 项`
+                    : "允许全部开放模型"}
+                </Chip>
+              </div>
               <p className="readout">
-                未勾选模型时允许所有平台开放模型；勾选后仅允许所选模型。
+                未勾选时允许全部开放模型，勾选后仅允许所选模型。剪辑 Agent 需授权支持原生工具调用的文字模型。
+                {canManagePlatform && <a href="#/models">查看模型目录</a>}
               </p>
-              <div className="model-checkboxes">
-                {models.map((model) => (
+              {!policy.allowedModelIds.length && policyBase.allowedModelIds.length > 0 &&
+                <Notice k="授权范围扩大">保存后团队将能使用全部开放模型。</Notice>}
+              <div className="agent-policy-models">
+                {!visibleModels.length && <span className="readout">没有匹配的模型</span>}
+                {visibleModels.map((model) => (
                   <label key={model.modelId}>
                     <input
                       type="checkbox"
@@ -808,7 +858,16 @@ export function TenantPage({ section }: { section: string }) {
                         })
                       }
                     />
-                    {model.displayName || model.modelId}
+                    <span>
+                      <strong>{model.displayName || model.modelId}</strong>
+                      {model.displayName !== model.modelId && <small>{model.modelId}</small>}
+                      {model.editing && <span className="agent-policy-detail">
+                        <Chip tone={model.editing.available ? "ok" : "mute"}>
+                          {model.editing.available ? "剪辑可用" : editingModelLabel(model.editing)}
+                        </Chip>
+                        {model.editing.available && <small>{editingModelLabel(model.editing)}</small>}
+                      </span>}
+                    </span>
                   </label>
                 ))}
               </div>

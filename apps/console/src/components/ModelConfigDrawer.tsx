@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import {
   REASONING_LEVEL_PRESETS,
   configFromFields,
+  editingAgentPreview,
   fieldsFromConfig,
   reasoningConfigError,
   reasoningLevelLabel,
@@ -14,7 +15,7 @@ import {
   type ModelConfigTarget,
 } from "../model-config.js";
 import { toastErr, toastOk } from "./Feedback.js";
-import { Notice } from "./StatusChip.js";
+import { Chip, Notice } from "./StatusChip.js";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败";
@@ -46,7 +47,7 @@ const INPUT_OPTIONS: Array<{ key: BooleanFieldKey; label: string }> = [
 ];
 
 const CAPABILITY_OPTIONS: Array<{ key: BooleanFieldKey; label: string }> = [
-  { key: "supportsToolCall", label: "工具调用" },
+  { key: "supportsToolCall", label: "原生工具调用" },
   { key: "supportsJsonSchemaOutput", label: "结构化输出" },
   { key: "supportsNativeWebSearch", label: "原生联网搜索" },
   { key: "supportsMidConversationSystem", label: "对话中系统消息" },
@@ -191,6 +192,8 @@ export function ModelConfigDrawer({
   };
 
   const readOnly = mode === "recommended";
+  const official = analysis?.complete ? analysis.config : undefined;
+  const editor = editingAgentPreview(readOnly ? official : configFromFields(fields), official);
   const analysisLabel = analysis
     ? analysis.complete
       ? `已匹配 ${analysis.matchedRules} 条官方规则${analysis.releaseRevision ? ` · Release r${analysis.releaseRevision}` : ""}`
@@ -270,6 +273,19 @@ export function ModelConfigDrawer({
                 {analysisError}
               </Notice>
             ) : null}
+          </section>
+
+          <section className="drawer-sec">
+            <div className="form-row">
+              <h4 className="drawer-sec-title">剪辑 Agent</h4>
+              <Chip tone={editor?.tools ? "ok" : "mute"}>
+                {!editor ? "待核对" : editor.tools ? "支持原生工具调用" : "缺少原生工具调用"}
+              </Chip>
+            </div>
+            <p className="readout config-hint">
+              {editor?.tools && (editor.levels ? `思考强度可指定${editor.levels}。` : "思考强度跟随模型。")}
+              纯文本模型可用，无需视觉能力或高思考强度。请核实上游原生支持工具调用，并在团队消费策略中确认授权。
+            </p>
           </section>
 
           <section className="drawer-sec">

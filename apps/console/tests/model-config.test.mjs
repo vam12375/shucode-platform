@@ -80,3 +80,16 @@ test("summary uses the configured order and translates known levels only", () =>
   );
   assert.equal(modelConfig.reasoningSummaryText({ ...config, optionSpecs: { maxOutputTokens: { max: 1 } } }), "");
 });
+
+test("剪辑 Agent 允许纯文本工具模型，强度只取低中高，不把额外档位折算成高", () => {
+  const plain = structuredClone(config);
+  plain.properties.inputFormat.supportsImage = false;
+  plain.optionSpecs.reasoningLevel.values = ["medium", "low", "max", "xhigh"];
+  assert.deepEqual(modelConfig.editingAgentPreview(plain), { tools: true, levels: "低 / 中" });
+  delete plain.optionSpecs.reasoningLevel;
+  assert.deepEqual(modelConfig.editingAgentPreview(plain), { tools: true, levels: "" });
+  assert.equal(modelConfig.editingAgentPreview(plain, config).levels, "低 / 高");
+  plain.properties.supportsToolCall = false;
+  assert.equal(modelConfig.editingAgentPreview(plain).tools, false);
+  assert.equal(modelConfig.editingAgentPreview(undefined), undefined);
+});

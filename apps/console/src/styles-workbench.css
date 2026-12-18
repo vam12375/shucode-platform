@@ -2040,3 +2040,52 @@ display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-t
 /* 窄屏也保留粘底保存入口，避免长模型表单把保存操作推到当前视口之外。 */
 @media(max-width:640px) { .media-save-bar { position: sticky; bottom: 8px; margin-top: 12px; } }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+
+.agent-policy-bar,
+.agent-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.agent-policy-bar { margin: 6px 0 14px; }
+.agent-policy-bar .input { max-width: min(290px, 100%); }
+.agent-capabilities {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+  margin-top: auto;
+  font-size: 13px;
+}
+.agent-policy-bar .readout,
+.agent-capabilities .readout { margin: 0; }
+.agent-policy-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(245px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.agent-policy-models label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  cursor: pointer;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.agent-policy-models label:has(input:checked) { border-color: var(--amber); }
+.agent-policy-models small {
+  display: block;
+  color: var(--ink-soft);
+  font: 12px/1.5 var(--font-mono);
+}
+.agent-policy-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 6px;
+  gap: 4px 8px;
+}

@@ -6,13 +6,14 @@ import { EditableCell } from "../components/EditableCell.js";
 import { Glyph, PageTitle } from "../components/Icon.js";
 import { ModelConfigDrawer } from "../components/ModelConfigDrawer.js";
 import {
+  editingAgentPreview,
   reasoningSummaryText,
   type ModelCapabilityConfig,
   type ModelConfigMode,
   type ModelConfigTarget,
 } from "../model-config.js";
 import { Select } from "../components/Select.js";
-import { Notice } from "../components/StatusChip.js";
+import { Chip, Notice } from "../components/StatusChip.js";
 import { ModelRoutePool } from "../components/ModelRoutePool.js";
 
 interface ModelRow {
@@ -102,6 +103,7 @@ export function ModelsPage() {
   const [drafts, setDrafts] = useState<Record<string, DraftState>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
   const [newModelId, setNewModelId] = useState("");
   // 从上游导入：选供应商 → 拉取模型列表 → 勾选 → 批量建档。
   const [importProviderId, setImportProviderId] = useState("");
@@ -297,6 +299,10 @@ export function ModelsPage() {
     }
   };
 
+  const filter = query.trim().toLowerCase();
+  const visibleModels = models.filter(model =>
+    [model.modelId, model.displayName].some(value => value.toLowerCase().includes(filter)),
+  );
   return (
     <div>
       <header className="page-head">
@@ -420,10 +426,18 @@ export function ModelsPage() {
           <span className="readout">{models.length} 个 · 保存后随下一轮配置下发</span>
         </div>
         <div className="pane-b">
+          <div className="agent-policy-bar">
+            <input className="input" type="search" value={query} aria-label="筛选模型清单"
+              placeholder="按名称或模型 ID 查找" onChange={event => setQuery(event.target.value)} />
+            <span className="readout">
+              剪辑 Agent 需要文字输入输出和原生工具调用。请在团队消费策略中核对白名单。
+            </span>
+          </div>
           <div className="model-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(460px, 100%), 1fr))" }}>
-            {models.map((model) => {
+            {visibleModels.map((model) => {
               const draft = drafts[model.modelId] ?? toDraft(model);
               const cost = pricingMap.get(model.modelId);
+              const editor = editingAgentPreview(model.configMode === "manual" ? model.config : null);
               return (
                 <article
                   key={model.modelId}
@@ -532,9 +546,21 @@ export function ModelsPage() {
                       编辑模型配置
                     </button>
                   </div>
+                  <div className="model-card-row agent-capabilities">
+                    <strong>剪辑 Agent</strong>
+                    <Chip tone={draft.enabled && editor?.tools ? "ok" : "mute"}>
+                      {!draft.enabled ? "模型已停用" : !editor ? "待核对官方规则" :
+                        editor.tools ? "支持原生工具调用" : "缺少原生工具调用"}
+                    </Chip>
+                    <span className="readout">
+                      {!editor ? "编辑模型配置可查看" : editor.tools &&
+                        (editor.levels ? `思考强度 · ${editor.levels}` : "思考强度跟随模型")}
+                    </span>
+                  </div>
                 </article>
               );
             })}
+            {models.length > 0 && visibleModels.length === 0 && <p className="readout">没有匹配的模型</p>}
             {models.length === 0 ? (
               <div className="readout">还没有模型，先添加一个或从上方「从上游导入」批量建档。</div>
             ) : null}

@@ -184,3 +184,20 @@ export function reasoningSummaryText(config?: ModelCapabilityConfig | null): str
   if (!reasoning || reasoning.values.length === 0) return "";
   return reasoning.values.map(reasoningLevelLabel).join(" / ");
 }
+
+/** 剪辑只公开三档。更高或开关型档位不能替代 high。 */
+export function editingAgentPreview(
+  config?: ModelCapabilityConfig | null,
+  inherited?: ModelCapabilityConfig | null,
+) {
+  if (!config) return;
+  const { properties, optionSpecs } = config;
+  const spec = optionSpecs.reasoningLevel ?? inherited?.optionSpecs.reasoningLevel;
+  const levels = ["low", "medium", "high"]
+    .filter((level) => spec?.values.includes(level))
+    .map(reasoningLevelLabel).join(" / ");
+  return {
+    tools: properties.supportsToolCall && properties.inputFormat.supportsText && properties.outputFormat.supportsText,
+    levels,
+  };
+}

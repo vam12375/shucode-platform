@@ -170,3 +170,16 @@ test("disabling reasoning omits the option so official rules stay inherited", as
   const body = JSON.parse(saveCall.init.body);
   assert.equal("reasoningLevel" in body.config.optionSpecs, false);
 });
+
+test("剪辑能力预览随当前工具开关和思考档位变化，查看不会保存", async () => {
+  const ui = await mount();
+  let tree = ui.render();
+  assert.match(text(tree), /剪辑 Agent/);
+  assert.match(text(tree), /可指定低 \/ 高/);
+  byText(tree, "高 · high").props.onClick();
+  tree = ui.render();
+  assert.match(text(tree), /可指定低。/);
+  byText(tree, "原生工具调用").props.onClick();
+  assert.match(text(ui.render()), /缺少原生工具调用/);
+  assert.equal(ui.calls.filter(call => call.path.endsWith("/config")).length, 0);
+});
