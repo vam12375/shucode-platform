@@ -43,7 +43,7 @@ RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
  && go build -trimpath -ldflags "-s -w" -o /out/seed ./cmd/seed
 
 # 极简基础运行时：仅供 gateway / tools 使用，不携带 ffmpeg 与大体积 CJK 字体包。
-FROM alpine:3.21@sha256:ce64758a109eb420d874a118f87920e625e12d3634e03b4a5573fd9f6e5d3507 AS runtime-base
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime-base
 RUN apk add --no-cache ca-certificates curl \
  && addgroup -S app \
  && adduser -S -G app app \
