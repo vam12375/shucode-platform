@@ -42,17 +42,16 @@ func (s *PostgresStore) beginTeamAssetActor(ctx context.Context, teamID, actorID
 		return nil, "", "", err
 	}
 	fail := func(err error) (pgx.Tx, TeamMemberRole, string, error) { _ = tx.Rollback(ctx); return nil, "", "", err }
-	exists, err := lockTeam(ctx, tx, teamID)
+	_, err = lockTeamAssetQuota(ctx, tx, teamID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fail(ErrTeamAssetForbidden)
+	}
 	if err != nil {
 		return fail(err)
 	}
-	if !exists {
-		return fail(ErrTeamAssetForbidden)
-	}
-	// 权限在团队锁内重读；角色变更/停用同样持有团队锁，不能沿用路由层旧快照。
 	var role TeamMemberRole
 	var name string
-	err = tx.QueryRow(ctx, `SELECT m.role,u.display_name FROM team_members m JOIN users u ON u.id=m.user_id JOIN teams t ON t.id=m.team_id WHERE m.team_id=$1::uuid AND m.user_id=$2::uuid AND m.disabled_at IS NULL AND u.disabled_at IS NULL AND t.disabled_at IS NULL`, teamID, actorID).Scan(&role, &name)
+	err = tx.QueryRow(ctx, `SELECT m.role,u.display_name FROM team_members m JOIN users u ON u.id=m.user_id JOIN teams t ON t.id=m.team_id WHERE m.team_id=$1::uuid AND m.user_id=$2::uuid AND m.disabled_at IS NULL AND u.disabled_at IS NULL AND t.disabled_at IS NULL FOR SHARE OF m,u`, teamID, actorID).Scan(&role, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fail(ErrTeamAssetForbidden)
 	}
@@ -252,7 +251,7 @@ func (s *PostgresStore) ReviewTeamAssetDeletion(ctx context.Context, teamID, act
 		if tag.RowsAffected() != 1 {
 			return TeamAssetDeletionRecord{}, ErrTeamAssetConflict
 		}
-		tag, err = tx.Exec(ctx, `UPDATE teams SET team_asset_used_bytes=team_asset_used_bytes-$2, team_asset_revision=team_asset_revision+1 WHERE id=$1::uuid AND team_asset_used_bytes >= $2`, teamID, r.Size)
+		tag, err = tx.Exec(ctx, `UPDATE team_asset_quotas SET used_bytes=used_bytes-$2, revision=revision+1 WHERE team_id=$1::uuid AND used_bytes >= $2`, teamID, r.Size)
 		if err != nil {
 			return TeamAssetDeletionRecord{}, err
 		}

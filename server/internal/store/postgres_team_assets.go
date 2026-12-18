@@ -24,6 +24,18 @@ func scanTeamAsset(row pgx.Row) (*TeamAssetRecord, error) {
 	return &record, nil
 }
 
+// 素材写入先拿团队键共享锁，再锁配额行。键共享允许计费更新余额，
+// 同时和团队停用、删除以及成员管理的 FOR UPDATE 保持互斥。
+func lockTeamAssetQuota(ctx context.Context, tx pgx.Tx, teamID string) (int64, error) {
+	var used int64
+	err := tx.QueryRow(ctx, `WITH target AS MATERIALIZED (
+		SELECT id FROM teams WHERE id=$1::uuid FOR KEY SHARE
+	)
+	SELECT q.used_bytes FROM target JOIN team_asset_quotas q ON q.team_id=target.id
+	FOR UPDATE OF q`, teamID).Scan(&used)
+	return used, err
+}
+
 func (s *PostgresStore) CommitTeamAsset(ctx context.Context, teamID string, record TeamAssetRecord, limitBytes int64) (TeamAssetRecord, bool, error) {
 	return s.commitTeamAsset(ctx, teamID, record, limitBytes, false)
 }
@@ -42,9 +54,8 @@ func (s *PostgresStore) commitTeamAsset(ctx context.Context, teamID string, reco
 	}
 	defer tx.Rollback(ctx)
 
-	var lockedTeamID string
-	var used int64
-	if err := tx.QueryRow(ctx, `SELECT id::text, team_asset_used_bytes FROM teams WHERE id=$1::uuid FOR UPDATE`, teamID).Scan(&lockedTeamID, &used); err != nil {
+	used, err := lockTeamAssetQuota(ctx, tx, teamID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TeamAssetRecord{}, false, ErrTeamAssetTeamNotFound
 		}
@@ -102,7 +113,7 @@ func (s *PostgresStore) commitTeamAsset(ctx context.Context, teamID string, reco
 	if err != nil {
 		return TeamAssetRecord{}, false, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE teams SET team_asset_used_bytes=$2, team_asset_revision=team_asset_revision+1 WHERE id=$1::uuid`, teamID, used+record.Size); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE team_asset_quotas SET used_bytes=$2, revision=revision+1 WHERE team_id=$1::uuid`, teamID, used+record.Size); err != nil {
 		return TeamAssetRecord{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -152,7 +163,7 @@ func (s *PostgresStore) ListTeamAssetPage(ctx context.Context, teamID string, be
 
 	var page TeamAssetPage
 	var exists string
-	if err := tx.QueryRow(ctx, `SELECT id::text, team_asset_used_bytes FROM teams WHERE id=$1::uuid`, teamID).Scan(&exists, &page.UsedBytes); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT team_id::text, used_bytes FROM team_asset_quotas WHERE team_id=$1::uuid`, teamID).Scan(&exists, &page.UsedBytes); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TeamAssetPage{}, ErrTeamAssetTeamNotFound
 		}

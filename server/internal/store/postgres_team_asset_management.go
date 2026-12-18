@@ -20,7 +20,7 @@ func (s *PostgresStore) QueryTeamAssets(ctx context.Context, teamID, actorID str
 	defer tx.Rollback(ctx)
 	page := TeamAssetQueryPage{Records: []TeamAssetManagedRecord{}, Facets: TeamAssetFacets{Kinds: []TeamAssetKindFacet{}, Uploaders: []TeamAssetUploaderFacet{}, Tags: []string{}}}
 	var revision int64
-	err = tx.QueryRow(ctx, `SELECT t.team_asset_revision,t.team_asset_used_bytes FROM teams t JOIN team_members m ON m.team_id=t.id JOIN users u ON u.id=m.user_id WHERE t.id=$1::uuid AND u.id=$2::uuid AND t.disabled_at IS NULL AND m.disabled_at IS NULL AND u.disabled_at IS NULL`, teamID, actorID).Scan(&revision, &page.UsedBytes)
+	err = tx.QueryRow(ctx, `SELECT q.revision,q.used_bytes FROM team_asset_quotas q JOIN teams t ON t.id=q.team_id JOIN team_members m ON m.team_id=t.id JOIN users u ON u.id=m.user_id WHERE t.id=$1::uuid AND u.id=$2::uuid AND t.disabled_at IS NULL AND m.disabled_at IS NULL AND u.disabled_at IS NULL`, teamID, actorID).Scan(&revision, &page.UsedBytes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return page, ErrTeamAssetForbidden
 	}
@@ -169,7 +169,7 @@ func (s *PostgresStore) SetTeamAssetFavorite(ctx context.Context, teamID, actorI
 		return err
 	}
 	if result.RowsAffected() > 0 {
-		if _, err := tx.Exec(ctx, `UPDATE teams SET team_asset_revision=team_asset_revision+1 WHERE id=$1::uuid`, teamID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE team_asset_quotas SET revision=revision+1 WHERE team_id=$1::uuid`, teamID); err != nil {
 			return err
 		}
 	}
@@ -205,7 +205,7 @@ func (s *PostgresStore) SetTeamAssetTags(ctx context.Context, teamID, actorID, i
 		return err
 	}
 	if result.RowsAffected() > 0 {
-		if _, err := tx.Exec(ctx, `UPDATE teams SET team_asset_revision=team_asset_revision+1 WHERE id=$1::uuid`, teamID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE team_asset_quotas SET revision=revision+1 WHERE team_id=$1::uuid`, teamID); err != nil {
 			return err
 		}
 	}

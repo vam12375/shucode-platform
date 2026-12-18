@@ -766,53 +766,84 @@ func (s *memoryStore) CountPendingSettlements(_ context.Context, status PendingS
 	return count, nil
 }
 
-// 调用方持有 s.mu。只排序索引，截断后再复制所需字段。
-func (s *memoryStore) usageExportIndicesLocked(filter UsageFilter, limit int64) []int {
+// 用量明细只追加，锁内固定切片长度后，后续追加不会改变已有行。
+// 只对索引排序一次，避免每批都持锁遍历全部历史，回调期间也不阻塞新结算。
+func (s *memoryStore) usageExportSnapshot(filter UsageFilter, limit int64) ([]UsageRecord, []int, bool) {
+	s.mu.Lock()
+	records := s.usage[:len(s.usage):len(s.usage)]
+	s.mu.Unlock()
 	var indices []int
-	for i := range s.usage {
-		if usageMatches(s.usage[i], filter) {
+	for i := range records {
+		if usageMatches(records[i], filter) {
 			indices = append(indices, i)
 		}
 	}
 	sort.SliceStable(indices, func(i, j int) bool {
-		a, b := &s.usage[indices[i]], &s.usage[indices[j]]
+		a, b := &records[indices[i]], &records[indices[j]]
 		return cursorOlder(b.CreatedAt, b.ID, a.CreatedAt, a.ID)
 	})
-	return indices[:min(len(indices), int(usageExportLimit(limit)))]
+	capRows := int(usageExportLimit(limit))
+	return records, indices[:min(len(indices), capRows)], len(indices) > capRows
 }
 
 func (s *memoryStore) ListUsageForExport(_ context.Context, filter UsageFilter, max int64) ([]UsageRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	indices := s.usageExportIndicesLocked(filter, max)
+	records, indices, _ := s.usageExportSnapshot(filter, max)
 	out := make([]UsageRecord, len(indices))
 	for i, index := range indices {
-		out[i] = cloneUsage(s.usage[index])
+		out[i] = cloneUsage(records[index])
 	}
 	return out, nil
 }
 
 func (s *memoryStore) ListUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool) ([]UsageCSVRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	out := []UsageCSVRow{}
+	_, err := s.StreamUsageCSV(ctx, filter, max, includeRouting, UsageExportStreamBatchSize, func(batch UsageCSVBatch) error {
+		out = append(out, batch.Rows...)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	indices := s.usageExportIndicesLocked(filter, max)
-	out := make([]UsageCSVRow, len(indices))
-	for i, index := range indices {
-		u := &s.usage[index]
-		out[i] = UsageCSVRow{
-			CreatedAt: u.CreatedAt, RequestID: u.RequestID, UserID: u.UserID, TeamID: u.TeamID, DeviceTokenID: u.DeviceTokenID,
-			Model: u.Model, ReasoningEffort: u.ReasoningEffort, ReasoningBudgetTokens: copyInt64(u.ReasoningBudgetTokens),
-			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
-			CreditsMicro: u.CreditsMicro, Status: u.Status, ErrorType: u.ErrorType, LatencyMs: copyInt64(u.LatencyMs),
-		}
-		if includeRouting {
-			out[i].UpstreamModel, out[i].ProviderID, out[i].ClientIP = u.UpstreamModel, u.ProviderID, u.ClientIP
-		}
-	}
 	return out, nil
+}
+
+func (s *memoryStore) StreamUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool, batchSize int64, onBatch func(UsageCSVBatch) error) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	limit := usageExportLimit(max)
+	if batchSize <= 0 || batchSize > limit {
+		batchSize = min(UsageExportStreamBatchSize, limit)
+	}
+	var total int64
+	records, indices, truncated := s.usageExportSnapshot(filter, limit)
+	count := int64(len(indices))
+	for total < count {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		fetch := min(batchSize, count-total)
+		batch := make([]UsageCSVRow, fetch)
+		for i, index := range indices[total : total+fetch] {
+			u := &records[index]
+			batch[i] = UsageCSVRow{
+				ID: u.ID, CreatedAt: u.CreatedAt, RequestID: u.RequestID, UserID: u.UserID, TeamID: u.TeamID, DeviceTokenID: u.DeviceTokenID,
+				Model: u.Model, ReasoningEffort: u.ReasoningEffort, ReasoningBudgetTokens: copyInt64(u.ReasoningBudgetTokens),
+				InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheReadTokens, CacheCreationTokens: u.CacheCreationTokens,
+				CreditsMicro: u.CreditsMicro, Status: u.Status, ErrorType: u.ErrorType, LatencyMs: copyInt64(u.LatencyMs),
+			}
+			if includeRouting {
+				batch[i].UpstreamModel, batch[i].ProviderID, batch[i].ClientIP = u.UpstreamModel, u.ProviderID, u.ClientIP
+			}
+		}
+		if onBatch != nil {
+			if err := onBatch(UsageCSVBatch{Rows: batch, Count: count, Truncated: truncated}); err != nil {
+				return total, err
+			}
+		}
+		total += fetch
+	}
+	return total, nil
 }
 
 // ---- ops ----

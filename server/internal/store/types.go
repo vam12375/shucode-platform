@@ -570,6 +570,15 @@ type UsageRecord struct {
 }
 
 const MaxUsageExportRows = 100_000
+const UsageExportStreamBatchSize int64 = 2_000
+
+// UsageCSVBatch 的 Count 是整个快照实际导出的条数。只有再匹配到一条才标记截断。
+// Rows 仅在回调期间有效，需留存时由调用方复制。
+type UsageCSVBatch struct {
+	Rows      []UsageCSVRow
+	Count     int64
+	Truncated bool
+}
 
 func usageExportLimit(limit int64) int64 {
 	if limit <= 0 {
@@ -580,6 +589,7 @@ func usageExportLimit(limit int64) int64 {
 
 // UsageCSVRow 不含价格快照、账本绑定和密钥标识，避免导出时解码无用的历史快照。
 type UsageCSVRow struct {
+	ID                                                              string
 	CreatedAt                                                       time.Time
 	RequestID, UserID, TeamID, DeviceTokenID                        string
 	Model, ReasoningEffort                                          string

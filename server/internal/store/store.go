@@ -189,6 +189,18 @@ type PlatformStore interface {
 	// ListCreditLedger:同一快照合并已结算消费与非零额度变化；用户过滤只作用于消费。
 	ListCreditLedger(ctx context.Context, filter CreditLedgerFilter) (CreditLedgerPage, error)
 
+	// ---- media normalized tables (media_projects / media_assets) ----
+	GetMediaProject(ctx context.Context, teamID, projectID string) ([]byte, error)
+	ListMediaProjects(ctx context.Context, teamID string) ([][]byte, error)
+	CompareAndSwapMediaProject(ctx context.Context, teamID, projectID string, expected, value []byte) (bool, error)
+	GetMediaAsset(ctx context.Context, teamID, assetID string) ([]byte, error)
+	ListMediaAssets(ctx context.Context, teamID string, includeDeleted bool) ([][]byte, error)
+	CountMediaAssets(ctx context.Context, teamID string) (int, error)
+	InsertMediaAssetIfAbsent(ctx context.Context, teamID, assetID string, payload []byte, maxCount int) (inserted bool, existing []byte, err error)
+	CompareAndSwapMediaAsset(ctx context.Context, teamID, assetID string, expected, value []byte, maxCount int) (bool, error)
+	DeleteActiveMediaAsset(ctx context.Context, teamID, assetID string) error
+	FindMediaAssetByDeletionRequest(ctx context.Context, teamID, requestID string) (assetID string, payload []byte, err error)
+
 	// ---- config kv ----
 	GetConfigValue(ctx context.Context, key string) ([]byte, error)
 	GetConfigValues(ctx context.Context, keys []string) (map[string][]byte, error)
@@ -209,6 +221,8 @@ type PlatformStore interface {
 	ListUsageForExport(ctx context.Context, filter UsageFilter, max int64) ([]UsageRecord, error)
 	// ListUsageCSV 只投影导出字段，只有 root 导出时才读取上游路由与客户端 IP。
 	ListUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool) ([]UsageCSVRow, error)
+	// StreamUsageCSV 在同一快照中按 (created_at, id) 倒序分批导出，返回回调成功处理的行数。
+	StreamUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool, batchSize int64, onBatch func(UsageCSVBatch) error) (int64, error)
 	// ListUsageModels 只返回筛选范围内不同的历史模型键。
 	ListUsageModels(ctx context.Context, filter UsageFilter) ([]string, error)
 	AggregateUsage(ctx context.Context, filter UsageFilter) ([]UsageAggregateRow, error)
@@ -308,6 +322,7 @@ var (
 	ErrUserAlreadyInTeam                = errors.New("用户已属于其他团队")
 	ErrAmbiguousTeam                    = errors.New("用户存在多个有效团队，请先修正团队归属")
 	ErrLastTeamAdmin                    = errors.New("不能移除、停用或降级最后一位团队管理员")
+	ErrMediaAssetLimit                  = errors.New("asset_limit")
 	ErrInvitationInvalid                = errors.New("邀请已失效、过期或被使用")
 	ErrInvitationEmailMismatch          = errors.New("邀请邮箱与账号邮箱不匹配")
 	ErrEmailTaken                       = errors.New("邮箱已存在")

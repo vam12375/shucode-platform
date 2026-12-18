@@ -27,10 +27,10 @@ type lockedTeamState struct {
 	unlimited       bool
 }
 
-// lockActiveTeam 一次 FOR UPDATE 查询同时取回启停状态与当前额度，避免 reserveQuota/AdmitUsage 锁内二次查 teams。
+// 准入、结算只改非键字段。NO KEY UPDATE 仍串行额度和启停变更，同时允许素材外键的 KEY SHARE。
 func lockActiveTeam(ctx context.Context, tx pgx.Tx, teamID string) (lockedTeamState, error) {
 	var state lockedTeamState
-	err := tx.QueryRow(ctx, `SELECT disabled_at IS NULL, used_credits::text, quota_credits::text, reserved_credits::text, unlimited FROM teams WHERE id=$1::uuid FOR UPDATE`, teamID).
+	err := tx.QueryRow(ctx, `SELECT disabled_at IS NULL, used_credits::text, quota_credits::text, reserved_credits::text, unlimited FROM teams WHERE id=$1::uuid FOR NO KEY UPDATE`, teamID).
 		Scan(&state.active, &state.usedCredits, &state.quotaCredits, &state.reservedCredits, &state.unlimited)
 	if queryErrNoRows(err) {
 		return lockedTeamState{}, nil

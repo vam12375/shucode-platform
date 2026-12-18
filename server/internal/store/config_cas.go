@@ -52,7 +52,16 @@ func configJSONEqual(left, right any) bool {
 		return left == right
 	}
 }
-func (s *memoryStore) CompareAndSwapConfigValue(_ context.Context, key string, expected, value []byte) (bool, error) {
+func (s *memoryStore) CompareAndSwapConfigValue(ctx context.Context, key string, expected, value []byte) (bool, error) {
+	if _, ok := parseMediaAssetsKey(key); ok {
+		return false, fmt.Errorf("媒体资产已按行存储，请使用 CompareAndSwapMediaAsset")
+	}
+	if teamID, projectID, ok := parseMediaProjectKey(key); ok {
+		return s.CompareAndSwapMediaProject(ctx, teamID, projectID, expected, value)
+	}
+	if key == mediaProjectsIndexKey {
+		return true, nil
+	}
 	if !json.Valid(value) || (expected != nil && !json.Valid(expected)) {
 		return false, fmt.Errorf("配置必须是合法 JSON")
 	}
@@ -84,6 +93,12 @@ func (s *memoryStore) CompareAndSwapConfigValue(_ context.Context, key string, e
 	return true, nil
 }
 func (s *PostgresStore) CompareAndSwapConfigValue(ctx context.Context, key string, expected, value []byte) (bool, error) {
+	if _, ok := parseMediaAssetsKey(key); ok {
+		return false, fmt.Errorf("媒体资产已按行存储，请使用 CompareAndSwapMediaAsset")
+	}
+	if handled, changed, err := s.casMediaCompatConfigValue(ctx, key, expected, value); handled {
+		return changed, err
+	}
 	if !json.Valid(value) || (expected != nil && !json.Valid(expected)) {
 		return false, fmt.Errorf("配置必须是合法 JSON")
 	}

@@ -239,6 +239,9 @@ func (s *PostgresStore) ListQuotaAdjustments(ctx context.Context, teamID string,
 // ---- config kv ----
 
 func (s *PostgresStore) GetConfigValue(ctx context.Context, key string) ([]byte, error) {
+	if val, handled, err := s.getMediaCompatConfigValue(ctx, key); handled {
+		return val, err
+	}
 	rows, err := s.pool.Query(ctx, `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`, key)
 	if err != nil {
 		return nil, err
@@ -259,7 +262,23 @@ func (s *PostgresStore) GetConfigValues(ctx context.Context, keys []string) (map
 	if len(keys) == 0 {
 		return values, nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT key, value FROM platform_config WHERE key = ANY($1::text[])`, keys)
+	regular := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if val, handled, err := s.getMediaCompatConfigValue(ctx, key); handled {
+			if err != nil {
+				return nil, err
+			}
+			if len(val) > 0 {
+				values[key] = val
+			}
+			continue
+		}
+		regular = append(regular, key)
+	}
+	if len(regular) == 0 {
+		return values, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT key, value FROM platform_config WHERE key = ANY($1::text[])`, regular)
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +295,9 @@ func (s *PostgresStore) GetConfigValues(ctx context.Context, keys []string) (map
 }
 
 func (s *PostgresStore) SetConfigValue(ctx context.Context, key string, value []byte) error {
+	if handled, err := s.setMediaCompatConfigValue(ctx, key, value); handled {
+		return err
+	}
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO platform_config (key, value, updated_at)
 		VALUES ($1, $2, now())
@@ -335,9 +357,6 @@ func (s *PostgresStore) InsertUsage(ctx context.Context, record UsageRecord) err
 	}
 	defer tx.Rollback(ctx)
 	if err := insertUsageExec(ctx, tx, record); err != nil {
-		return err
-	}
-	if err := upsertRollupExec(ctx, tx, record); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -425,34 +444,103 @@ func nullableUsageStatus(s UsageStatus) any {
 }
 
 func (s *PostgresStore) ListUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool) ([]UsageCSVRow, error) {
-	columns := `created_at, request_id, user_id::text, team_id::text, COALESCE(device_token_id::text, ''),
+	limit := usageExportLimit(max)
+	out := make([]UsageCSVRow, 0, min(limit, UsageExportStreamBatchSize))
+	_, err := s.StreamUsageCSV(ctx, filter, limit, includeRouting, UsageExportStreamBatchSize, func(batch UsageCSVBatch) error {
+		out = append(out, batch.Rows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// StreamUsageCSV 按 (created_at DESC, id DESC) 游标分批读取并回调，
+// 保持单次导出堆内存为 O(batchSize)，避免 10 万行 CSV 在 512m 容器内造成堆峰值。
+func (s *PostgresStore) StreamUsageCSV(ctx context.Context, filter UsageFilter, max int64, includeRouting bool, batchSize int64, onBatch func(UsageCSVBatch) error) (int64, error) {
+	limit := usageExportLimit(max)
+	if batchSize <= 0 || batchSize > limit {
+		batchSize = min(UsageExportStreamBatchSize, limit)
+	}
+	columns := `id::text, created_at, request_id, user_id::text, team_id::text, COALESCE(device_token_id::text, ''),
 		model, COALESCE(reasoning_effort, ''), reasoning_budget_tokens, input_tokens, output_tokens,
 		cache_read_tokens, cache_creation_tokens, credits_micro, status, COALESCE(error_type, ''), latency_ms`
 	if includeRouting {
 		columns += `, upstream_model, COALESCE(provider_id::text, ''), COALESCE(client_ip, '')`
 	}
-	query, args := listUsageQuery(filter, usageExportLimit(max), columns)
-	rows, err := s.pool.Query(ctx, query, args...)
+
+	// 只看首批长度无法给出完整响应头，逐页读最新快照还可能混入补记的历史用量。
+	// 同一只读快照内探测至多 limit+1 条，避免 COUNT 扫描全部历史。
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	// 每行复用扫描目标，追加结构体值时保留各自的可空字段。
-	var row UsageCSVRow
-	fields := []any{&row.CreatedAt, &row.RequestID, &row.UserID, &row.TeamID, &row.DeviceTokenID,
-		&row.Model, &row.ReasoningEffort, &row.ReasoningBudgetTokens, &row.InputTokens, &row.OutputTokens,
-		&row.CacheReadTokens, &row.CacheCreationTokens, &row.CreditsMicro, &row.Status, &row.ErrorType, &row.LatencyMs}
-	if includeRouting {
-		fields = append(fields, &row.UpstreamModel, &row.ProviderID, &row.ClientIP)
+	defer tx.Rollback(ctx)
+	where, params := listUsageWhere(filter)
+	probe := "SELECT count(*) FROM (SELECT 1 FROM usage_records " + where +
+		" LIMIT $" + strconv.Itoa(len(params)+1) + ") AS bounded"
+	var matches int64
+	if err := tx.QueryRow(ctx, probe, append(params, limit+1)...).Scan(&matches); err != nil {
+		return 0, err
 	}
-	out := []UsageCSVRow{}
-	for rows.Next() {
-		if err := rows.Scan(fields...); err != nil {
-			return nil, err
+	count := min(matches, limit)
+	var total int64
+	pageFilter := filter
+	batch := make([]UsageCSVRow, 0, min(batchSize, count))
+
+	for total < count {
+		if err := ctx.Err(); err != nil {
+			return total, err
 		}
-		out = append(out, row)
+		remaining := count - total
+		fetch := min(batchSize, remaining)
+		query, args := listUsageQuery(pageFilter, fetch, columns)
+		rows, err := tx.Query(ctx, query, args...)
+		if err != nil {
+			return total, err
+		}
+		batch = batch[:0]
+		var row UsageCSVRow
+		fields := []any{&row.ID, &row.CreatedAt, &row.RequestID, &row.UserID, &row.TeamID, &row.DeviceTokenID,
+			&row.Model, &row.ReasoningEffort, &row.ReasoningBudgetTokens, &row.InputTokens, &row.OutputTokens,
+			&row.CacheReadTokens, &row.CacheCreationTokens, &row.CreditsMicro, &row.Status, &row.ErrorType, &row.LatencyMs}
+		if includeRouting {
+			fields = append(fields, &row.UpstreamModel, &row.ProviderID, &row.ClientIP)
+		}
+		for rows.Next() {
+			if err := rows.Scan(fields...); err != nil {
+				rows.Close()
+				return total, err
+			}
+			batch = append(batch, row)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if rowsErr != nil {
+			return total, rowsErr
+		}
+		if int64(len(batch)) != fetch {
+			return total, fmt.Errorf("用量导出快照记录数不一致")
+		}
+		last := batch[len(batch)-1]
+		lastAt := last.CreatedAt
+		pageFilter.CursorCreatedAt = &lastAt
+		pageFilter.CursorID = last.ID
+		// 最后一批发送前先释放连接，特别是单批响应无需占用连接等客户端。
+		if fetch == remaining {
+			if err := tx.Commit(ctx); err != nil {
+				return total, err
+			}
+		}
+		if onBatch != nil {
+			if err := onBatch(UsageCSVBatch{Rows: batch, Count: count, Truncated: matches > limit}); err != nil {
+				return total, err
+			}
+		}
+		total += fetch
 	}
-	return out, rows.Err()
+	return total, nil
 }
 
 func (s *PostgresStore) ListUsage(ctx context.Context, filter UsageFilter) ([]UsageRecord, error) {
@@ -778,7 +866,7 @@ func (s *PostgresStore) SettleUsage(ctx context.Context, record UsageRecord, res
 	var unlimited bool
 	if err := tx.QueryRow(ctx, `
 		SELECT quota_credits::text, used_credits::text, reserved_credits::text, unlimited
-		FROM teams WHERE id = $1::uuid FOR UPDATE`, record.TeamID).
+		FROM teams WHERE id = $1::uuid FOR NO KEY UPDATE`, record.TeamID).
 		Scan(&quota, &used, &teamReserved, &unlimited); err != nil {
 		return err
 	}
@@ -802,9 +890,6 @@ func (s *PostgresStore) SettleUsage(ctx context.Context, record UsageRecord, res
 		return err
 	}
 	if err := insertUsageExec(ctx, tx, record); err != nil {
-		return err
-	}
-	if err := upsertRollupExec(ctx, tx, record); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

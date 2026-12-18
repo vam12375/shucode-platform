@@ -28,8 +28,8 @@ func (s *memoryStore) wakeMediaProject(key string) {
 }
 
 func (s *memoryStore) wakeDeletedMediaArchive(teamID, assetID string) {
-	for key, raw := range s.config {
-		if !strings.HasPrefix(key, "media:project:"+teamID+":") {
+	for key, proj := range s.mediaProjects {
+		if proj.teamID != teamID {
 			continue
 		}
 		var project struct {
@@ -37,7 +37,7 @@ func (s *memoryStore) wakeDeletedMediaArchive(teamID, assetID string) {
 				TeamAssetID string `json:"teamAssetId"`
 			} `json:"teamAssetArchives"`
 		}
-		if json.Unmarshal(raw, &project) != nil {
+		if json.Unmarshal(proj.payload, &project) != nil {
 			continue
 		}
 		for _, archive := range project.TeamAssetArchives {
@@ -70,7 +70,13 @@ func (s *memoryStore) ListDueMediaProjectChecks(ctx context.Context, now time.Ti
 	})
 	var results []MediaProjectCheck
 	for _, key := range keys[:min(max(perQueueLimit, 0), len(keys))] {
-		results = append(results, MediaProjectCheck{Key: key, Generation: s.mediaProjectChecks[key].generation, Value: append([]byte(nil), s.config[key]...)})
+		var raw []byte
+		if p, ok := s.mediaProjects[key]; ok {
+			raw = append([]byte(nil), p.payload...)
+		} else if cfg, ok := s.config[key]; ok {
+			raw = append([]byte(nil), cfg...)
+		}
+		results = append(results, MediaProjectCheck{Key: key, Generation: s.mediaProjectChecks[key].generation, Value: raw})
 	}
 	return results, nil
 }
@@ -95,13 +101,13 @@ func (s *memoryStore) ScheduleMediaProjectCheck(ctx context.Context, key string,
 
 func (s *PostgresStore) ListDueMediaProjectChecks(ctx context.Context, now time.Time, perQueueLimit int) ([]MediaProjectCheck, error) {
 	// 首次升级按独立批次恢复历史记录。大量旧项目既不会挡住刚写入的任务，也能在持续有实时任务时完成回填。
-	rows, err := s.pool.Query(ctx, `SELECT due.project_key, due.generation, config.value FROM (
+	rows, err := s.pool.Query(ctx, `SELECT due.project_key, due.generation, proj.payload FROM (
         (SELECT project_key,generation,due_at,backfill FROM media_project_checks
          WHERE NOT backfill AND due_at <= $1 ORDER BY due_at,project_key LIMIT $2)
         UNION ALL
         (SELECT project_key,generation,due_at,backfill FROM media_project_checks
          WHERE backfill AND due_at <= $1 ORDER BY due_at,project_key LIMIT $2)
-        ) due JOIN platform_config config ON config.key=due.project_key
+        ) due JOIN media_projects proj ON proj.project_key=due.project_key
         ORDER BY due.backfill,due.due_at,due.project_key`, now, max(perQueueLimit, 0))
 	if err != nil {
 		return nil, err

@@ -135,7 +135,7 @@ func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error
 	return &PostgresStore{pool: pool}, nil
 }
 
-func (s *PostgresStore) Dispose(_ context.Context) error {
+func (s *PostgresStore) Dispose(context.Context) error {
 	s.pool.Close()
 	return nil
 }
@@ -539,6 +539,11 @@ func (s *PostgresStore) ListTeams(ctx context.Context) ([]TeamWithUsage, error) 
 func (s *PostgresStore) UpdateTeam(ctx context.Context, id string, patch UpdateTeamPatch) (*TeamRecord, error) {
 	if patch.QuotaIncreaseMicro != nil {
 		return nil, ErrInvalidInput
+	}
+	// 启停与素材操作的 KEY SHARE 必须互斥。单纯 UPDATE 非键字段只拿
+	// NO KEY UPDATE，可能在校验成员之后、素材提交之前完成停用。
+	if patch.HasDisabled && patch.QuotaCredits == nil {
+		return s.UpdateTeamWithAccounting(ctx, id, patch, "", nil)
 	}
 	if patch.QuotaCredits == nil {
 		rows, err := s.pool.Query(ctx, `

@@ -318,7 +318,7 @@ func (s *PostgresStore) reserveQuota(ctx context.Context, input ReserveQuotaInpu
 		ttl = 30 * time.Minute
 	}
 	expiresAt := createdAt.Add(ttl)
-	// 团队行锁使准入读取已提交的账本；一次 FOR UPDATE 取回启停状态与当前额度，避免锁内二次查 teams。
+	// 团队行锁使准入读取已提交的账本；一次 NO KEY UPDATE 取回启停状态与当前额度。
 	teamState, err := lockActiveTeam(ctx, tx, input.TeamID)
 	if err != nil {
 		return "", err
@@ -599,7 +599,7 @@ func settleReservationAndCommit(ctx context.Context, tx pgx.Tx, reservationID st
 	var unlimited bool
 	if err := tx.QueryRow(ctx, `
 		SELECT quota_credits::text, used_credits::text, reserved_credits::text, unlimited
-		FROM teams WHERE id = $1::uuid FOR UPDATE`, teamID).
+		FROM teams WHERE id = $1::uuid FOR NO KEY UPDATE`, teamID).
 		Scan(&quota, &used, &teamReserved, &unlimited); err != nil {
 		return err
 	}
@@ -648,9 +648,6 @@ func settleReservationAndCommit(ctx context.Context, tx pgx.Tx, reservationID st
 		UPDATE quota_reservations
 		SET status = 'settled', settled_at = $2::timestamptz, usage_id = $3::uuid
 		WHERE id = $1::uuid`, reservationID, record.CreatedAt, nullIfEmpty(record.ID)); err != nil {
-		return err
-	}
-	if err := upsertRollupExec(ctx, tx, record); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1190,47 +1187,42 @@ func insertUsageExec(ctx context.Context, tx pgx.Tx, record UsageRecord) error {
 			return err
 		}
 	}
+	// 旧实现提交后才排队，进程退出会漏计，提交结果未知时累加重试又可能重复。
+	// 从实际写入行派生小时桶，与扣费、明细同成同败，且不增加数据库往返。
 	_, err := tx.Exec(ctx, `
-		INSERT INTO usage_records (
-			id, request_id, user_id, team_id, billing_binding_id, device_token_id, model, upstream_model,
-			input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-			credits_micro, status, error_type, client_ip, latency_ms, provider_id, created_at, price_snapshot,
-			reasoning_effort, reasoning_budget_tokens, api_key_id
-		) VALUES (
-			$1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8,
-			$9, $10, $11, $12, $13, $14, $15, $16, $17, $18::uuid, $19::timestamptz, $20::jsonb, $21, $22, $23::uuid
-		)`,
+		WITH written AS (
+			INSERT INTO usage_records (
+				id, request_id, user_id, team_id, billing_binding_id, device_token_id, model, upstream_model,
+				input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+				credits_micro, status, error_type, client_ip, latency_ms, provider_id, created_at, price_snapshot,
+				reasoning_effort, reasoning_budget_tokens, api_key_id
+			) VALUES (
+				$1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8,
+				$9, $10, $11, $12, $13, $14, $15, $16, $17, $18::uuid, $19::timestamptz, $20::jsonb, $21, $22, $23::uuid
+			)
+			RETURNING created_at, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, credits_micro, latency_ms
+		)
+		INSERT INTO usage_hourly_rollup_shards AS h (
+			bucket_start, shard_id, requests, input_tokens, output_tokens, cache_read_tokens,
+			cache_creation_tokens, credits_micro, latency_ms_sum
+		)
+		SELECT date_trunc('hour', created_at, 'UTC'), $24::smallint, 1, input_tokens, output_tokens, cache_read_tokens,
+			cache_creation_tokens, credits_micro, COALESCE(latency_ms, 0)
+		FROM written
+		ON CONFLICT (bucket_start, shard_id) DO UPDATE SET
+			requests = h.requests + 1,
+			input_tokens = h.input_tokens + EXCLUDED.input_tokens,
+			output_tokens = h.output_tokens + EXCLUDED.output_tokens,
+			cache_read_tokens = h.cache_read_tokens + EXCLUDED.cache_read_tokens,
+			cache_creation_tokens = h.cache_creation_tokens + EXCLUDED.cache_creation_tokens,
+			credits_micro = h.credits_micro + EXCLUDED.credits_micro,
+			latency_ms_sum = h.latency_ms_sum + EXCLUDED.latency_ms_sum`,
 		record.ID, record.RequestID, record.UserID, record.TeamID, nullIfEmpty(record.BillingBindingID), nullIfEmpty(record.DeviceTokenID),
 		record.Model, record.UpstreamModel, record.InputTokens, record.OutputTokens,
 		record.CacheReadTokens, record.CacheCreationTokens, record.CreditsMicro, string(record.Status),
 		emptyToNil(record.ErrorType), emptyToNil(record.ClientIP), record.LatencyMs,
 		nullIfEmpty(record.ProviderID), record.CreatedAt, nullableBytes(snapshotJSON), nullIfEmpty(record.ReasoningEffort), record.ReasoningBudgetTokens,
-		nullIfEmpty(record.APIKeyID))
-	return err
-}
-
-func upsertRollupExec(ctx context.Context, tx pgx.Tx, record UsageRecord) error {
-	var latency int64
-	if record.LatencyMs != nil {
-		latency = *record.LatencyMs
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO usage_hourly_rollups (
-			bucket_start, requests, input_tokens, output_tokens,
-			cache_read_tokens, cache_creation_tokens, credits_micro, latency_ms_sum
-		) VALUES (
-			date_trunc('hour', $1::timestamptz), 1, $2, $3, $4, $5, $6, $7
-		)
-		ON CONFLICT (bucket_start) DO UPDATE SET
-			requests = usage_hourly_rollups.requests + 1,
-			input_tokens = usage_hourly_rollups.input_tokens + EXCLUDED.input_tokens,
-			output_tokens = usage_hourly_rollups.output_tokens + EXCLUDED.output_tokens,
-			cache_read_tokens = usage_hourly_rollups.cache_read_tokens + EXCLUDED.cache_read_tokens,
-			cache_creation_tokens = usage_hourly_rollups.cache_creation_tokens + EXCLUDED.cache_creation_tokens,
-			credits_micro = usage_hourly_rollups.credits_micro + EXCLUDED.credits_micro,
-			latency_ms_sum = usage_hourly_rollups.latency_ms_sum + EXCLUDED.latency_ms_sum`,
-		record.CreatedAt, record.InputTokens, record.OutputTokens,
-		record.CacheReadTokens, record.CacheCreationTokens, record.CreditsMicro, latency)
+		nullIfEmpty(record.APIKeyID), usageRollupShardID(record))
 	return err
 }
 

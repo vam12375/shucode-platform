@@ -196,6 +196,9 @@ func (s *memoryStore) actorEmailLocked(actorUserID string) string {
 func (s *memoryStore) GetConfigValue(_ context.Context, key string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if val, handled, err := s.getMediaCompatConfigValueLocked(key); handled {
+		return val, err
+	}
 	if raw, ok := s.config[key]; ok {
 		return append([]byte(nil), raw...), nil
 	}
@@ -207,6 +210,15 @@ func (s *memoryStore) GetConfigValues(_ context.Context, keys []string) (map[str
 	defer s.mu.Unlock()
 	values := make(map[string][]byte, len(keys))
 	for _, key := range keys {
+		if val, handled, err := s.getMediaCompatConfigValueLocked(key); handled {
+			if err != nil {
+				return nil, err
+			}
+			if len(val) > 0 {
+				values[key] = val
+			}
+			continue
+		}
 		if raw, ok := s.config[key]; ok {
 			values[key] = append([]byte(nil), raw...)
 		}
@@ -217,6 +229,9 @@ func (s *memoryStore) GetConfigValues(_ context.Context, keys []string) (map[str
 func (s *memoryStore) SetConfigValue(_ context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if handled, err := s.setMediaCompatConfigValueLocked(key, value); handled {
+		return err
+	}
 	s.config[key] = append([]byte(nil), value...)
 	s.wakeMediaProject(key)
 	return nil
