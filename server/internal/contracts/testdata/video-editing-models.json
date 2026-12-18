@@ -1,0 +1,13 @@
+[
+  { "models": [] },
+  {
+    "models": [
+      { "id": "edit/custom", "name": "Editor", "available": true, "reasoningLevels": ["low", "medium"] },
+      { "id": "default", "name": "Default Only", "available": true, "reasoningLevels": [] },
+      { "id": "chat", "name": "Chat", "available": false, "reasoningLevels": ["high"], "unavailableReason": "tool_call_required" },
+      { "id": "invalid", "name": "Invalid", "available": false, "reasoningLevels": [], "unavailableReason": "model_config_invalid" },
+      { "id": "offline", "name": "Offline", "available": false, "reasoningLevels": ["low", "medium", "high"], "unavailableReason": "upstream_unavailable" }
+    ],
+    "defaultModelId": "edit/custom"
+  }
+]

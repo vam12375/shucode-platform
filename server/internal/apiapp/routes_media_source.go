@@ -67,13 +67,17 @@ func (b *analysisBatchContext) isProviderAvailable(deps *Deps, providerID string
 }
 
 func (b *analysisBatchContext) unavailableReason(deps *Deps, model store.PlatformModelRecord, vision bool) (string, error) {
-	config, err := effectiveAnalysisModelCapabilitiesCompiled(deps, b.compiled, model)
+	config, err := effectiveAnalysisModelCapabilitiesCompiled(deps, b.compiled, model, deps.Env.GatewayAPIType)
 	if err != nil {
 		return "", err
 	}
 	if reason := analysisCapabilitiesReason(config, vision); reason != "" {
 		return reason, nil
 	}
+	return b.upstreamUnavailableReason(deps, model), nil
+}
+
+func (b *analysisBatchContext) upstreamUnavailableReason(deps *Deps, model store.PlatformModelRecord) string {
 	routes := b.routesByModel[model.ModelID]
 	available := false
 	for _, route := range routes {
@@ -88,17 +92,18 @@ func (b *analysisBatchContext) unavailableReason(deps *Deps, model store.Platfor
 	if len(routes) == 0 && model.UpstreamProviderID != "" {
 		available = b.isProviderAvailable(deps, model.UpstreamProviderID)
 	}
-	if !available {
-		return "upstream_unavailable", nil
+	if _, protocolAvailable := b.protocols[model.ModelID]; !available || !protocolAvailable {
+		return "upstream_unavailable"
 	}
-	if _, protocolAvailable := b.protocols[model.ModelID]; !protocolAvailable {
-		return "upstream_unavailable", nil
-	}
-	return "", nil
+	return ""
+}
+
+func textCapabilitiesValid(config *modelCapabilityConfig) bool {
+	return config != nil && config.Properties.ContextWindow > 0 && config.OptionSpecs.MaxOutputTokens.Max > 0 && config.Properties.InputFormat.SupportsText && config.Properties.OutputFormat.SupportsText
 }
 
 func analysisCapabilitiesReason(config *modelCapabilityConfig, vision bool) string {
-	if config == nil || config.Properties.ContextWindow <= 0 || config.OptionSpecs.MaxOutputTokens.Max <= 0 || !config.Properties.InputFormat.SupportsText || !config.Properties.OutputFormat.SupportsText {
+	if !textCapabilitiesValid(config) {
 		return "model_config_invalid"
 	}
 	if vision && !config.Properties.InputFormat.SupportsImage {
@@ -121,6 +126,7 @@ func analysisCapabilitiesReason(config *modelCapabilityConfig, vision bool) stri
 }
 
 func registerMediaSourceRoutes(router *gin.Engine, deps *Deps) {
+	registerEditingModelRoutes(router, deps)
 	router.POST("/api/v1/media/reference-analyses", func(c *gin.Context) {
 		auth, membership, ok := mediaIdentity(c, deps)
 		if !ok {

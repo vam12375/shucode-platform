@@ -286,10 +286,10 @@ func analyzeModelCapabilities(ctx context.Context, deps *Deps, modelID string) (
 	if err != nil {
 		return modelCapabilityAnalysis{ModelID: modelID, Config: emptyModelCapabilityConfig()}, err
 	}
-	return analyzeModelCapabilitiesCompiled(deps, compiled, modelID)
+	return analyzeModelCapabilitiesCompiled(compiled, modelID, deps.Env.GatewayAPIType, deps.Env.GatewayAPIBaseURL)
 }
 
-func analyzeModelCapabilitiesCompiled(deps *Deps, compiled *compiledReleaseCapabilities, modelID string) (modelCapabilityAnalysis, error) {
+func analyzeModelCapabilitiesCompiled(compiled *compiledReleaseCapabilities, modelID, apiType, baseURL string) (modelCapabilityAnalysis, error) {
 	analysis := modelCapabilityAnalysis{
 		ModelID: modelID,
 		Config:  emptyModelCapabilityConfig(),
@@ -313,12 +313,12 @@ func analyzeModelCapabilitiesCompiled(deps *Deps, compiled *compiledReleaseCapab
 		if !rule.modelRE.MatchString(modelID) {
 			continue
 		}
-		if rule.apiTypeRE != nil && !rule.apiTypeRE.MatchString(deps.Env.GatewayAPIType) {
+		if rule.apiTypeRE != nil && !rule.apiTypeRE.MatchString(apiType) {
 			continue
 		}
 		apply(rule.config)
 	}
-	trimmedBase := strings.TrimRight(deps.Env.GatewayAPIBaseURL, "/")
+	trimmedBase := strings.TrimRight(baseURL, "/")
 	for _, rule := range compiled.providerSiteRules {
 		if !rule.modelRE.MatchString(modelID) {
 			continue
@@ -377,8 +377,8 @@ func effectiveAnalysisModelCapabilities(ctx context.Context, deps *Deps, model s
 	return effectiveAnalysisModelCapabilitiesFrom(analyzed, model)
 }
 
-func effectiveAnalysisModelCapabilitiesCompiled(deps *Deps, compiled *compiledReleaseCapabilities, model store.PlatformModelRecord) (*modelCapabilityConfig, error) {
-	analyzed, err := analyzeModelCapabilitiesCompiled(deps, compiled, model.ModelID)
+func effectiveAnalysisModelCapabilitiesCompiled(deps *Deps, compiled *compiledReleaseCapabilities, model store.PlatformModelRecord, apiType string) (*modelCapabilityConfig, error) {
+	analyzed, err := analyzeModelCapabilitiesCompiled(compiled, model.ModelID, apiType, deps.Env.GatewayAPIBaseURL)
 	if err != nil {
 		return nil, err
 	}

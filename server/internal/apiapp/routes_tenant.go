@@ -380,9 +380,15 @@ func registerTenantRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, err)
 			return
 		}
-		available := make([]gin.H, 0, len(models))
-		for _, model := range models {
-			available = append(available, gin.H{"modelId": model.ModelID, "displayName": store.ModelDisplayName(model.ModelID, model.DisplayName)})
+		candidates, err := evaluateEditingModels(c.Request.Context(), deps, models)
+		if err != nil {
+			internalError(c, deps, err)
+			return
+		}
+		available := make([]gin.H, 0, len(candidates))
+		for _, candidate := range candidates {
+			model := candidate.model
+			available = append(available, gin.H{"modelId": model.ModelID, "displayName": store.ModelDisplayName(model.ModelID, model.DisplayName), "editing": candidate.item.VideoEditingCapability})
 		}
 		mediaOptions, err := tenantMediaPolicy(c.Request.Context(), deps, policy.AllowedModelIDs)
 		if err != nil {
