@@ -27,7 +27,7 @@ func New(deps *Deps) *gin.Engine {
 			}
 			c.Header("Access-Control-Allow-Origin", deps.Env.PublicConsoleOrigin)
 			c.Header("Access-Control-Allow-Credentials", "true")
-			c.Header("Access-Control-Expose-Headers", "ETag, "+mediaCatalogVersionHeader)
+			c.Header("Access-Control-Expose-Headers", "ETag, "+mediaCatalogVersionHeader+", X-Usage-Export-Count, X-Usage-Export-Limit, X-Usage-Export-Truncated, Retry-After")
 			c.Header("Vary", "Origin")
 			if c.Request.Method == http.MethodOptions {
 				c.Header("Access-Control-Allow-Methods", "GET,HEAD,PUT,POST,DELETE,PATCH")
@@ -99,6 +99,10 @@ func recoveryMiddleware(deps *Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				// 已发头的流式导出必须由 net/http 中止连接，吞掉此信号会把半份响应标记为完整。
+				if recovered == http.ErrAbortHandler {
+					panic(http.ErrAbortHandler)
+				}
 				deps.Logger.Error("请求处理失败", "path", c.Request.URL.Path, "error", recovered)
 				if !c.Writer.Written() {
 					c.JSON(500, fail(500, "服务器内部错误"))

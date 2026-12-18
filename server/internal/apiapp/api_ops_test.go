@@ -2,7 +2,13 @@ package apiapp
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +46,20 @@ type blockingUsageCSVStore struct {
 	store.PlatformStore
 	started chan struct{}
 	release chan struct{}
+}
+
+func (s *blockingUsageCSVStore) StreamUsageCSV(ctx context.Context, filter store.UsageFilter, max int64, routing bool, batchSize int64, onBatch func(store.UsageCSVBatch) error) (int64, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+		return 0, fmt.Errorf("超限请求进入了查询")
+	}
+	select {
+	case <-s.release:
+		return s.PlatformStore.StreamUsageCSV(ctx, filter, max, routing, batchSize, onBatch)
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 }
 
 func (s *blockingUsageCSVStore) ListUsageCSV(ctx context.Context, filter store.UsageFilter, max int64, routing bool) ([]store.UsageCSVRow, error) {
@@ -98,6 +118,97 @@ func TestUsageExportConcurrency(t *testing.T) {
 	if rec := f.do("GET", path, cookie, ""); rec.Code != 200 {
 		t.Fatalf("导出结束后未释放槽位 %d", rec.Code)
 	}
+}
+
+type simulatedUsageCSVStore struct {
+	store.PlatformStore
+	matches int64
+	failAt  int
+}
+
+func (s *simulatedUsageCSVStore) StreamUsageCSV(_ context.Context, _ store.UsageFilter, max int64, _ bool, batchSize int64, emit func(store.UsageCSVBatch) error) (int64, error) {
+	count := min(max, s.matches)
+	var sent int64
+	for page := 1; sent < count; page++ {
+		if page == s.failAt {
+			return sent, errors.New("模拟分页查询失败")
+		}
+		rows := make([]store.UsageCSVRow, min(batchSize, count-sent))
+		if err := emit(store.UsageCSVBatch{Rows: rows, Count: count, Truncated: s.matches > max}); err != nil {
+			return sent, err
+		}
+		sent += int64(len(rows))
+	}
+	return sent, nil
+}
+
+func TestUsageExportSnapshotHeaders(t *testing.T) {
+	f := newAPIFixture(t)
+	cookie := f.loginAdmin()
+	f.deps.Env.PublicConsoleOrigin = "https://console.example.test"
+	f.engine = New(f.deps)
+	const path = "/console/api/usage/export"
+	for _, matches := range []int64{0, store.UsageExportStreamBatchSize, store.UsageExportStreamBatchSize + 1, store.MaxUsageExportRows, store.MaxUsageExportRows + 1} {
+		f.deps.Store = &simulatedUsageCSVStore{PlatformStore: f.store, matches: matches}
+		response := f.do("GET", path, cookie, "")
+		headers := response.Result().Header // 必须是首字节时的头，不能用后补的 Trailer。
+		expected := min(matches, store.MaxUsageExportRows)
+		if response.Code != http.StatusOK || headers.Get("X-Usage-Export-Count") != strconv.FormatInt(expected, 10) ||
+			headers.Get("X-Usage-Export-Limit") != strconv.Itoa(store.MaxUsageExportRows) ||
+			(headers.Get("X-Usage-Export-Truncated") == "1") != (matches > store.MaxUsageExportRows) ||
+			!strings.Contains(headers.Get("Access-Control-Expose-Headers"), "X-Usage-Export-Truncated") {
+			t.Fatalf("匹配 %d 行，响应 %d，头 %v", matches, response.Code, headers)
+		}
+		if got := strings.Count(response.Body.String(), "\n"); int64(got) != expected+1 {
+			t.Fatalf("匹配 %d 条，含表头应有 %d 行，实际 %d 行", matches, expected+1, got)
+		}
+	}
+}
+
+func TestUsageExportAbortOnQueryFailure(t *testing.T) {
+	f := newAPIFixture(t)
+	cookie := f.loginAdmin()
+	const path = "/console/api/usage/export"
+	db := &simulatedUsageCSVStore{PlatformStore: f.store, matches: store.UsageExportStreamBatchSize + 1, failAt: 1}
+	f.deps.Store = db
+	if response := f.do("GET", path, cookie, ""); response.Code != http.StatusInternalServerError || response.Header().Get("Content-Disposition") != "" {
+		t.Fatal("首批查询失败不能返回 CSV 附件")
+	}
+	db.failAt = 2
+	// ResponseRecorder 不能判断 HTTP 传输是否被截断，必须通过本地真实连接验证。
+	server := httptest.NewServer(f.engine)
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Cookie", cookie)
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	n, err := io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK || n == 0 || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("半份 CSV 应触发下载失败，status=%d bytes=%d err=%v", resp.StatusCode, n, err)
+	}
+	logs, err := f.store.ListAuditLogs(t.Context(), store.AuditLogFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, log := range logs {
+		if log.Action == "usage.export" {
+			var event struct {
+				Count      int64 `json:"count"`
+				Incomplete bool  `json:"incomplete"`
+			}
+			if err := json.Unmarshal(log.Detail, &event); err != nil || !event.Incomplete || event.Count != store.UsageExportStreamBatchSize {
+				t.Fatalf("中断的导出应记录已完成批次: %+v err=%v", event, err)
+			}
+			return
+		}
+	}
+	t.Fatal("缺少导出中断审计")
 }
 
 func TestUsageExportRequestIDAndOps(t *testing.T) {

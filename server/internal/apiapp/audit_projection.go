@@ -108,6 +108,9 @@ func auditForConsole(c *gin.Context, record store.AdminAuditLogView) auditPublic
 		if truncated, ok := detail["truncated"].(bool); ok {
 			public["truncated"] = truncated
 		}
+		if incomplete, ok := detail["incomplete"].(bool); ok {
+			public["incomplete"] = incomplete
+		}
 	case "member.add":
 		target("user")
 		if role, _ := detail["role"].(string); role == "owner" || role == "admin" || role == "member" || role == "user" {

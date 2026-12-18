@@ -1181,76 +1181,116 @@ func registerConsoleOpsRoutes(router *gin.Engine, deps *Deps) {
 		if !prepareModelDisplay(c, deps) {
 			return
 		}
-		ctx := c.Request.Context()
-		records, err := deps.Store.ListUsageCSV(ctx, filter, store.MaxUsageExportRows, user.Role == store.RoleRoot)
-		if err != nil {
+		// 大导出需要跨批保持只读快照；限制总时长与每批写入时间，避免慢下载长期占用连接。
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 4*time.Minute)
+		defer cancel()
+		controller := http.NewResponseController(c.Writer)
+		defer controller.SetWriteDeadline(time.Time{})
+		isRoot := user.Role == store.RoleRoot
+		filename := "usage-" + deps.Now().UTC().Format("20060102-150405") + ".csv"
+		header := []string{"时间(UTC)", "request_id", "用户ID", "团队ID", "设备ID", "模型", "思考强度", "思考预算Token", "输入Token", "输出Token", "缓存读", "缓存写", "费用microCR", "状态", "错误类型", "延迟ms"}
+		if isRoot {
+			header = append(header, "上游模型", "供应商ID", "客户端IP")
+		}
+		var writer *csv.Writer
+		var expected int64
+		var truncated bool
+		writeBatch := func(batch store.UsageCSVBatch) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
+			if writer == nil {
+				// 首次写入就会提交 HTTP 响应头，浏览器无法从 Trailer 补读总数及截断标记。
+				expected, truncated = batch.Count, batch.Truncated
+				c.Header("content-type", "text/csv; charset=utf-8")
+				c.Header("content-disposition", `attachment; filename="`+filename+`"`)
+				c.Header("cache-control", "no-store")
+				c.Header("x-usage-export-limit", strconv.Itoa(store.MaxUsageExportRows))
+				c.Header("x-usage-export-count", strconv.FormatInt(expected, 10))
+				if truncated {
+					c.Header("x-usage-export-truncated", "1")
+				}
+				if _, err := c.Writer.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+					return err
+				}
+				writer = csv.NewWriter(c.Writer)
+				if err := writer.Write(header); err != nil {
+					return err
+				}
+			}
+			for i := range batch.Rows {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				record := &batch.Rows[i]
+				latency := ""
+				if record.LatencyMs != nil {
+					latency = strconv.FormatInt(*record.LatencyMs, 10)
+				}
+				budget := ""
+				if record.ReasoningBudgetTokens != nil {
+					budget = strconv.FormatInt(*record.ReasoningBudgetTokens, 10)
+				}
+				visibleUser, visibleDevice := consoleAccountID(c, record.UserID), record.DeviceTokenID
+				if visibleUser != record.UserID {
+					visibleDevice = ""
+				}
+				row := []string{isoString(record.CreatedAt), record.RequestID, visibleUser, record.TeamID, visibleDevice, exportUsageModel(c, record.Model), record.ReasoningEffort, budget,
+					strconv.FormatInt(record.InputTokens, 10), strconv.FormatInt(record.OutputTokens, 10), strconv.FormatInt(record.CacheReadTokens, 10), strconv.FormatInt(record.CacheCreationTokens, 10),
+					strconv.FormatInt(record.CreditsMicro, 10), string(record.Status), record.ErrorType, latency}
+				if isRoot {
+					row = append(row, record.UpstreamModel, record.ProviderID, record.ClientIP)
+				}
+				// CSV字段可能包含用户提供的request ID/模型名，防止表格软件把它解释为公式。
+				for j, cell := range row {
+					if strings.HasPrefix(cell, "=") || strings.HasPrefix(cell, "+") || strings.HasPrefix(cell, "-") || strings.HasPrefix(cell, "@") || strings.HasPrefix(cell, "\t") || strings.HasPrefix(cell, "\r") {
+						row[j] = "'" + cell
+					}
+				}
+				if err := writer.Write(row); err != nil {
+					return err
+				}
+			}
+			writer.Flush()
+			if err := writer.Error(); err != nil {
+				return err
+			}
+			return controller.Flush()
+		}
+
+		rowCount, err := deps.Store.StreamUsageCSV(ctx, filter, store.MaxUsageExportRows, isRoot, store.UsageExportStreamBatchSize, writeBatch)
+		if err == nil && writer == nil {
+			err = writeBatch(store.UsageCSVBatch{})
+		}
+		if err == nil && rowCount != expected {
+			err = errors.New("用量导出实际条数与快照不一致")
+		}
+		if err != nil && !c.Writer.Written() {
 			internalError(c, deps, err)
 			return
 		}
 		// 导出是数据外流的主要形式：记录操作者、范围和条数，便于事后审计。
 		exportDetail := map[string]any{
 			"teamId": filter.TeamID, "userId": filter.UserID, "model": filter.Model,
-			"providerId": filter.ProviderID, "count": len(records), "truncated": len(records) >= store.MaxUsageExportRows,
+			"providerId": filter.ProviderID, "count": rowCount, "truncated": truncated,
+		}
+		if err != nil {
+			exportDetail["incomplete"] = true
 		}
 		if filter.TeamID != "" {
 			writeTeamAudit(c.Request.Context(), deps, user, filter.TeamID, "usage.export", "usage", "", exportDetail)
 		} else {
 			writeAudit(c.Request.Context(), deps, user, "usage.export", "usage", "", exportDetail)
 		}
-		filename := "usage-" + deps.Now().UTC().Format("20060102-150405") + ".csv"
-		c.Header("content-type", "text/csv; charset=utf-8")
-		c.Header("content-disposition", `attachment; filename="`+filename+`"`)
-		c.Header("cache-control", "no-store")
-		c.Header("x-usage-export-count", strconv.Itoa(len(records)))
-		c.Header("x-usage-export-limit", strconv.Itoa(store.MaxUsageExportRows))
-		// 查询上限是 100000；达到上限时无法区分“恰好 10 万条”和“被截断”，
-		// 明确标记为可能截断，由控制台提示用户缩小范围。
-		if len(records) >= store.MaxUsageExportRows {
-			c.Header("x-usage-export-truncated", "1")
+		if err != nil {
+			// 已经发送 200 后直接 return 会让客户端把半份 CSV 当成成功下载。
+			// 由 net/http 中止传输，浏览器读取正文会失败，不能把错误 JSON 追加到 CSV。
+			if c.Request.Context().Err() == nil {
+				deps.Logger.Warn("用量 CSV 流式导出中途失败", "error", err, "exportedRows", rowCount)
+			}
+			panic(http.ErrAbortHandler)
 		}
-		_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
-		writer := csv.NewWriter(c.Writer)
-		header := []string{"时间(UTC)", "request_id", "用户ID", "团队ID", "设备ID", "模型", "思考强度", "思考预算Token", "输入Token", "输出Token", "缓存读", "缓存写", "费用microCR", "状态", "错误类型", "延迟ms"}
-		if user.Role == store.RoleRoot {
-			header = append(header, "上游模型", "供应商ID", "客户端IP")
-		}
-		if err := writer.Write(header); err != nil {
-			return
-		}
-		for i := range records {
-			if ctx.Err() != nil {
-				return
-			}
-			record := &records[i]
-			latency := ""
-			if record.LatencyMs != nil {
-				latency = strconv.FormatInt(*record.LatencyMs, 10)
-			}
-			budget := ""
-			if record.ReasoningBudgetTokens != nil {
-				budget = strconv.FormatInt(*record.ReasoningBudgetTokens, 10)
-			}
-			visibleUser, visibleDevice := consoleAccountID(c, record.UserID), record.DeviceTokenID
-			if visibleUser != record.UserID {
-				visibleDevice = ""
-			}
-			row := []string{isoString(record.CreatedAt), record.RequestID, visibleUser, record.TeamID, visibleDevice, exportUsageModel(c, record.Model), record.ReasoningEffort, budget,
-				strconv.FormatInt(record.InputTokens, 10), strconv.FormatInt(record.OutputTokens, 10), strconv.FormatInt(record.CacheReadTokens, 10), strconv.FormatInt(record.CacheCreationTokens, 10),
-				strconv.FormatInt(record.CreditsMicro, 10), string(record.Status), record.ErrorType, latency}
-			if user.Role == store.RoleRoot {
-				row = append(row, record.UpstreamModel, record.ProviderID, record.ClientIP)
-			}
-			// CSV字段可能包含用户提供的request ID/模型名，防止表格软件把它解释为公式。
-			for i, cell := range row {
-				if strings.HasPrefix(cell, "=") || strings.HasPrefix(cell, "+") || strings.HasPrefix(cell, "-") || strings.HasPrefix(cell, "@") || strings.HasPrefix(cell, "\t") || strings.HasPrefix(cell, "\r") {
-					row[i] = "'" + cell
-				}
-			}
-			if err := writer.Write(row); err != nil {
-				return
-			}
-		}
-		writer.Flush()
 	})
 
 	// ---- devices ----
