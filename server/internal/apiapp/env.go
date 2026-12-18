@@ -81,6 +81,8 @@ type Env struct {
 	PendingSettlementDir string
 	// AuditOutboxDir:审计写入失败时的本地持久化队列。
 	AuditOutboxDir string
+	// 单机网关定时写入的统计快照；留空时不启用监控。
+	GatewayStatsFile string
 	// ReleaseManifestEnabled:桌面更新清单已接入真实安装包分发；未启用时禁止强制更新。
 	ReleaseManifestEnabled bool
 	SnapAnyAPIKey          string
@@ -261,6 +263,7 @@ func LoadPlatformEnv() (*Env, error) {
 		TurnstileVerifyURL:     platformenv.EnvOr("TURNSTILE_VERIFY_URL", turnstile.DefaultEndpoint),
 		PendingSettlementDir:   platformenv.EnvOr("PENDING_SETTLEMENT_DIR", "./data/pending-settlements"),
 		AuditOutboxDir:         platformenv.EnvOr("AUDIT_OUTBOX_DIR", "./data/audit-outbox"),
+		GatewayStatsFile:       strings.TrimSpace(os.Getenv("GATEWAY_STATS_FILE")),
 		ReleaseManifestEnabled: platformenv.Truthy(os.Getenv("RELEASE_MANIFEST_ENABLED")),
 		SnapAnyAPIKey:          strings.TrimSpace(os.Getenv("SNAPANY_API_KEY")),
 		AlipayAppID:            strings.TrimSpace(os.Getenv("ALIPAY_APP_ID")),

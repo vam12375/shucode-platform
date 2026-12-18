@@ -163,13 +163,11 @@ func (f *providerEventFilter) pushWithScanner(raw []byte, scanner sseFrameConsum
 					val = val[1:]
 				}
 				f.dataLinesBuf = append(f.dataLinesBuf, val)
+			} else if bytes.Equal(line, []byte("data")) {
+				f.dataLinesBuf = append(f.dataLinesBuf, nil)
 			} else if bytes.HasPrefix(line, bEventPrefix) {
 				eventName = bytes.TrimSpace(line[len(bEventPrefix):])
 			}
-		}
-
-		if scanner != nil {
-			scanner.ConsumeFrame(eventName, f.dataLinesBuf)
 		}
 
 		errorEvent := bytes.Equal(eventName, bErrorWord) || bytes.Equal(eventName, bResponseFailed)
@@ -185,6 +183,12 @@ func (f *providerEventFilter) pushWithScanner(raw []byte, scanner sseFrameConsum
 				f.payloadBuf = append(f.payloadBuf, dl...)
 			}
 			payload = f.payloadBuf
+			// 计量和脱敏必须读取同一份完整事件，复用已拼好的多行 payload。
+			f.dataLinesBuf = f.dataLinesBuf[:1]
+			f.dataLinesBuf[0] = payload
+		}
+		if scanner != nil {
+			scanner.ConsumeFrame(eventName, f.dataLinesBuf)
 		}
 
 		var clean []byte

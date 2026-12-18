@@ -29,8 +29,8 @@ func TestGatewayLimiterRPM(t *testing.T) {
 
 func TestGatewayLimiterRPMMembersAreUniqueAcrossInstances(t *testing.T) {
 	a, b := NewGatewayLimiter(nil), NewGatewayLimiter(nil)
-	aFirst, bFirst := a.nextRPMMember(), b.nextRPMMember()
-	if aFirst == bFirst || aFirst == a.nextRPMMember() || bFirst == b.nextRPMMember() {
+	aFirst, bFirst := a.nextMember(), b.nextMember()
+	if aFirst == bFirst || aFirst == a.nextMember() || bFirst == b.nextMember() {
 		t.Fatal("RPM 成员必须在单实例内和跨实例保持唯一")
 	}
 }
@@ -46,10 +46,11 @@ func TestGatewayLimiterTPM(t *testing.T) {
 	}
 }
 
-func TestGatewayLimiterRedisTMPScript(t *testing.T) {
+func gatewayTestRedis(t *testing.T) *redis.Client {
+	t.Helper()
 	url := os.Getenv("TEST_REDIS_URL")
 	if url == "" {
-		t.Skip("未设置 TEST_REDIS_URL，跳过 Redis TPM 测试")
+		t.Skip("未设置 TEST_REDIS_URL，跳过 Redis 网关限流测试")
 	}
 	opts, err := redis.ParseURL(url)
 	if err != nil {
@@ -57,7 +58,12 @@ func TestGatewayLimiterRedisTMPScript(t *testing.T) {
 	}
 	opts.DB = 15
 	client := redis.NewClient(opts)
-	defer client.Close()
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func TestGatewayLimiterRedisTMPScript(t *testing.T) {
+	client := gatewayTestRedis(t)
 	ctx := context.Background()
 	keys, _ := client.Keys(ctx, "gw:tpm:redis-tpm:*").Result()
 	if len(keys) > 0 {
@@ -73,31 +79,21 @@ func TestGatewayLimiterRedisTMPScript(t *testing.T) {
 }
 
 func TestGatewayLimiterRedisConcurrencyScript(t *testing.T) {
-	url := os.Getenv("TEST_REDIS_URL")
-	if url == "" {
-		t.Skip("未设置 TEST_REDIS_URL，跳过 Redis 并发槽测试")
-	}
-	opts, err := redis.ParseURL(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts.DB = 15
-	client := redis.NewClient(opts)
-	defer client.Close()
+	client := gatewayTestRedis(t)
 	ctx := context.Background()
-	key := "gw:conc:redis-conc"
-	_ = client.Del(ctx, key).Err()
 	limiter := NewGatewayLimiter(client)
-	release, ok, err := limiter.AcquireConcurrency(ctx, "redis-conc", 1)
+	defer limiter.Close()
+	key := "redis-conc-" + limiter.nextMember()
+	release, ok, err := limiter.AcquireConcurrency(ctx, key, 1)
 	if err != nil || !ok {
 		t.Fatalf("首个 Redis 并发槽应获得: %v %v", ok, err)
 	}
-	if _, ok, _ := limiter.AcquireConcurrency(ctx, "redis-conc", 1); ok {
+	if _, ok, _ := limiter.AcquireConcurrency(ctx, key, 1); ok {
 		t.Fatal("超过 Redis 并发上限应拒绝")
 	}
 	release()
 	release() // 幂等释放不应把计数压到负数。
-	release2, ok, err := limiter.AcquireConcurrency(ctx, "redis-conc", 1)
+	release2, ok, err := limiter.AcquireConcurrency(ctx, key, 1)
 	if err != nil || !ok {
 		t.Fatalf("释放后应可再次获得: %v %v", ok, err)
 	}
@@ -105,21 +101,11 @@ func TestGatewayLimiterRedisConcurrencyScript(t *testing.T) {
 }
 
 func TestGatewayLimiterRedisConcurrencyRenewsActiveLease(t *testing.T) {
-	url := os.Getenv("TEST_REDIS_URL")
-	if url == "" {
-		t.Skip("未设置 TEST_REDIS_URL，跳过 Redis 并发槽续租测试")
-	}
-	opts, err := redis.ParseURL(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts.DB = 15
-	client := redis.NewClient(opts)
-	defer client.Close()
+	client := gatewayTestRedis(t)
 	ctx := context.Background()
 	limiter := NewGatewayLimiter(client)
 	defer limiter.Close()
-	key := "redis-renew-" + limiter.nextRPMMember()
+	key := "redis-renew-" + limiter.nextMember()
 	release, ok, err := limiter.AcquireConcurrency(ctx, key, 1)
 	if err != nil || !ok {
 		t.Fatalf("首个 Redis 并发槽应获得: %v %v", ok, err)
@@ -184,20 +170,20 @@ func TestMemGatewayLimiterEvictsExpiredKeys(t *testing.T) {
 func TestGatewayLimiterCentralizedRenewalRefcountAndClose(t *testing.T) {
 	limiter := NewGatewayLimiter(nil)
 	limiter.renewInterval = 50 * time.Millisecond
-	limiter.trackActiveConcurrencyKey("gw:conc:team-a")
-	limiter.trackActiveConcurrencyKey("gw:conc:team-a")
-	limiter.trackActiveConcurrencyKey("gw:conc:team-b")
+	limiter.trackActiveConcurrencyKey("gw:conc:team-a", "a1")
+	limiter.trackActiveConcurrencyKey("gw:conc:team-a", "a2")
+	limiter.trackActiveConcurrencyKey("gw:conc:team-b", "b1")
 
 	limiter.renewMu.Lock()
-	if limiter.activeKeys["gw:conc:team-a"] != 2 || limiter.activeKeys["gw:conc:team-b"] != 1 || !limiter.renewStarted {
+	if len(limiter.activeKeys["gw:conc:team-a"]) != 2 || len(limiter.activeKeys["gw:conc:team-b"]) != 1 || !limiter.renewStarted {
 		limiter.renewMu.Unlock()
 		t.Fatalf("unexpected activeKeys state: %+v started=%v", limiter.activeKeys, limiter.renewStarted)
 	}
 	limiter.renewMu.Unlock()
 
-	limiter.untrackActiveConcurrencyKey("gw:conc:team-a")
-	limiter.untrackActiveConcurrencyKey("gw:conc:team-a")
-	limiter.untrackActiveConcurrencyKey("gw:conc:team-b")
+	limiter.untrackActiveConcurrencyKey("gw:conc:team-a", "a1")
+	limiter.untrackActiveConcurrencyKey("gw:conc:team-a", "a2")
+	limiter.untrackActiveConcurrencyKey("gw:conc:team-b", "b1")
 
 	limiter.renewMu.Lock()
 	if len(limiter.activeKeys) != 0 {
@@ -209,4 +195,118 @@ func TestGatewayLimiterCentralizedRenewalRefcountAndClose(t *testing.T) {
 	// Close 必须幂等且快速退出后台续租协程。
 	limiter.Close()
 	limiter.Close()
+}
+
+func TestGatewayLimiterRedisLeasesExpireIndependently(t *testing.T) {
+	ctx := context.Background()
+	client := gatewayTestRedis(t)
+	for _, prefix := range []string{"team:", "apikey:"} {
+		t.Run(prefix, func(t *testing.T) {
+			a, b := NewGatewayLimiter(client), NewGatewayLimiter(client)
+			defer a.Close()
+			defer b.Close()
+			key := prefix + a.nextMember()
+			keys := concurrencyKeys("gw:conc:" + key)
+			defer client.Del(ctx, keys...)
+			acquire := func(l *GatewayLimiter, want bool) func() {
+				t.Helper()
+				release, ok, err := l.AcquireConcurrency(ctx, key, 2)
+				if err != nil || ok != want {
+					t.Fatalf("acquire=%v want=%v err=%v", ok, want, err)
+				}
+				return release
+			}
+			releaseA := acquire(a, true)
+			id, err := client.ZRange(ctx, keys[1], 0, -1).Result()
+			if err != nil || len(id) != 1 {
+				t.Fatalf("A 的租约=%v err=%v", id, err)
+			}
+			releaseB := acquire(b, true)
+			acquire(b, false)
+
+			// A 失联。用已过期时间代替等待 5 分钟，B 的续租不能保活 A 的槽位。
+			if err := client.ZAddXX(ctx, keys[1], redis.Z{Member: id[0], Score: 1}).Err(); err != nil {
+				t.Fatal(err)
+			}
+			b.renewActiveKeys()
+			if count, err := client.Get(ctx, keys[0]).Int(); err != nil || count != 1 {
+				t.Fatalf("应只剩 B 的租约: count=%d err=%v", count, err)
+			}
+			releaseC := acquire(b, true)
+			a.renewActiveKeys()
+			if n, err := client.ZCard(ctx, keys[1]).Result(); err != nil || n != 2 {
+				t.Fatalf("迟到的续租不应复活 A: count=%d err=%v", n, err)
+			}
+			releaseA()
+			acquire(b, false)
+			releaseB()
+			releaseC()
+			if n, err := client.Exists(ctx, keys...).Result(); err != nil || n != 0 {
+				t.Fatalf("释放后残余键=%d err=%v", n, err)
+			}
+		})
+	}
+}
+
+func TestGatewayLimiterRedisRollingUpgrade(t *testing.T) {
+	ctx := context.Background()
+	client := gatewayTestRedis(t)
+	limiter := NewGatewayLimiter(client)
+	defer limiter.Close()
+	key := "team:" + limiter.nextMember()
+	keys := concurrencyKeys("gw:conc:" + key)
+	defer client.Del(ctx, keys...)
+	// 旧实例只维护整数键，和新实例共享上限。
+	if err := client.Set(ctx, keys[0], 1, 5*time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	release, ok, err := limiter.AcquireConcurrency(ctx, key, 2)
+	if err != nil || !ok {
+		t.Fatalf("旧版已持一槽，新版应能再取一槽: %v %v", ok, err)
+	}
+	if n, err := client.Incr(ctx, keys[0]).Result(); err != nil || n != 3 {
+		t.Fatalf("旧版 INCR 应识别到超限: %d %v", n, err)
+	}
+	if err := client.Decr(ctx, keys[0]).Err(); err != nil {
+		t.Fatal(err)
+	}
+	limiter.renewActiveKeys()
+	if _, ok, err := limiter.AcquireConcurrency(ctx, key, 2); err != nil || ok {
+		t.Fatalf("混版续租后不应超发: %v %v", ok, err)
+	}
+	release()
+	if n, err := client.Decr(ctx, keys[0]).Result(); err != nil || n != 0 {
+		t.Fatalf("新版释放时应保留旧槽，旧版释放后应为 0: %d %v", n, err)
+	}
+}
+
+func TestGatewayLimiterRedisRenewalBatches(t *testing.T) {
+	ctx := context.Background()
+	client := gatewayTestRedis(t)
+	limiter := NewGatewayLimiter(client)
+	defer limiter.Close()
+	keys := concurrencyKeys("gw:conc:batch:" + limiter.nextMember())
+	defer client.Del(ctx, keys...)
+	now, err := client.Time(ctx).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 257
+	var leases []redis.Z
+	for range n {
+		member := limiter.nextMember()
+		leases = append(leases, redis.Z{Member: member, Score: float64(now.Add(time.Minute).UnixMilli())})
+		limiter.trackActiveConcurrencyKey(keys[0], member)
+	}
+	if err := client.ZAdd(ctx, keys[1], leases...).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Set(ctx, keys[0], n, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	limiter.renewActiveKeys()
+	threshold := fmt.Sprint(now.Add(4 * time.Minute).UnixMilli())
+	if count, err := client.ZCount(ctx, keys[1], threshold, "+inf").Result(); err != nil || count != n {
+		t.Fatalf("应分批续租所有活跃成员: count=%d err=%v", count, err)
+	}
 }

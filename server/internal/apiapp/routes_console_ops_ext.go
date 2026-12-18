@@ -3,6 +3,8 @@ package apiapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/vam12375/shucode-platform/server/internal/credits"
 	"github.com/vam12375/shucode-platform/server/internal/events"
+	"github.com/vam12375/shucode-platform/server/internal/gatewaystats"
 	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
@@ -317,6 +320,35 @@ func registerConsoleOpsExtRoutes(router *gin.Engine, deps *Deps) {
 	})
 
 	// ---- ops ----
+
+	group.GET("/ops/gateway-stats", func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		if _, ok := requireRoot(c.Request.Context(), deps, c); !ok {
+			return
+		}
+		path := deps.Env.GatewayStatsFile
+		if path == "" {
+			c.JSON(200, okData(gin.H{"status": "unconfigured"}))
+			return
+		}
+		sample, err := gatewaystats.Read(path)
+		if errors.Is(err, os.ErrNotExist) {
+			c.JSON(200, okData(gin.H{"status": "missing"}))
+			return
+		}
+		if err != nil {
+			c.JSON(503, fail(503, "无法读取网关监控数据，请检查共享卷和文件权限。"))
+			return
+		}
+		// 以服务端时间为准。网关停机后旧文件仍在卷内，不能把最后一次读数继续展示为实时值。
+		const freshness = 5 * time.Second
+		age := deps.Now().Sub(sample.SampledAt)
+		if age < -freshness || age >= freshness {
+			c.JSON(200, okData(gin.H{"status": "stale", "sampledAt": sample.SampledAt}))
+			return
+		}
+		c.JSON(200, okData(gin.H{"status": "live", "snapshot": sample, "validForMs": (freshness - max(age, 0)).Milliseconds()}))
+	})
 
 	group.GET("/ops/overview", func(c *gin.Context) {
 		if _, ok := requireRoot(c.Request.Context(), deps, c); !ok {

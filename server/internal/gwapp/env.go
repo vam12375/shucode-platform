@@ -12,6 +12,7 @@ import (
 
 // env.ts 的镜像:变量名/默认值/校验逐项一致。
 type Env struct {
+	Traffic         TrafficConfig
 	Port            int
 	Host            string
 	TrustedProxyIPs []string
@@ -44,6 +45,10 @@ type Env struct {
 }
 
 func LoadEnv() (*Env, error) {
+	traffic, err := loadTrafficConfig()
+	if err != nil {
+		return nil, err
+	}
 	portRaw := firstNonEmpty(strings.TrimSpace(os.Getenv("GATEWAY_PORT")), strings.TrimSpace(os.Getenv("PORT")), "8788")
 	port, err := strconv.Atoi(portRaw)
 	if err != nil || port <= 0 || port > 65535 {
@@ -102,6 +107,7 @@ func LoadEnv() (*Env, error) {
 		holidays[value] = true
 	}
 	return &Env{
+		Traffic:                      traffic,
 		Port:                         port,
 		Host:                         platformenv.EnvOr("HOST", "0.0.0.0"),
 		TrustedProxyIPs:              trusted,

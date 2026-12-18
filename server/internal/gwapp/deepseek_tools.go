@@ -155,26 +155,17 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 		return
 	}
 	c.Header("x-request-id", requestID)
-	device, user, ok := authenticate(c.Request, deps, deepSeekToolError, c)
+	caller, raw, releaseGlobal, ok := admitGatewayCall(c, deps, deepSeekToolError, false, maxDeepSeekToolBody)
 	if !ok {
 		return
 	}
-	membership, policy, ok := resolveGatewayTeam(c, deps, user.ID, device, deepSeekToolError)
-	if !ok {
-		return
-	}
-	if now := deps.Now(); deps.shouldTouchDevice(device.ID, device.LastUsedAt, now) {
-		if err := deps.Store.TouchDeviceToken(c.Request.Context(), device.ID, now); err != nil {
+	defer releaseGlobal()
+	if now := deps.Now(); deps.shouldTouchDevice(caller.deviceID, caller.deviceLastUsedAt, now) {
+		if err := deps.Store.TouchDeviceToken(c.Request.Context(), caller.deviceID, now); err != nil {
 			deps.Logger.Warn("设备活跃时间更新失败", "error", err)
 		}
 	}
 
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxDeepSeekToolBody)
-	raw, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		deepSeekToolError(c, 413, "invalid_request_error", "请求体超过 1 MiB 上限")
-		return
-	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
 		deepSeekToolError(c, 400, "invalid_request_error", "请求体不是合法 JSON 对象")
@@ -211,16 +202,16 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 	if kind == "fetch" {
 		fee = snapshot.FetchSaleMicro
 	}
-	release, allowed := acquireDeepSeekToolFlow(c, deps, effectiveTeamLimits(membership.Team, policy))
+	release, allowed := acquireDeepSeekToolFlow(c, deps, effectiveTeamLimits(caller.team, caller.policy))
 	if !allowed {
 		return
 	}
 	defer release()
-	reservationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("deepseek-tool:"+membership.Team.ID+":"+user.ID+":"+requestID+":"+kind)).String()
+	reservationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("deepseek-tool:"+caller.team.ID+":"+caller.userID+":"+requestID+":"+kind)).String()
 	decision, err := deps.Store.AdmitUsage(c.Request.Context(), store.ReserveQuotaInput{
-		ID: reservationID, TeamID: membership.Team.ID, UserID: user.ID,
+		ID: reservationID, TeamID: caller.team.ID, UserID: caller.userID,
 		RequestID: requestID, Micro: fee, CreatedAt: createdAt,
-		BillingBindingID: strings.TrimSpace(c.GetHeader("x-mendao-billing-binding")), DeviceTokenID: device.ID,
+		BillingBindingID: strings.TrimSpace(c.GetHeader("x-mendao-billing-binding")), DeviceTokenID: caller.deviceID,
 	})
 	if err != nil {
 		deps.Logger.Error("DeepSeek 工具额度准入失败", "error", err)
@@ -249,7 +240,7 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 
 	response, status, costReason, callErr := callDeepSeekTool(c.Request.Context(), deps, snapshot, kind, upstreamBody)
 	if callErr != nil {
-		if err := settleDeepSeekToolUsage(c, deps, snapshot, reservationID, requestID, membership.Team.ID, user.ID, device.ID, kind, createdAt, false, costReason, store.UsageStatusError, "upstream_error"); err != nil {
+		if err := settleDeepSeekToolUsage(c, deps, snapshot, reservationID, requestID, caller.team.ID, caller.userID, caller.deviceID, kind, createdAt, false, costReason, store.UsageStatusError, "upstream_error"); err != nil {
 			deepSeekToolError(c, 503, "api_error", "用量结算暂不可用")
 			return
 		}
@@ -277,7 +268,7 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 			errorType = "invalid_response"
 			costReason = "tool_outcome_unknown"
 		}
-		if err := settleDeepSeekToolUsage(c, deps, snapshot, reservationID, requestID, membership.Team.ID, user.ID, device.ID, kind, createdAt, false, costReason, store.UsageStatusError, errorType); err != nil {
+		if err := settleDeepSeekToolUsage(c, deps, snapshot, reservationID, requestID, caller.team.ID, caller.userID, caller.deviceID, kind, createdAt, false, costReason, store.UsageStatusError, errorType); err != nil {
 			deepSeekToolError(c, 503, "api_error", "用量结算暂不可用")
 			return
 		}
@@ -288,7 +279,7 @@ func handleDeepSeekTool(c *gin.Context, deps Deps, kind string) {
 		c.Data(200, "application/json; charset=utf-8", response)
 		return
 	}
-	if err := settleDeepSeekToolUsage(c, deps, snapshot, reservationID, requestID, membership.Team.ID, user.ID, device.ID, kind, createdAt, true, "", store.UsageStatusOk, ""); err != nil {
+	if err := settleDeepSeekToolUsage(c, deps, snapshot, reservationID, requestID, caller.team.ID, caller.userID, caller.deviceID, kind, createdAt, true, "", store.UsageStatusOk, ""); err != nil {
 		deepSeekToolError(c, 503, "api_error", "用量结算暂不可用")
 		return
 	}

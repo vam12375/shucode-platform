@@ -69,7 +69,8 @@ func main() {
 		}
 	}
 
-	var redisClient *redis.Client
+	// 未配置 Redis 时必须传入 nil 接口，带类型的空指针会让网关误走 Redis 限流分支。
+	var redisClient redis.UniversalClient
 	var configEvents events.Bus
 	if env.RedisURL != "" {
 		options, err := redis.ParseURL(env.RedisURL)
@@ -92,6 +93,13 @@ func main() {
 	}
 
 	rateLimiter := ratelimit.NewGatewayLimiter(redisClient)
+	traffic := env.Traffic
+	admission := gwapp.NewAdmission(rateLimiter, traffic.Limit, traffic.QueueLimit, traffic.Wait)
+	var streams *gwapp.StreamMetrics
+	if traffic.StatsFile != "" {
+		streams = &gwapp.StreamMetrics{}
+	}
+	gwapp.StartTrafficMonitor(ctx, traffic, admission, streams, logger)
 	configCache := gwapp.NewGatewayConfigCache(ctx, platformStore, env, secretBox, configEvents, 30*time.Second, time.Now)
 
 	settlementCompensator := compensation.NewSettlementCompensator(
@@ -105,6 +113,8 @@ func main() {
 		SecretBox:          secretBox,
 		Trusted:            gwapp.NewTrustedProxies(env.TrustedProxyIPs),
 		RateLimiter:        rateLimiter,
+		Admission:          admission,
+		StreamMetrics:      streams,
 		ConfigEvents:       configEvents,
 		ConfigCache:        configCache,
 		SettlementFallback: settlementCompensator,
@@ -119,29 +129,9 @@ func main() {
 	}
 	engine := gwapp.New(deps)
 
-	// 预留回收：进程异常/客户端长时间挂起时，避免 reserved_credits 永久占用。
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case now := <-ticker.C:
-				// expires_at 在预留创建时已加 TTL，这里直接按当前时间回收，避免再叠加一个 TTL。
-				count, err := platformStore.ExpireStaleReservations(ctx, now)
-				if err != nil {
-					logger.Warn("过期预留回收失败", "error", err)
-					continue
-				}
-				if count > 0 {
-					logger.Info("已回收过期预留", "count", count)
-				}
-			}
-		}
-	}()
-	// 结算补偿与预留回收并行：前者把失败结算从 spool/待结算表重放进权威事务。
-	settlementCompensator.Run(ctx, 30*time.Second)
+	// 结算补偿与过期预留回收已统一归口至 api 进程执行：
+	// gateway 仅保留 SettlementFallback.Persist 负责失败时落 pending_settlements/共享 spool，
+	// 不再启动重复的 Reconcile/ExpireStaleReservations 后台轮询，消除跨进程重复扫表与锁竞争。
 	gwapp.StartProviderProber(ctx, deps, env.ProviderProbeInterval)
 	gwapp.StartBackgroundGenerationWorker(ctx, deps, 2*time.Second)
 
@@ -151,7 +141,7 @@ func main() {
 		Handler: engine,
 		// 流式响应不受 WriteTimeout 约束；客户端上传、请求头与空闲连接有明确上限。
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       120 * time.Second,
+		ReadTimeout:       gwapp.GatewayReadTimeout,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
@@ -170,6 +160,7 @@ func main() {
 	signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-shutdown
 	logger.Info("收到停止信号，正在退出", "signal", sig.String())
+	admission.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)

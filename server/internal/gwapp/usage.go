@@ -454,6 +454,37 @@ func (s *sseSplitter) push(chunk string) {
 
 func (s *sseSplitter) dropped() int64 { return s.overflowed }
 
+// SSE 的事件边界是空行，同一事件的多条 data 必须用换行拼接。逐行解 JSON
+// 会把跨行的合法 usage 当作坏帧，也可能把无效事件中的局部 JSON 当作用量。
+func ssePayload(dataLines [][]byte) []byte {
+	switch len(dataLines) {
+	case 0:
+		return nil
+	case 1:
+		return dataLines[0]
+	default:
+		return bytes.Join(dataLines, []byte{'\n'})
+	}
+}
+
+func newUsageSplitter(scanner sseFrameConsumer) *sseSplitter {
+	return newSSESplitter(func(rawEvent string) {
+		var eventName []byte
+		var dataLines [][]byte
+		for line := range strings.SplitSeq(rawEvent, "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			if name, ok := strings.CutPrefix(line, "event:"); ok {
+				eventName = []byte(strings.TrimSpace(name))
+			} else if data, ok := strings.CutPrefix(line, "data:"); ok {
+				dataLines = append(dataLines, []byte(strings.TrimPrefix(data, " ")))
+			} else if line == "data" {
+				dataLines = append(dataLines, nil)
+			}
+		}
+		scanner.ConsumeFrame(eventName, dataLines)
+	})
+}
+
 // ---- OpenAI chat 扫描器(取最后一条 usage chunk) ----
 
 type OpenAIScanner struct {
@@ -466,15 +497,7 @@ type OpenAIScanner struct {
 
 func NewOpenAIScanner() *OpenAIScanner {
 	scanner := &OpenAIScanner{}
-	scanner.splitter = newSSESplitter(func(rawEvent string) {
-		for line := range strings.SplitSeq(rawEvent, "\n") {
-			line = strings.TrimSuffix(line, "\r")
-			if !strings.HasPrefix(line, "data:") {
-				continue
-			}
-			scanner.handleDataBytes([]byte(line[5:]))
-		}
-	})
+	scanner.splitter = newUsageSplitter(scanner)
 	return scanner
 }
 
@@ -513,9 +536,7 @@ func (s *OpenAIScanner) handleDataBytes(raw []byte) {
 }
 
 func (s *OpenAIScanner) ConsumeFrame(_ []byte, dataLines [][]byte) {
-	for _, line := range dataLines {
-		s.handleDataBytes(line)
-	}
+	s.handleDataBytes(ssePayload(dataLines))
 }
 
 func (s *OpenAIScanner) Push(chunk string)   { s.splitter.push(chunk) }
@@ -538,47 +559,12 @@ type AnthropicScanner struct {
 
 func NewAnthropicScanner() *AnthropicScanner {
 	scanner := &AnthropicScanner{}
-	scanner.splitter = newSSESplitter(func(rawEvent string) {
-		scanner.handleRawEvent(rawEvent)
-	})
+	scanner.splitter = newUsageSplitter(scanner)
 	return scanner
 }
 
-func (s *AnthropicScanner) handleRawEvent(rawEvent string) {
-	var eventName []byte
-	var dataLines [][]byte
-	for line := range strings.SplitSeq(rawEvent, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(line, "event:") {
-			eventName = bytes.TrimSpace([]byte(line[6:]))
-		} else if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, bytes.TrimLeft([]byte(line[5:]), " \t"))
-		}
-	}
-	s.ConsumeFrame(eventName, dataLines)
-}
-
 func (s *AnthropicScanner) ConsumeFrame(eventName []byte, dataLines [][]byte) {
-	if len(dataLines) == 0 {
-		return
-	}
-	var data []byte
-	if len(dataLines) == 1 {
-		data = bytes.TrimLeft(dataLines[0], " \t")
-	} else {
-		total := len(dataLines) - 1
-		for _, line := range dataLines {
-			total += len(bytes.TrimLeft(line, " \t"))
-		}
-		joined := make([]byte, 0, total)
-		for i, line := range dataLines {
-			if i > 0 {
-				joined = append(joined, '\n')
-			}
-			joined = append(joined, bytes.TrimLeft(line, " \t")...)
-		}
-		data = joined
-	}
+	data := bytes.TrimSpace(ssePayload(dataLines))
 	if len(data) == 0 || bytes.Equal(data, bDone) {
 		return
 	}
@@ -652,15 +638,7 @@ type ResponsesScanner struct {
 
 func NewResponsesScanner() *ResponsesScanner {
 	scanner := &ResponsesScanner{}
-	scanner.splitter = newSSESplitter(func(rawEvent string) {
-		for line := range strings.SplitSeq(rawEvent, "\n") {
-			line = strings.TrimSuffix(line, "\r")
-			if !strings.HasPrefix(line, "data:") {
-				continue
-			}
-			scanner.handleDataBytes([]byte(line[5:]))
-		}
-	})
+	scanner.splitter = newUsageSplitter(scanner)
 	return scanner
 }
 
@@ -696,9 +674,7 @@ func (s *ResponsesScanner) handleDataBytes(raw []byte) {
 }
 
 func (s *ResponsesScanner) ConsumeFrame(_ []byte, dataLines [][]byte) {
-	for _, line := range dataLines {
-		s.handleDataBytes(line)
-	}
+	s.handleDataBytes(ssePayload(dataLines))
 }
 
 func (s *ResponsesScanner) Push(chunk string)   { s.splitter.push(chunk) }

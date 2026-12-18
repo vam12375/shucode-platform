@@ -250,6 +250,8 @@ func main() {
 	deps.Media = apiapp.NewMediaService(deps)
 	go deps.Media.Run(runCtx)
 	apiapp.StartAlertEvaluator(runCtx, deps, time.Minute)
+	// SettlementCompensator 与 ExpireStaleReservations 统一归口到 api 进程执行，
+	// 消除 api/gateway 双进程重复扫 spool、重复扫 pending_settlements 与重复抢锁回收过期预留。
 	apiapp.StartReservationSweeper(runCtx, deps, time.Minute)
 	apiapp.StartExpirationSweeper(runCtx, deps, 10*time.Minute)
 	apiapp.StartPaymentReconciler(runCtx, deps, time.Minute)

@@ -46,7 +46,8 @@ func StartReservationSweeper(ctx context.Context, deps *Deps, interval time.Dura
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				count, err := deps.Store.ExpireStaleReservations(ctx, now.Add(-deps.Env.ReservationTTL))
+				// expires_at 在预留创建时已加 ReservationTTL，直接以当前时间回收，避免重复叠加一个 TTL。
+				count, err := deps.Store.ExpireStaleReservations(ctx, now)
 				if err != nil {
 					deps.Logger.Warn("过期预留回收失败", "error", err)
 					continue

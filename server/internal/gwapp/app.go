@@ -36,13 +36,14 @@ import (
 )
 
 const (
-	maxMaxTokens             = 256_000
-	defaultMaxTokens         = 4_096
-	maxUpstreamErrorBytes    = 1_000_000
-	maxGatewayRequestBytes   = 32 << 20 // 32 MiB，覆盖带图片的多模态请求
-	maxUpstreamResponseBytes = 32 << 20
-	maxOutputCandidates      = 16
-	maxRequestIDLength       = 128
+	maxMaxTokens              = 256_000
+	defaultMaxTokens          = 4_096
+	maxUpstreamErrorBytes     = 1_000_000
+	upstreamErrorDrainTimeout = 250 * time.Millisecond
+	maxGatewayRequestBytes    = 32 << 20 // 32 MiB，覆盖带图片的多模态请求
+	maxUpstreamResponseBytes  = 32 << 20
+	maxOutputCandidates       = 16
+	maxRequestIDLength        = 128
 )
 
 type Deps struct {
@@ -54,7 +55,9 @@ type Deps struct {
 	SecretBox  *crypto.SecretBox // PLATFORM_SECRET_KEY 缺省时为 nil(绑定供应商密文不可解析)
 	Trusted    trustedProxies
 	// RateLimiter 为 nil 时跳过团队级限流（测试/极简部署）。
-	RateLimiter *ratelimit.GatewayLimiter
+	RateLimiter   *ratelimit.GatewayLimiter
+	Admission     *Admission
+	StreamMetrics *StreamMetrics
 	// ConfigEvents 与 ConfigCache 为可选的事件驱动不可变快照缓存；测试未注入时直连 Store。
 	ConfigEvents events.Bus
 	ConfigCache  *GatewayConfigCache
@@ -658,13 +661,15 @@ func reservationRequestWindows(ttl time.Duration) (requestLifetime, settlementTi
 }
 
 func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
+	arrived := time.Now()
 	ctx := c.Request.Context()
 	// ---- 鉴权 ----
 	allowsPersonalKey := spec.routePath == "/v1/chat/completions" || spec.routePath == "/v1/responses"
-	caller, ok := authenticateModelCaller(c, deps, spec.errorResponse, allowsPersonalKey)
+	caller, rawBody, releaseGlobal, ok := admitGatewayCall(c, deps, spec.errorResponse, allowsPersonalKey, maxGatewayRequestBytes)
 	if !ok {
 		return
 	}
+	defer releaseGlobal()
 	effectiveTeam := effectiveTeamLimits(caller.team, caller.policy)
 	primary := &effectiveTeam
 	if now := deps.Now(); deps.shouldTouchDevice(caller.deviceID, caller.deviceLastUsedAt, now) {
@@ -678,17 +683,6 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 	}
 
 	// ---- 请求体校验（顶层 map[string]json.RawMessage，避免解析/拷贝 32 MiB Base64 多模态载荷） ----
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxGatewayRequestBytes)
-	rawBody, err := readGatewayRequestBody(c.Request)
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			spec.errorResponse(c, 413, "invalid_request_error", "请求体超过 32 MiB 上限")
-			return
-		}
-		spec.errorResponse(c, 400, "invalid_request_error", "请求体不是合法 JSON")
-		return
-	}
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(rawBody, &body); err != nil {
 		var typeErr *json.UnmarshalTypeError
@@ -1247,9 +1241,13 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			headerTimer.Stop()
+			// 仅限制字节数时，错误响应头之后停发正文会占满整个请求寿命。
+			// 排空只为复用连接，短时限到达便取消本次上游，重试仍只依据已收到的状态码。
+			drainTimer := time.AfterFunc(upstreamErrorDrainTimeout, cancelUpstream)
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxUpstreamErrorBytes))
 			resp.Body.Close()
+			drainTimer.Stop()
+			headerTimer.Stop()
 			cancelUpstream()
 			if errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
 				recordAttempt(target, attempt, attemptStarted, &resp.StatusCode, "request_lifetime_timeout", providerRequestIDFrom(resp), true)
@@ -1360,6 +1358,10 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 		// ---- 流式:边透传边采集,结束结算;客户端中断按 aborted ----
 		headerTimer.Stop()
 		scanner := spec.newScanner()
+		observation := deps.StreamMetrics.Start(arrived)
+		frames := observation.Observe(scanner)
+		interrupted := true
+		defer func() { observation.End(time.Now(), interrupted) }()
 		backgroundSaved := false
 		persistObservedBackgroundUsage := func() {
 			if !backgroundSaved || backgroundJob == nil || !scanner.UsageObserved() {
@@ -1462,7 +1464,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 			if n > 0 {
 				idleTimer.Reset(time.Duration(upstreamIdleTimeoutMs) * time.Millisecond)
 				// 单遍字节切帧：同时驱动 usage 扫描与供应商错误脱敏，正常 delta 帧零 json.Unmarshal。
-				visible, filterErr := filter.pushWithScanner(buf[:n], scanner)
+				visible, filterErr := filter.pushWithScanner(buf[:n], frames)
 				if backgroundGeneration && !backgroundSaved {
 					if responses, ok := scanner.(*ResponsesScanner); ok && responses.ResponseID() != "" {
 						var observed *UsageCounts
@@ -1499,6 +1501,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 						return
 					}
 					c.Writer.Flush()
+					observation.Written(time.Now())
 				}
 			}
 			if readErr == nil {
@@ -1524,6 +1527,7 @@ func handleProtocolRequest(c *gin.Context, deps Deps, spec protocolSpec) {
 				return
 			}
 			if readErr == io.EOF {
+				interrupted = false
 				finalize(store.UsageStatusOk)
 				return
 			}
