@@ -56,15 +56,19 @@ func (a assetRecord) public(actor AssetActor) Asset {
 	return out
 }
 func (r Repository) assetRecords(ctx context.Context, team string) ([]assetRecord, error) {
-	records := []assetRecord{}
-	raw, err := r.Store.GetConfigValue(ctx, assetKey(team))
+	rows, err := r.Store.ListMediaAssets(ctx, team, true)
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > 0 {
-		err = json.Unmarshal(raw, &records)
+	records := make([]assetRecord, 0, len(rows))
+	for _, raw := range rows {
+		var rec assetRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return nil, err
+		}
+		records = append(records, rec)
 	}
-	return records, err
+	return records, nil
 }
 func (r Repository) AssetsForPlayback(ctx context.Context, team string) ([]Asset, error) {
 	records, err := r.assetRecords(ctx, team)
@@ -77,41 +81,82 @@ func (r Repository) AssetsForPlayback(ctx context.Context, team string) ([]Asset
 	}
 	return assets, nil
 }
+
+// OverviewAssets 在同一次目录读取中保留有效内部音频的身份。内部索引只供本团队旁白可用性判断，不能进入素材列表或响应。
+type OverviewAssets struct {
+	Assets   []Asset
+	Library  contracts.MediaLibrary
+	teamID   string
+	audioIDs map[string]struct{}
+}
+
 func (r Repository) MediaLibrary(ctx context.Context, team string, actor AssetActor) ([]Asset, contracts.MediaLibrary, error) {
+	overview, err := r.OverviewAssets(ctx, team, actor)
+	return overview.Assets, overview.Library, err
+}
+
+func (r Repository) OverviewAssets(ctx context.Context, team string, actor AssetActor) (OverviewAssets, error) {
 	records, err := r.assetRecords(ctx, team)
-	library := contracts.MediaLibrary{CanReview: actor.Admin, DeletionRequests: []contracts.MediaAssetDeletionRequest{}}
-	assets := []Asset{}
+	overview := OverviewAssets{
+		teamID:   team,
+		Assets:   []Asset{},
+		Library:  contracts.MediaLibrary{CanReview: actor.Admin, DeletionRequests: []contracts.MediaAssetDeletionRequest{}},
+		audioIDs: make(map[string]struct{}),
+	}
 	if err != nil {
-		return nil, library, err
+		return overview, err
 	}
 	for _, a := range records {
 		if a.Internal {
+			if a.Kind == "audio" && a.DeletedAt == "" {
+				overview.audioIDs[a.ID] = struct{}{}
+			}
 			continue
 		}
 		if a.DeletedAt == "" {
-			assets = append(assets, a.public(actor))
+			overview.Assets = append(overview.Assets, a.public(actor))
 		}
 		for _, request := range a.DeletionRequests {
 			if actor.Admin || request.RequesterID == actor.UserID {
-				library.DeletionRequests = append(library.DeletionRequests, request.MediaAssetDeletionRequest)
+				overview.Library.DeletionRequests = append(overview.Library.DeletionRequests, request.MediaAssetDeletionRequest)
 			}
 		}
 	}
-	return assets, library, nil
+	return overview, nil
 }
+
 func (r Repository) mutateAsset(ctx context.Context, team, id string, mutate func(*assetRecord) error) error {
-	err := updateJSON(ctx, r.Store, assetKey(team), []assetRecord{}, func(records *[]assetRecord) error {
-		for i := range *records {
-			if (*records)[i].ID == id && (*records)[i].DeletedAt == "" && !(*records)[i].Internal {
-				return mutate(&(*records)[i])
-			}
+	for range 20 {
+		raw, err := r.Store.GetMediaAsset(ctx, team, id)
+		if err != nil {
+			return err
 		}
-		return ErrAssetNotFound
-	})
-	if errors.Is(err, ErrConflict) {
-		return ErrAssetConflict
+		if len(raw) == 0 {
+			return ErrAssetNotFound
+		}
+		var rec assetRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if rec.DeletedAt != "" || rec.Internal {
+			return ErrAssetNotFound
+		}
+		if err := mutate(&rec); err != nil {
+			return err
+		}
+		out, err := json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		ok, err := r.Store.CompareAndSwapMediaAsset(ctx, team, id, raw, out, 0)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
 	}
-	return err
+	return ErrAssetConflict
 }
 func (r Repository) RenameAsset(ctx context.Context, team, id, name string, actor AssetActor) (Asset, error) {
 	name, ok := contracts.NormalizeMediaAssetName(name)
@@ -162,46 +207,65 @@ func (r Repository) ReviewAssetDeletion(ctx context.Context, team, id, decision 
 	} else if decision != "approve" {
 		return result, ErrInvalid
 	}
-	err := updateJSON(ctx, r.Store, assetKey(team), []assetRecord{}, func(records *[]assetRecord) error {
-		for i := range *records {
-			a := &(*records)[i]
-			for j := range a.DeletionRequests {
-				request := &a.DeletionRequests[j]
-				if request.ID != id {
-					continue
-				}
-				if request.Status != "pending" {
-					if request.Status != status {
-						return ErrAssetConflict
-					}
-					result = request.MediaAssetDeletionRequest
-					return nil
-				}
-				if status == "approved" {
-					inUse, err := r.assetInUse(ctx, team, a.ID)
-					if err != nil {
-						return err
-					}
-					if inUse {
-						return ErrAssetInUse
-					}
-				}
-				request.Status = status
-				request.ReviewedAt = time.Now().UTC().Format(time.RFC3339Nano)
-				request.ReviewerID = actor.UserID
-				if status == "approved" {
-					a.DeletedAt = request.ReviewedAt
-				}
-				result = request.MediaAssetDeletionRequest
-				return nil
-			}
+	for range 20 {
+		assetID, raw, err := r.Store.FindMediaAssetByDeletionRequest(ctx, team, id)
+		if err != nil {
+			return result, err
 		}
-		return ErrAssetNotFound
-	})
-	if errors.Is(err, ErrConflict) {
-		err = ErrAssetConflict
+		if assetID == "" || len(raw) == 0 {
+			return result, ErrAssetNotFound
+		}
+		var a assetRecord
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return result, err
+		}
+		found := false
+		for j := range a.DeletionRequests {
+			request := &a.DeletionRequests[j]
+			if request.ID != id {
+				continue
+			}
+			found = true
+			if request.Status != "pending" {
+				if request.Status != status {
+					return result, ErrAssetConflict
+				}
+				return request.MediaAssetDeletionRequest, nil
+			}
+			if status == "approved" {
+				inUse, err := r.assetInUse(ctx, team, a.ID)
+				if err != nil {
+					return result, err
+				}
+				if inUse {
+					return result, ErrAssetInUse
+				}
+			}
+			request.Status = status
+			request.ReviewedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			request.ReviewerID = actor.UserID
+			if status == "approved" {
+				a.DeletedAt = request.ReviewedAt
+			}
+			result = request.MediaAssetDeletionRequest
+			break
+		}
+		if !found {
+			return result, ErrAssetNotFound
+		}
+		out, err := json.Marshal(a)
+		if err != nil {
+			return result, err
+		}
+		ok, err := r.Store.CompareAndSwapMediaAsset(ctx, team, assetID, raw, out, 0)
+		if err != nil {
+			return result, err
+		}
+		if ok {
+			return result, nil
+		}
 	}
-	return result, err
+	return result, ErrAssetConflict
 }
 func (r Repository) assetInUse(ctx context.Context, team, id string) (bool, error) {
 	projects, err := r.Projects(ctx, team)

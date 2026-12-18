@@ -88,51 +88,38 @@ func registerTeamAssetRoutes(router *gin.Engine, deps *Deps) {
 		}
 		extendUploadReadDeadline(c)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, teamassets.MaxAssetBytes+teamAssetMultipartOverhead)
-		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
+		form, err := parseStreamedMultipart(c.Request, service.Blobs.Root, teamassets.MaxAssetBytes, 64<<10)
+		if err != nil {
+			if isUploadTooLargeErr(err) {
 				c.JSON(http.StatusRequestEntityTooLarge, fail(http.StatusRequestEntityTooLarge, "team_asset_upload_size_limit"))
 			} else {
 				c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "team_asset_invalid"))
 			}
 			return
 		}
-		if c.Request.MultipartForm != nil {
-			defer c.Request.MultipartForm.RemoveAll()
-		}
-		form := c.Request.MultipartForm
-		if form == nil || len(form.Value) < 1 || len(form.Value) > 2 || (len(form.Value) == 2 && len(form.Value["contentHash"]) != 1) || len(form.Value["id"]) != 1 || len(form.File) != 1 || len(form.File["file"]) != 1 {
+		defer form.RemoveAll()
+		if len(form.Values) < 1 || len(form.Values) > 2 || (len(form.Values) == 2 && len(form.Values["contentHash"]) != 1) || len(form.Values["id"]) != 1 || len(form.Files) != 1 || len(form.Files["file"]) != 1 {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "team_asset_invalid"))
 			return
 		}
 		expectedHash := ""
-		if values, ok := form.Value["contentHash"]; ok {
+		if values, ok := form.Values["contentHash"]; ok {
 			if len(values) != 1 || !teamAssetHashPattern.MatchString(values[0]) {
 				c.JSON(400, fail(400, "team_asset_invalid"))
 				return
 			}
 			expectedHash = values[0]
 		}
-		id := form.Value["id"][0]
+		id := form.Values["id"][0]
 		parsedID, parseErr := uuid.Parse(id)
 		if parseErr != nil || len(id) != 36 || parsedID.String() != id {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "team_asset_invalid"))
 			return
 		}
-		header := form.File["file"][0]
-		file, err := header.Open()
-		if err != nil {
-			internalError(c, deps, err)
-			return
-		}
-		asset, uploadErr := service.Upload(c.Request.Context(), membership.Team.ID, auth.User.ID, auth.User.DisplayName, id, header.Filename, file, expectedHash)
-		closeErr := file.Close()
+		uploaded := form.Files["file"][0]
+		asset, uploadErr := service.UploadStaged(c.Request.Context(), membership.Team.ID, auth.User.ID, auth.User.DisplayName, id, uploaded.Filename, uploaded.upload, expectedHash)
 		if uploadErr != nil {
 			teamAssetRouteError(c, deps, uploadErr)
-			return
-		}
-		if closeErr != nil {
-			internalError(c, deps, closeErr)
 			return
 		}
 		c.JSON(http.StatusOK, okData(asset))

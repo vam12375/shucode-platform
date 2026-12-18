@@ -56,7 +56,7 @@ func TestReferenceClipUploadIsTeamScopedAndIdempotent(t *testing.T) {
 	f, token, teamID := newUserConfigPolicyFixture(t)
 	f.deps.Media.Blobs.Root = t.TempDir()
 	f.deps.Media.ReferenceProbe = func(_ context.Context, path string) (media.ReferenceMetadata, error) {
-		if strings.Contains(path, ".reference-clip-upload-") {
+		if filepath.Base(filepath.Dir(path)) == ".uploads" {
 			return media.ReferenceMetadata{DurationSeconds: 2, Width: 160, Height: 90}, nil
 		}
 		return media.ReferenceMetadata{DurationSeconds: 5, Width: 160, Height: 90}, nil

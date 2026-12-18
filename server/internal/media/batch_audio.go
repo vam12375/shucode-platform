@@ -115,6 +115,7 @@ func (s *Service) saveBatchAudio(ctx context.Context, p *Project, index int, sho
 	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("mendao:batch-audio:v1:"+p.ID)).String()
 	path := s.Blobs.Path(p.TeamID, id)
 	source := path
+	var checksum string
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, shot.ResultURL, nil)
 		if err != nil {
@@ -146,7 +147,7 @@ func (s *Service) saveBatchAudio(ctx context.Context, p *Project, index int, sho
 		}
 		// 旧流程先占用了不可覆盖的交付 ID，内容损坏后即使换址也会一直读取旧文件。
 		// 先验证临时文件，再原子发布。进程在发布后退出仍能复用同一个交付 ID。
-		stagingID, _, err := s.Blobs.Put(p.TeamID, reader, limit)
+		stagingID, _, stagingChecksum, err := s.Blobs.PutWithChecksum(p.TeamID, reader, limit)
 		if err != nil {
 			if err.Error() == "media_size_limit" {
 				return invalid()
@@ -154,6 +155,7 @@ func (s *Service) saveBatchAudio(ctx context.Context, p *Project, index int, sho
 			return err
 		}
 		source = s.Blobs.Path(p.TeamID, stagingID)
+		checksum = stagingChecksum
 		defer os.Remove(source)
 	}
 	info, err := os.Stat(source)
@@ -178,9 +180,11 @@ func (s *Service) saveBatchAudio(ctx context.Context, p *Project, index int, sho
 		}
 		return nil
 	}
-	checksum, err := checksumFile(source)
-	if err != nil {
-		return err
+	if checksum == "" {
+		checksum, err = checksumFile(source)
+		if err != nil {
+			return err
+		}
 	}
 	if source != path {
 		if err := os.Link(source, path); err != nil {

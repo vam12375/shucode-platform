@@ -468,7 +468,16 @@ func (s *Service) replayReference(ctx context.Context, team, user, key, digest s
 }
 
 func (s *Service) UploadReference(ctx context.Context, team, name string, reader io.Reader, source string) (Asset, error) {
-	asset, err := s.prepareReference(ctx, team, name, reader, source)
+	file, err := StageUpload(s.Blobs.Root, reader, MaxReferenceBytes)
+	if err != nil {
+		return Asset{}, fmt.Errorf("source_video_too_large")
+	}
+	defer file.Remove()
+	return s.UploadReferenceFile(ctx, team, name, file, source)
+}
+
+func (s *Service) UploadReferenceFile(ctx context.Context, team, name string, file *StagedUpload, source string) (Asset, error) {
+	asset, err := s.prepareReferenceFile(ctx, team, name, file, source)
 	if err != nil {
 		return Asset{}, err
 	}
@@ -493,7 +502,23 @@ func (s *Service) prepareReference(ctx context.Context, team, name string, reade
 	if mime != "video/mp4" && mime != "video/quicktime" && mime != "video/webm" {
 		return Asset{}, fmt.Errorf("invalid_source_video")
 	}
-	id, size, err := s.Blobs.Put(team, buffered, MaxReferenceBytes)
+	file, err := StageUpload(s.Blobs.Root, buffered, MaxReferenceBytes)
+	if err != nil {
+		return Asset{}, fmt.Errorf("source_video_too_large")
+	}
+	defer file.Remove()
+	return s.prepareReferenceFile(ctx, team, name, file, source)
+}
+
+func (s *Service) prepareReferenceFile(ctx context.Context, team, name string, file *StagedUpload, source string) (Asset, error) {
+	if ctx.Err() != nil {
+		return Asset{}, fmt.Errorf("source_import_cancelled")
+	}
+	mime := file.MIME()
+	if mime != "video/mp4" && mime != "video/quicktime" && mime != "video/webm" {
+		return Asset{}, fmt.Errorf("invalid_source_video")
+	}
+	id, err := s.Blobs.PublishUpload(team, file, MaxReferenceBytes)
 	if err != nil {
 		return Asset{}, fmt.Errorf("source_video_too_large")
 	}
@@ -514,16 +539,6 @@ func (s *Service) prepareReference(ctx context.Context, team, name string, reade
 	}
 	if !finitePositive(metadata.DurationSeconds) || metadata.DurationSeconds > MaxReferenceSeconds || metadata.Width <= 0 || metadata.Height <= 0 || metadata.Width > 16384 || metadata.Height > 16384 {
 		return Asset{}, fmt.Errorf("source_video_limits_exceeded")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return Asset{}, fmt.Errorf("source_import_save_failed")
-	}
-	hash := sha256.New()
-	_, err = io.Copy(hash, f)
-	_ = f.Close()
-	if err != nil {
-		return Asset{}, fmt.Errorf("source_import_save_failed")
 	}
 	ext := ".mp4"
 	if mime == "video/webm" {
@@ -548,7 +563,7 @@ func (s *Service) prepareReference(ctx context.Context, team, name string, reade
 	if strings.HasPrefix(name, "原片") {
 		name = "原片" + ext
 	}
-	asset := Asset{ID: id, Name: name, Kind: "video", Mime: mime, Size: size, CreatedAt: time.Now().UTC(), DurationSeconds: metadata.DurationSeconds, Width: metadata.Width, Height: metadata.Height, SourceURL: source, Checksum: hex.EncodeToString(hash.Sum(nil))}
+	asset := Asset{ID: id, Name: name, Kind: "video", Mime: mime, Size: file.Size(), CreatedAt: time.Now().UTC(), DurationSeconds: metadata.DurationSeconds, Width: metadata.Width, Height: metadata.Height, SourceURL: source, Checksum: file.SHA256()}
 	saved = true
 	return asset, nil
 }

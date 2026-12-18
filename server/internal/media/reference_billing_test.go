@@ -42,6 +42,13 @@ func (s *referenceBillingStore) SettleReservation(ctx context.Context, id string
 	return nil
 }
 
+func (s *referenceBillingStore) InsertMediaAssetIfAbsent(ctx context.Context, teamID, assetID string, payload []byte, maxCount int) (bool, []byte, error) {
+	if s.failPublish.Swap(false) {
+		return false, nil, errors.New("injected unavailable asset registry")
+	}
+	return s.PlatformStore.InsertMediaAssetIfAbsent(ctx, teamID, assetID, payload, maxCount)
+}
+
 func (s *referenceBillingStore) CompareAndSwapConfigValue(ctx context.Context, key string, previous, next []byte) (bool, error) {
 	if strings.HasPrefix(key, "media:assets:") && s.failPublish.Swap(false) {
 		return false, errors.New("injected unavailable asset registry")

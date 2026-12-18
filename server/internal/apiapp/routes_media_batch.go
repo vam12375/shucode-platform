@@ -1,13 +1,9 @@
 package apiapp
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -184,17 +180,17 @@ func registerBatchGenerationRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		extendUploadReadDeadline(c)
-		raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 30<<20))
+		file, err := media.StageUpload(depsUploadSpoolRoot(deps), http.MaxBytesReader(c.Writer, c.Request.Body, 30<<20), 30<<20)
 		if err != nil {
 			c.JSON(413, fail(413, "batch_upload_limit"))
 			return
 		}
-		hash := sha256.Sum256(raw)
-		if hex.EncodeToString(hash[:]) != q.Params.ReferenceSHA256[index] || !strings.HasPrefix(http.DetectContentType(raw), "image/") {
+		defer file.Remove()
+		if file.SHA256() != q.Params.ReferenceSHA256[index] || !strings.HasPrefix(file.MIME(), "image/") {
 			batchError(c, deps, media.ErrBatchSource)
 			return
 		}
-		asset, err := s.UploadCanvasMediaForUser(ctx, m.Team.ID, "reference-"+strconv.Itoa(index+1), "batch", bytes.NewReader(raw), mediaAssetActor(a, m))
+		asset, err := s.UploadCanvasFileForUser(ctx, m.Team.ID, "reference-"+strconv.Itoa(index+1), "batch", file, mediaAssetActor(a, m), false)
 		if err != nil {
 			batchError(c, deps, err)
 			return

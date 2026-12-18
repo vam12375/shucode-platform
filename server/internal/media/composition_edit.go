@@ -220,31 +220,33 @@ func videoProductAssetIDs(b Brief) []string {
 	return ids
 }
 
-func (s *Service) narrationAvailable(ctx context.Context, p *Project) bool {
-	if p.Narration == nil || p.Narration.Status != "ready" || !compositionIdentity.MatchString(p.Narration.AssetID) {
-		return false
-	}
-	assets, err := s.Repo.Assets(ctx, p.TeamID)
-	if err != nil {
-		return false
-	}
-	for _, a := range assets {
-		if a.ID == p.Narration.AssetID && a.Kind == "audio" && a.Internal {
-			file, err := os.Open(s.Blobs.Path(p.TeamID, a.ID))
-			if err != nil {
-				return false
-			}
-			info, err := file.Stat()
-			file.Close()
-			return err == nil && info.Mode().IsRegular() && info.Size() > 0
-		}
-	}
-	return false
+func (s *Service) ProjectView(ctx context.Context, p *Project) ProjectView {
+	return s.projectView(p, func(id string) bool {
+		a, err := s.Repo.AssetByID(ctx, p.TeamID, id, false)
+		return err == nil && a != nil && a.ID == id && a.Kind == "audio" && a.Internal
+	})
 }
 
-func (s *Service) ProjectView(ctx context.Context, p *Project) ProjectView {
+func (s *Service) OverviewProjectView(p *Project, assets OverviewAssets) ProjectView {
+	// 每个 ready 旁白都重新拉取团队全量资产会导致 N+1 查询。概览仅查本次请求的私有索引，仍检查原件可读性。
+	return s.projectView(p, func(id string) bool {
+		_, ok := assets.audioIDs[id]
+		return assets.teamID == p.TeamID && ok
+	})
+}
+
+func (s *Service) projectView(p *Project, hasAudio func(string) bool) ProjectView {
 	view := p.View()
-	view.NarrationAvailable = s.narrationAvailable(ctx, p)
+	if p.Narration == nil || p.Narration.Status != "ready" || !compositionIdentity.MatchString(p.Narration.AssetID) || !hasAudio(p.Narration.AssetID) {
+		return view
+	}
+	file, err := os.Open(s.Blobs.Path(p.TeamID, p.Narration.AssetID))
+	if err != nil {
+		return view
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	view.NarrationAvailable = err == nil && info.Mode().IsRegular() && info.Size() > 0
 	return view
 }
 

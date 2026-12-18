@@ -1,20 +1,20 @@
 package media
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
-	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/vam12375/shucode-platform/server/internal/store"
 )
 
 type videoReferenceSource struct {
@@ -28,18 +28,11 @@ func (s *Service) resolveVideoReference(ctx context.Context, team, assetID strin
 	if assetID == "" || (start == nil) != (end == nil) {
 		return videoReferenceSource{}, ErrInvalid
 	}
-	assets, err := s.Repo.Assets(ctx, team)
+	source, err := s.Repo.AssetByID(ctx, team, assetID, false)
 	if err != nil {
 		return videoReferenceSource{}, err
 	}
-	var source *Asset
-	for i := range assets {
-		if assets[i].ID == assetID && assets[i].Kind == "video" && !assets[i].Internal {
-			source = &assets[i]
-			break
-		}
-	}
-	if source == nil {
+	if source == nil || source.ID != assetID || source.Kind != "video" || source.Internal {
 		return videoReferenceSource{}, fmt.Errorf("reference_asset_not_found")
 	}
 	if _, err = uuid.Parse(source.ID); err != nil {
@@ -103,6 +96,30 @@ func clipIdentity(team, sourceID, sourceChecksum string, start, end float64, cli
 }
 
 func (s *Service) UploadReferenceClip(ctx context.Context, team, sourceID, sourceChecksum string, start, end float64, reader io.Reader) (Asset, error) {
+	return s.uploadReferenceSegment(ctx, team, sourceID, sourceChecksum, start, end, "video", reader)
+}
+
+func (s *Service) uploadReferenceSegment(ctx context.Context, team, sourceID, sourceChecksum string, start, end float64, kind string, reader io.Reader) (Asset, error) {
+	prefix, limit := "video_reference_clip", int64(MaxVideo)
+	if kind == "audio" {
+		prefix, limit = "video_reference_audio", MaxAudio
+	}
+	pattern := ".reference-clip-upload-*"
+	if kind == "audio" {
+		pattern = ".reference-audio-upload-*"
+	}
+	file, err := stageUpload(s.Blobs.Root, pattern, reader, limit)
+	if err != nil {
+		if errors.Is(err, ErrUploadSize) {
+			return Asset{}, fmt.Errorf("%s_size_limit", prefix)
+		}
+		return Asset{}, fmt.Errorf("%s_store_failed", prefix)
+	}
+	defer file.Remove()
+	return s.UploadReferenceSegment(ctx, team, sourceID, sourceChecksum, start, end, kind, file)
+}
+
+func (s *Service) UploadReferenceSegment(ctx context.Context, team, sourceID, sourceChecksum string, start, end float64, kind string, file *StagedUpload) (Asset, error) {
 	if !validSourceChecksum(sourceChecksum) || !finitePositive(end-start) {
 		return Asset{}, ErrInvalid
 	}
@@ -116,60 +133,68 @@ func (s *Service) UploadReferenceClip(ctx context.Context, team, sourceID, sourc
 	if err = ctx.Err(); err != nil {
 		return Asset{}, err
 	}
-	teamDir := filepath.Dir(s.Blobs.Path(team, "placeholder"))
-	if err = os.MkdirAll(teamDir, 0700); err != nil {
-		return Asset{}, fmt.Errorf("video_reference_clip_store_failed")
+	prefix, limit, probe := "video_reference_clip", int64(MaxVideo), s.ReferenceProbe
+	asset := Asset{Kind: kind, Size: file.Size(), CreatedAt: time.Now().UTC(), Checksum: file.SHA256(), Internal: true}
+	switch kind {
+	case "audio":
+		prefix, limit = "video_reference_audio", MaxAudio
+		if !isWAVHeader(file.head) {
+			return Asset{}, fmt.Errorf("video_reference_audio_invalid")
+		}
+		// WAV 参考音频没有视频流，不能复用视频探针。
+		if probe == nil {
+			probe = ProbeReferenceAudio
+		}
+		asset.Name, asset.Mime = "reference-audio.wav", "audio/wav"
+		asset.ID = audioClipIdentity(team, sourceID, sourceChecksum, start, end, asset.Checksum)
+	case "video":
+		if file.MIME() != "video/mp4" {
+			return Asset{}, fmt.Errorf("video_reference_clip_invalid")
+		}
+		if probe == nil {
+			probe = ProbeReference
+		}
+		asset.Name, asset.Mime = "reference-clip.mp4", "video/mp4"
+		asset.ID = clipIdentity(team, sourceID, sourceChecksum, start, end, asset.Checksum)
+	default:
+		return Asset{}, ErrInvalid
 	}
-	buffered := bufio.NewReader(reader)
-	head, peekErr := buffered.Peek(512)
-	if peekErr != nil && peekErr != io.EOF {
-		return Asset{}, fmt.Errorf("video_reference_clip_invalid")
+	if asset.Size <= 0 || asset.Size > limit {
+		return Asset{}, fmt.Errorf("%s_size_limit", prefix)
 	}
-	if http.DetectContentType(head) != "video/mp4" {
-		return Asset{}, fmt.Errorf("video_reference_clip_invalid")
+	metadata, err := probe(ctx, file.Path())
+	if err != nil || !finitePositive(metadata.DurationSeconds) || metadata.DurationSeconds > MaxReferenceSeconds || math.Abs(metadata.DurationSeconds-(end-start)) > .1 {
+		return Asset{}, fmt.Errorf("%s_invalid", prefix)
 	}
-	temp, err := os.CreateTemp(teamDir, ".reference-clip-upload-*")
-	if err != nil {
-		return Asset{}, fmt.Errorf("video_reference_clip_store_failed")
+	asset.DurationSeconds = metadata.DurationSeconds
+	if kind == "video" {
+		if metadata.Width < 1 || metadata.Height < 1 || metadata.Width > 16384 || metadata.Height > 16384 {
+			return Asset{}, fmt.Errorf("video_reference_clip_invalid")
+		}
+		asset.Width, asset.Height = metadata.Width, metadata.Height
 	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(temp, h), io.LimitReader(buffered, MaxVideo+1))
-	closeErr := temp.Close()
-	if copyErr != nil || closeErr != nil || n <= 0 || n > MaxVideo {
-		return Asset{}, fmt.Errorf("video_reference_clip_size_limit")
-	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return Asset{}, err
 	}
-	clipChecksum := hex.EncodeToString(h.Sum(nil))
-	probe := s.ReferenceProbe
-	if probe == nil {
-		probe = ProbeReference
-	}
-	metadata, err := probe(ctx, tempPath)
-	if err != nil || !finitePositive(metadata.DurationSeconds) || metadata.DurationSeconds > MaxReferenceSeconds || metadata.Width < 1 || metadata.Height < 1 || metadata.Width > 16384 || metadata.Height > 16384 || math.Abs(metadata.DurationSeconds-(end-start)) > .1 {
-		return Asset{}, fmt.Errorf("video_reference_clip_invalid")
-	}
-	id := clipIdentity(team, sourceID, sourceChecksum, start, end, clipChecksum)
-	asset := Asset{ID: id, Name: "reference-clip.mp4", Kind: "video", Mime: "video/mp4", Size: n, CreatedAt: time.Now().UTC(), DurationSeconds: metadata.DurationSeconds, Width: metadata.Width, Height: metadata.Height, Checksum: clipChecksum, Internal: true}
-	finalPath := s.Blobs.Path(team, id)
-	linkErr := os.Link(tempPath, finalPath)
-	if linkErr != nil && !os.IsExist(linkErr) {
-		return Asset{}, fmt.Errorf("video_reference_clip_store_failed")
-	}
-	if linkErr != nil {
-		info, statErr := os.Stat(finalPath)
-		existingChecksum, hashErr := checksumFile(finalPath)
-		if statErr != nil || hashErr != nil || info.Size() != n || existingChecksum != clipChecksum {
+	// 身份包含来源、时间窗及实际字节摘要。仅在重放或并发竞争时读取已存在的胜者，绝不覆盖其他请求已登记的内容。
+	if err := s.Blobs.linkUpload(team, asset.ID, file, limit); err != nil {
+		if !os.IsExist(err) {
+			return Asset{}, fmt.Errorf("%s_store_failed", prefix)
+		}
+		finalPath := s.Blobs.Path(team, asset.ID)
+		info, err := os.Lstat(finalPath)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != asset.Size {
+			return Asset{}, ErrConflict
+		}
+		checksum, err := checksumFile(finalPath)
+		if err != nil || checksum != asset.Checksum {
 			return Asset{}, ErrConflict
 		}
 	}
 	if err = s.Repo.AddInternalAssetIfSame(ctx, team, asset); err != nil {
 		return Asset{}, err
 	}
-	asset.URL = s.Blobs.URL(team, id)
+	asset.URL = s.Blobs.URL(team, asset.ID)
 	return asset, nil
 }
 
@@ -177,18 +202,11 @@ func (s *Service) validateUploadedReferenceClip(ctx context.Context, team string
 	if _, err := uuid.Parse(clipID); err != nil {
 		return Asset{}, ErrInvalid
 	}
-	assets, err := s.Repo.Assets(ctx, team)
+	clip, err := s.Repo.AssetByID(ctx, team, clipID, false)
 	if err != nil {
 		return Asset{}, err
 	}
-	var clip *Asset
-	for i := range assets {
-		if assets[i].ID == clipID && assets[i].Internal && assets[i].Kind == "video" {
-			clip = &assets[i]
-			break
-		}
-	}
-	if clip == nil || clip.Mime != "video/mp4" || !validSourceChecksum(clip.Checksum) || clip.ID != clipIdentity(team, source.Asset.ID, source.Checksum, source.StartSeconds, source.EndSeconds, clip.Checksum) || !finitePositive(clip.DurationSeconds) || math.Abs(clip.DurationSeconds-(source.EndSeconds-source.StartSeconds)) > .1 {
+	if clip == nil || clip.ID != clipID || !clip.Internal || clip.Kind != "video" || clip.Mime != "video/mp4" || !validSourceChecksum(clip.Checksum) || clip.ID != clipIdentity(team, source.Asset.ID, source.Checksum, source.StartSeconds, source.EndSeconds, clip.Checksum) || !finitePositive(clip.DurationSeconds) || math.Abs(clip.DurationSeconds-(source.EndSeconds-source.StartSeconds)) > .1 {
 		return Asset{}, fmt.Errorf("video_reference_clip_invalid")
 	}
 	path := s.Blobs.Path(team, clip.ID)
@@ -246,19 +264,26 @@ func (r Repository) AddInternalAssetIfSame(ctx context.Context, team string, ass
 	if !asset.Internal || asset.ID == "" || !internalAssetKinds[asset.Kind] || !validSourceChecksum(asset.Checksum) || asset.Size <= 0 {
 		return ErrInvalid
 	}
-	return updateJSON(ctx, r.Store, assetKey(team), []Asset{}, func(assets *[]Asset) error {
-		for _, existing := range *assets {
-			if existing.ID == asset.ID {
-				if !existing.Internal || existing.Kind != asset.Kind || existing.Mime != asset.Mime || existing.Size != asset.Size || existing.Checksum != asset.Checksum || math.Abs(existing.DurationSeconds-asset.DurationSeconds) > .001 || existing.Width != asset.Width || existing.Height != asset.Height {
-					return ErrConflict
-				}
-				return nil
-			}
-		}
-		if len(*assets) >= 10000 {
-			return fmt.Errorf("asset_limit")
-		}
-		*assets = append(*assets, asset)
+	raw, err := json.Marshal(assetRecord{Asset: asset})
+	if err != nil {
+		return err
+	}
+	inserted, existingRaw, err := r.Store.InsertMediaAssetIfAbsent(ctx, team, asset.ID, raw, 10000)
+	if errors.Is(err, store.ErrMediaAssetLimit) {
+		return fmt.Errorf("asset_limit")
+	}
+	if err != nil {
+		return err
+	}
+	if inserted {
 		return nil
-	})
+	}
+	var existing assetRecord
+	if err := json.Unmarshal(existingRaw, &existing); err != nil {
+		return err
+	}
+	if !existing.Internal || existing.Kind != asset.Kind || existing.Mime != asset.Mime || existing.Size != asset.Size || existing.Checksum != asset.Checksum || math.Abs(existing.DurationSeconds-asset.DurationSeconds) > .001 || existing.Width != asset.Width || existing.Height != asset.Height {
+		return ErrConflict
+	}
+	return nil
 }

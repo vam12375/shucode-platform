@@ -481,7 +481,8 @@ func (p *mediaWorkerPools) dispatch(pool *audioWorkers, key string, fn func()) b
 }
 
 func (p Project) needsCompose(now time.Time) bool {
-	if (p.Status != "running" && p.Status != "composing") || p.CancelRequested {
+	// 首次合成失败时，普通重试会回到 queued，而全部镜头已完成。与 step 保持一致，避免重试绕过合成池占满 IO 槽。
+	if (p.Status != "queued" && p.Status != "running" && p.Status != "composing") || p.CancelRequested {
 		return false
 	}
 	if p.LeaseOwner != "" && p.LeaseUntil.After(now) {

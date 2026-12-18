@@ -1,17 +1,13 @@
 package media
 
 import (
-	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -34,94 +30,18 @@ func audioClipIdentity(team, sourceID, sourceChecksum string, start, end float64
 }
 
 func (s *Service) UploadReferenceAudio(ctx context.Context, team, sourceID, sourceChecksum string, start, end float64, reader io.Reader) (Asset, error) {
-	if !validSourceChecksum(sourceChecksum) || !finitePositive(end-start) {
-		return Asset{}, ErrInvalid
-	}
-	source, err := s.resolveVideoReference(ctx, team, sourceID, &start, &end, MaxReferenceSeconds)
-	if err != nil {
-		return Asset{}, err
-	}
-	if source.Checksum != sourceChecksum {
-		return Asset{}, fmt.Errorf("video_source_changed")
-	}
-	if err = ctx.Err(); err != nil {
-		return Asset{}, err
-	}
-	teamDir := filepath.Dir(s.Blobs.Path(team, "placeholder"))
-	if err = os.MkdirAll(teamDir, 0700); err != nil {
-		return Asset{}, fmt.Errorf("video_reference_audio_store_failed")
-	}
-	buffered := bufio.NewReader(reader)
-	head, peekErr := buffered.Peek(512)
-	if peekErr != nil && peekErr != io.EOF {
-		return Asset{}, fmt.Errorf("video_reference_audio_invalid")
-	}
-	if !isWAVHeader(head) {
-		return Asset{}, fmt.Errorf("video_reference_audio_invalid")
-	}
-	temp, err := os.CreateTemp(teamDir, ".reference-audio-upload-*")
-	if err != nil {
-		return Asset{}, fmt.Errorf("video_reference_audio_store_failed")
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(temp, h), io.LimitReader(buffered, MaxAudio+1))
-	closeErr := temp.Close()
-	if copyErr != nil || closeErr != nil || n <= 0 || n > MaxAudio {
-		return Asset{}, fmt.Errorf("video_reference_audio_size_limit")
-	}
-	if err = ctx.Err(); err != nil {
-		return Asset{}, err
-	}
-	audioChecksum := hex.EncodeToString(h.Sum(nil))
-	probe := s.ReferenceProbe
-	if probe == nil {
-		// WAV 参考音频没有 video stream；复用视频探针会把每次合法音频上传
-		// 都判成 invalid_source_video，Host 随后只能静默降级为无音频参考。
-		probe = ProbeReferenceAudio
-	}
-	metadata, err := probe(ctx, tempPath)
-	if err != nil || !finitePositive(metadata.DurationSeconds) || metadata.DurationSeconds > MaxReferenceSeconds || math.Abs(metadata.DurationSeconds-(end-start)) > .1 {
-		return Asset{}, fmt.Errorf("video_reference_audio_invalid")
-	}
-	id := audioClipIdentity(team, sourceID, sourceChecksum, start, end, audioChecksum)
-	asset := Asset{ID: id, Name: "reference-audio.wav", Kind: "audio", Mime: "audio/wav", Size: n, CreatedAt: time.Now().UTC(), DurationSeconds: metadata.DurationSeconds, Checksum: audioChecksum, Internal: true}
-	finalPath := s.Blobs.Path(team, id)
-	linkErr := os.Link(tempPath, finalPath)
-	if linkErr != nil && !os.IsExist(linkErr) {
-		return Asset{}, fmt.Errorf("video_reference_audio_store_failed")
-	}
-	if linkErr != nil {
-		info, statErr := os.Stat(finalPath)
-		existingChecksum, hashErr := checksumFile(finalPath)
-		if statErr != nil || hashErr != nil || info.Size() != n || existingChecksum != audioChecksum {
-			return Asset{}, ErrConflict
-		}
-	}
-	if err = s.Repo.AddInternalAssetIfSame(ctx, team, asset); err != nil {
-		return Asset{}, err
-	}
-	asset.URL = s.Blobs.URL(team, id)
-	return asset, nil
+	return s.uploadReferenceSegment(ctx, team, sourceID, sourceChecksum, start, end, "audio", reader)
 }
 
 func (s *Service) validateUploadedReferenceAudio(ctx context.Context, team string, source videoReferenceSource, audioID string) (Asset, error) {
 	if _, err := uuid.Parse(audioID); err != nil {
 		return Asset{}, ErrInvalid
 	}
-	assets, err := s.Repo.Assets(ctx, team)
+	audio, err := s.Repo.AssetByID(ctx, team, audioID, false)
 	if err != nil {
 		return Asset{}, err
 	}
-	var audio *Asset
-	for i := range assets {
-		if assets[i].ID == audioID && assets[i].Internal && assets[i].Kind == "audio" {
-			audio = &assets[i]
-			break
-		}
-	}
-	if audio == nil || audio.Mime != "audio/wav" || !validSourceChecksum(audio.Checksum) || audio.ID != audioClipIdentity(team, source.Asset.ID, source.Checksum, source.StartSeconds, source.EndSeconds, audio.Checksum) || !finitePositive(audio.DurationSeconds) || math.Abs(audio.DurationSeconds-(source.EndSeconds-source.StartSeconds)) > .1 {
+	if audio == nil || audio.ID != audioID || !audio.Internal || audio.Kind != "audio" || audio.Mime != "audio/wav" || !validSourceChecksum(audio.Checksum) || audio.ID != audioClipIdentity(team, source.Asset.ID, source.Checksum, source.StartSeconds, source.EndSeconds, audio.Checksum) || !finitePositive(audio.DurationSeconds) || math.Abs(audio.DurationSeconds-(source.EndSeconds-source.StartSeconds)) > .1 {
 		return Asset{}, fmt.Errorf("video_reference_audio_invalid")
 	}
 	path := s.Blobs.Path(team, audio.ID)

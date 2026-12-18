@@ -17,23 +17,21 @@ func registerSeedreamReferenceRoutes(router *gin.Engine, deps *Deps) {
 			c.Status(http.StatusForbidden)
 			return
 		}
-		assets, err := s.Repo.Assets(c.Request.Context(), team)
+		asset, err := s.Repo.AssetByID(c.Request.Context(), team, id, false)
 		if err != nil {
 			internalError(c, deps, err)
 			return
 		}
-		for _, a := range assets {
-			if a.ID == id {
-				path, mime, err := s.Blobs.SeedreamReferenceFile(team, a, file, q.Get("v"))
-				if err != nil {
-					c.Status(http.StatusNotFound)
-					return
-				}
-				serveSignedMediaFile(c, path, mime, "reference-"+file+"-"+q.Get("v"), q.Get("expires"))
-				return
-			}
+		if asset == nil {
+			c.Status(http.StatusNotFound)
+			return
 		}
-		c.Status(http.StatusNotFound)
+		path, mime, err := s.Blobs.SeedreamReferenceFile(team, *asset, file, q.Get("v"))
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		serveSignedMediaFile(c, path, mime, "reference-"+file+"-"+q.Get("v"), q.Get("expires"))
 	}
 	const path = "/api/v1/media/blobs/:team/:id/:file"
 	router.GET(path, serve)

@@ -226,26 +226,24 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			c.Status(403)
 			return
 		}
-		assets, e := s.Repo.AssetsForPlayback(c.Request.Context(), team)
+		asset, e := s.Repo.AssetByID(c.Request.Context(), team, id, true)
 		if e != nil {
 			internalError(c, deps, e)
 			return
 		}
-		for _, a := range assets {
-			if a.ID == id {
-				version := a.Checksum
-				if version == "" {
-					version = a.ID
-				}
-				if params.Has("v") && params.Get("v") != version {
-					c.Status(403)
-					return
-				}
-				serveSignedMediaFile(c, s.Blobs.Path(team, id), a.Mime, "blob-"+id+"-"+version, params.Get("expires"))
-				return
-			}
+		if asset == nil {
+			c.Status(404)
+			return
 		}
-		c.Status(404)
+		version := asset.Checksum
+		if version == "" {
+			version = asset.ID
+		}
+		if params.Has("v") && params.Get("v") != version {
+			c.Status(403)
+			return
+		}
+		serveSignedMediaFile(c, s.Blobs.Path(team, id), asset.Mime, "blob-"+id+"-"+version, params.Get("expires"))
 	}
 	router.GET("/api/v1/media/blobs/:team/:id", serveMediaBlob)
 	router.HEAD("/api/v1/media/blobs/:team/:id", serveMediaBlob)
@@ -277,7 +275,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			}
 		}
 		models = allowed
-		assets, library, e := s.Repo.MediaLibrary(ctx, m.Team.ID, mediaAssetActor(a, m))
+		overview, e := s.Repo.OverviewAssets(ctx, m.Team.ID, mediaAssetActor(a, m))
 		if e != nil {
 			internalError(c, deps, e)
 			return
@@ -287,19 +285,13 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			internalError(c, deps, e)
 			return
 		}
-		// 素材目录只展示用户素材；历史 QA 帧等内部资产不因报告引用而例外暴露。
-		visibleAssets := make([]media.Asset, 0, len(assets))
+		assets, library := overview.Assets, overview.Library
 		deliveryAssets := make(map[string]media.Asset, len(assets))
-		for _, asset := range assets {
-			if asset.Internal {
-				continue
-			}
-
+		for i, asset := range assets {
 			asset = s.Blobs.WithPreviewURL(m.Team.ID, asset)
-			visibleAssets = append(visibleAssets, asset)
+			assets[i] = asset
 			deliveryAssets[asset.ID] = asset
 		}
-		assets = visibleAssets
 		projects := []media.ProjectView{}
 		generations := []media.ProjectView{}
 		mayPublish := canPublishCanvas(c, deps, a.User.ID, m.Team.ID)
@@ -324,12 +316,12 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 				if !audioOnlyCompatible && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
 					continue
 				}
-				view := s.ProjectView(ctx, &p)
+				view := s.OverviewProjectView(&p, overview)
 				view.CanPublishToTeam = mayPublish && p.UserID == a.User.ID
 				view.PendingLocalDeliveryIDs = p.PendingLocalDeliveryIDs(a.User.ID, a.Device.ID, deliveryAssets)
 				generations = append(generations, view)
 			} else {
-				projects = append(projects, s.ProjectView(ctx, &p))
+				projects = append(projects, s.OverviewProjectView(&p, overview))
 			}
 		}
 		quota, _ := credits.ParseCreditsToMicro(m.Team.QuotaCredits)
@@ -353,27 +345,28 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		videoLimit := int64(50 << 20)
-		upload := s.UploadCanvasMediaForUser
-		if c.GetHeader("X-Mendao-Canvas-Version") == "3" {
+		extended := c.GetHeader("X-Mendao-Canvas-Version") == "3"
+		if extended {
 			videoLimit = media.MaxTokonHappyWanVideoBytes
-			upload = s.UploadExtendedCanvasMediaForUser
 		}
 		extendUploadReadDeadline(c)
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, videoLimit+4096)
-		if e := c.Request.ParseMultipartForm(1 << 20); e != nil {
-			c.JSON(413, fail(413, fmt.Sprintf("视频最大 %d MB，图片最大 30 MB，音频最大 15 MB", videoLimit>>20)))
-			return
-		}
-		if c.Request.MultipartForm != nil {
-			defer c.Request.MultipartForm.RemoveAll()
-		}
-		f, h, e := c.Request.FormFile("file")
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, videoLimit+64<<10)
+		form, e := parseStreamedMultipart(c.Request, depsUploadSpoolRoot(deps), videoLimit, 64<<10)
 		if e != nil {
+			if isUploadTooLargeErr(e) {
+				c.JSON(413, fail(413, fmt.Sprintf("视频最大 %d MB，图片最大 30 MB，音频最大 15 MB", videoLimit>>20)))
+				return
+			}
 			c.JSON(400, fail(400, "缺少素材"))
 			return
 		}
-		defer f.Close()
-		asset, e := upload(c.Request.Context(), m.Team.ID, h.Filename, c.Request.FormValue("product"), f, mediaAssetActor(a, m))
+		defer form.RemoveAll()
+		uploaded := form.FirstFile("file")
+		if uploaded == nil {
+			c.JSON(400, fail(400, "缺少素材"))
+			return
+		}
+		asset, e := s.UploadCanvasFileForUser(c.Request.Context(), m.Team.ID, uploaded.Filename, form.Value("product"), uploaded.upload, mediaAssetActor(a, m), extended)
 		if e != nil {
 			mediaError(c, deps, e)
 			return

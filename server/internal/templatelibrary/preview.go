@@ -1,9 +1,13 @@
 package templatelibrary
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,13 +43,24 @@ func SavePreview(root string, raw []byte) (string, error) {
 	if len(raw) == 0 || len(raw) > MaxPreviewSize {
 		return "", ErrInvalid
 	}
-	ext := map[string]string{"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "video/mp4": "mp4", "video/webm": "webm"}[http.DetectContentType(raw)]
+	return SavePreviewStream(root, bytes.NewReader(raw))
+}
+
+// SavePreviewStream 边流式写持久盘边算 SHA-256，仅窥视前 512B 探测 MIME，避免 64 MiB 堆分配。
+func SavePreviewStream(root string, reader io.Reader) (string, error) {
+	buffered := bufio.NewReader(reader)
+	head, err := buffered.Peek(512)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if len(head) == 0 {
+		return "", ErrInvalid
+	}
+	ext := map[string]string{"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "video/mp4": "mp4", "video/webm": "webm"}[http.DetectContentType(head)]
 	if ext == "" {
 		return "", fmt.Errorf("%w：仅支持 PNG、JPEG、WebP、MP4、WebM", ErrInvalid)
 	}
-	sum := sha256.Sum256(raw)
-	name := hex.EncodeToString(sum[:]) + "." + ext
-	dir := filepath.Dir(PreviewPath(root, name))
+	dir := filepath.Join(root, "template-library-public")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err
 	}
@@ -54,14 +69,19 @@ func SavePreview(root string, raw []byte) (string, error) {
 		return "", err
 	}
 	defer os.Remove(file.Name())
-	_, err = file.Write(raw)
+	hasher := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(buffered, MaxPreviewSize+1))
 	closeErr := file.Close()
-	if err != nil {
-		return "", err
+	if copyErr != nil {
+		return "", copyErr
 	}
 	if closeErr != nil {
 		return "", closeErr
 	}
+	if n == 0 || n > MaxPreviewSize {
+		return "", ErrInvalid
+	}
+	name := hex.EncodeToString(hasher.Sum(nil)) + "." + ext
 	if err = os.Rename(file.Name(), PreviewPath(root, name)); err != nil {
 		return "", err
 	}

@@ -1,7 +1,6 @@
 package apiapp
 
 import (
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -17,13 +16,12 @@ func registerTemplatePreviewRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		extendUploadReadDeadline(c)
-		raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, templatelibrary.MaxPreviewSize))
+		name, err := templatelibrary.SavePreviewStream(deps.Media.Blobs.Root, http.MaxBytesReader(c.Writer, c.Request.Body, templatelibrary.MaxPreviewSize))
 		if err != nil {
-			c.JSON(400, fail(400, "素材不得超过 64 MiB"))
-			return
-		}
-		name, err := templatelibrary.SavePreview(deps.Media.Blobs.Root, raw)
-		if err != nil {
+			if isUploadTooLargeErr(err) {
+				c.JSON(400, fail(400, "素材不得超过 64 MiB"))
+				return
+			}
 			libraryError(c, deps, err)
 			return
 		}

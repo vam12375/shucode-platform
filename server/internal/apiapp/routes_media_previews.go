@@ -16,35 +16,32 @@ func registerMediaPreviewRoutes(router *gin.Engine, deps *Deps) {
 			c.Status(403)
 			return
 		}
-		assets, err := s.Repo.Assets(c.Request.Context(), team)
+		asset, err := s.Repo.AssetByID(c.Request.Context(), team, id, false)
 		if err != nil {
 			internalError(c, deps, err)
 			return
 		}
-		for _, asset := range assets {
-			if asset.ID != id || asset.Internal || (asset.Kind != "image" && asset.Kind != "video") {
-				continue
-			}
-			version := asset.Checksum
-			if version == "" {
-				version = asset.ID
-			}
-			version = media.MediaPreviewVersion + "-" + version
-			if params.Has("v") && params.Get("v") != version {
-				c.Status(403)
-				return
-			}
-			path, err := cache.Get(c.Request.Context(), s.Blobs, team, asset)
-			if err != nil {
-				// 缩略图失败只影响当前读取；不得重试原始生成或改写原件/任务状态。
-				c.Header("Cache-Control", "no-store")
-				c.JSON(422, fail(422, "media_preview_failed"))
-				return
-			}
-			serveSignedMediaFile(c, path, "image/jpeg", version, params.Get("expires"))
+		if asset == nil || asset.Internal || (asset.Kind != "image" && asset.Kind != "video") {
+			c.Status(404)
 			return
 		}
-		c.Status(404)
+		version := asset.Checksum
+		if version == "" {
+			version = asset.ID
+		}
+		version = media.MediaPreviewVersion + "-" + version
+		if params.Has("v") && params.Get("v") != version {
+			c.Status(403)
+			return
+		}
+		path, err := cache.Get(c.Request.Context(), s.Blobs, team, *asset)
+		if err != nil {
+			// 缩略图失败只影响当前读取；不得重试原始生成或改写原件/任务状态。
+			c.Header("Cache-Control", "no-store")
+			c.JSON(422, fail(422, "media_preview_failed"))
+			return
+		}
+		serveSignedMediaFile(c, path, "image/jpeg", version, params.Get("expires"))
 	}
 	router.GET("/api/v1/media/previews/:team/:id", handler)
 	router.HEAD("/api/v1/media/previews/:team/:id", handler)

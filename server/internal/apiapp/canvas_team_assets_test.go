@@ -286,6 +286,13 @@ type blockCanvasArchiveReceiptStore struct {
 	block bool
 }
 
+func (s *blockCanvasArchiveReceiptStore) CompareAndSwapMediaProject(ctx context.Context, teamID, projectID string, old, next []byte) (bool, error) {
+	if s.block && bytes.Contains(next, []byte(`"status":"saved"`)) {
+		return false, nil
+	}
+	return s.PlatformStore.CompareAndSwapMediaProject(ctx, teamID, projectID, old, next)
+}
+
 func (s *blockCanvasArchiveReceiptStore) CompareAndSwapConfigValue(ctx context.Context, key string, old, next []byte) (bool, error) {
 	if s.block && strings.HasPrefix(key, "media:project:") && bytes.Contains(next, []byte(`"status":"saved"`)) {
 		return false, nil

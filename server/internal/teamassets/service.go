@@ -1,17 +1,13 @@
 package teamassets
 
 import (
-	"bufio"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,37 +89,40 @@ func (s Service) Upload(ctx context.Context, team, userID, userName, id, name st
 	if !validSegment(team) || userID == "" || !validID(id) || !validName(name) || reader == nil {
 		return Asset{}, ErrInvalid
 	}
-	buffer := bufio.NewReader(contextReader{ctx, reader})
-	head, err := buffer.Peek(512)
-	if err != nil && !errors.Is(err, io.EOF) {
+	// 团队归档需要与媒体原件独立的字节，流式复制时只算一次摘要。
+	file, err := media.StageUpload(s.Blobs.Root, contextReader{ctx, reader}, MaxAssetBytes)
+	if errors.Is(err, media.ErrUploadSize) {
+		return Asset{}, ErrSizeLimit
+	}
+	if err != nil {
 		return Asset{}, err
 	}
-	if len(head) == 0 {
+	defer file.Remove()
+	return s.UploadStaged(ctx, team, userID, userName, id, name, file, expectedHash...)
+}
+
+func (s Service) UploadStaged(ctx context.Context, team, userID, userName, id, name string, file *media.StagedUpload, expectedHash ...string) (Asset, error) {
+	if !validSegment(team) || userID == "" || !validID(id) || !validName(name) || file == nil || file.Size() == 0 {
 		return Asset{}, ErrInvalid
 	}
-	mime := http.DetectContentType(head)
-	digest := sha256.New()
-	var count int64
-	counted := &countReader{reader: io.TeeReader(buffer, digest), count: &count}
-	blobID, size, err := s.Blobs.Put(team, counted, MaxAssetBytes)
-	if err != nil {
-		if count > MaxAssetBytes {
-			return Asset{}, ErrSizeLimit
-		}
+	if err := ctx.Err(); err != nil {
 		return Asset{}, err
 	}
-	digestHex := hex.EncodeToString(digest.Sum(nil))
-	if len(expectedHash) > 0 && expectedHash[0] != "" && expectedHash[0] != digestHex {
-		// 平台提交前验证实际字节；源文件在上传期间变化不能留下已受理的混合内容。
-		if err := os.Remove(s.Blobs.Path(team, blobID)); err != nil {
-			return Asset{}, err
-		}
+	if file.Size() > MaxAssetBytes {
+		return Asset{}, ErrSizeLimit
+	}
+	if len(expectedHash) > 0 && expectedHash[0] != "" && expectedHash[0] != file.SHA256() {
 		return Asset{}, ErrContentHash
 	}
+	mime := file.MIME()
+	blobID, err := s.Blobs.PublishUpload(team, file, MaxAssetBytes)
+	if err != nil {
+		return Asset{}, err
+	}
 	record := Record{Asset: Asset{
-		ID: id, Name: name, Kind: assetKind(mime, name), Mime: mime, Size: size,
+		ID: id, Name: name, Kind: assetKind(mime, name), Mime: mime, Size: file.Size(),
 		CreatedAt: s.Now().UTC(), UploadedBy: Uploader{ID: userID, Name: userName},
-	}, SHA256: hex.EncodeToString(digest.Sum(nil)), BlobID: blobID}
+	}, SHA256: file.SHA256(), BlobID: blobID}
 	committed, commitErr := s.Repository.Commit(ctx, team, record)
 	if commitErr == nil {
 		if committed.BlobID != blobID {
@@ -148,17 +147,6 @@ func (s Service) Upload(ctx context.Context, team, userID, userName, id, name st
 		}
 	}
 	return Asset{}, commitErr
-}
-
-type countReader struct {
-	reader io.Reader
-	count  *int64
-}
-
-func (r *countReader) Read(p []byte) (int, error) {
-	n, err := r.reader.Read(p)
-	*r.count += int64(n)
-	return n, err
 }
 
 func (s Service) Get(ctx context.Context, team, id string) (*Asset, error) {

@@ -73,6 +73,22 @@ type blockedQualityWriteStore struct {
 	blocked, release chan struct{}
 }
 
+func (s *blockedQualityWriteStore) InsertMediaAssetIfAbsent(ctx context.Context, teamID, assetID string, payload []byte, maxCount int) (bool, []byte, error) {
+	if ctx.Value(staleQualityWriteKey{}) == true && teamID == s.team {
+		close(s.blocked)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+		}
+		return false, nil, errors.New("stale quality writer failed after lease takeover")
+	}
+	return s.PlatformStore.InsertMediaAssetIfAbsent(ctx, teamID, assetID, payload, maxCount)
+}
+
+func (s *blockedQualityWriteStore) DeleteActiveMediaAsset(ctx context.Context, teamID, assetID string) error {
+	return s.PlatformStore.DeleteActiveMediaAsset(ctx, teamID, assetID)
+}
+
 func (s *blockedQualityWriteStore) CompareAndSwapConfigValue(ctx context.Context, key string, old, next []byte) (bool, error) {
 	if ctx.Value(staleQualityWriteKey{}) == true && key == assetKey(s.team) {
 		close(s.blocked)

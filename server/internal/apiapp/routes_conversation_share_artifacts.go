@@ -46,28 +46,27 @@ func uploadShareArtifact(c *gin.Context, deps *Deps) {
 	}
 	extendUploadReadDeadline(c)
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, store.ConversationShareMaxArtifactBytes+(128<<10))
-	if err = c.Request.ParseMultipartForm(1 << 20); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+	form, err := parseStreamedMultipart(c.Request, depsUploadSpoolRoot(deps), store.ConversationShareMaxArtifactBytes, 64<<10)
+	if err != nil {
+		if isUploadTooLargeErr(err) {
 			c.JSON(413, fail(3209, "artifact too large"))
 		} else {
 			c.JSON(400, fail(3001, "invalid multipart upload"))
 		}
 		return
 	}
-	form := c.Request.MultipartForm
 	defer form.RemoveAll()
-	if len(form.Value) != 1 || len(form.Value["descriptor"]) != 1 || len(form.File) != 1 || len(form.File["file"]) != 1 {
+	if len(form.Values) != 1 || len(form.Values["descriptor"]) != 1 || len(form.Files) != 1 || len(form.Files["file"]) != 1 {
 		c.JSON(400, fail(3001, "expected descriptor and file"))
 		return
 	}
-	header := form.File["file"][0]
-	raw := json.RawMessage(form.Value["descriptor"][0])
-	if header.Size > store.ConversationShareMaxArtifactBytes || len(raw) > 64<<10 {
+	uploaded := form.Files["file"][0]
+	raw := json.RawMessage(form.Values["descriptor"][0])
+	if uploaded.Size > store.ConversationShareMaxArtifactBytes || len(raw) > 64<<10 {
 		c.JSON(413, fail(3209, "artifact too large"))
 		return
 	}
-	file, err := header.Open()
+	file, err := uploaded.Open()
 	if err != nil {
 		internalError(c, deps, err)
 		return

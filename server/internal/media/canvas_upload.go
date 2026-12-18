@@ -1,7 +1,6 @@
 package media
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -18,16 +17,29 @@ func (s *Service) UploadCanvasMedia(ctx context.Context, team, name, product str
 	return s.UploadCanvasMediaForUser(ctx, team, name, product, reader, AssetActor{})
 }
 func (s *Service) UploadCanvasMediaForUser(ctx context.Context, team, name, product string, reader io.Reader, actor AssetActor) (Asset, error) {
-	return s.uploadCanvasMediaForUser(ctx, team, name, product, reader, actor, 50<<20, maxCanvasReferenceSeconds)
+	file, err := StageUpload(s.Blobs.Root, reader, 50<<20)
+	if err != nil {
+		return Asset{}, err
+	}
+	defer file.Remove()
+	return s.UploadCanvasFileForUser(ctx, team, name, product, file, actor, false)
 }
 
 func (s *Service) UploadExtendedCanvasMediaForUser(ctx context.Context, team, name, product string, reader io.Reader, actor AssetActor) (Asset, error) {
-	return s.uploadCanvasMediaForUser(ctx, team, name, product, reader, actor, MaxTokonHappyWanVideoBytes, tokonHappyWanMaxDuration)
+	file, err := StageUpload(s.Blobs.Root, reader, MaxTokonHappyWanVideoBytes)
+	if err != nil {
+		return Asset{}, err
+	}
+	defer file.Remove()
+	return s.UploadCanvasFileForUser(ctx, team, name, product, file, actor, true)
 }
 
-func (s *Service) uploadCanvasMediaForUser(ctx context.Context, team, name, product string, reader io.Reader, actor AssetActor, videoLimit int64, maximumSeconds float64) (Asset, error) {
-	buffered := bufio.NewReader(reader)
-	head, _ := buffered.Peek(512)
+func (s *Service) UploadCanvasFileForUser(ctx context.Context, team, name, product string, file *StagedUpload, actor AssetActor, extended bool) (Asset, error) {
+	videoLimit, maximumSeconds := int64(50<<20), float64(maxCanvasReferenceSeconds)
+	if extended {
+		videoLimit, maximumSeconds = MaxTokonHappyWanVideoBytes, tokonHappyWanMaxDuration
+	}
+	head := file.head
 	mime := http.DetectContentType(head)
 	mime = seedreamReferenceMime(head, mime)
 	kind := "image"
@@ -51,7 +63,7 @@ func (s *Service) uploadCanvasMediaForUser(ctx context.Context, team, name, prod
 	default:
 		return Asset{}, fmt.Errorf("canvas_reference_format_invalid")
 	}
-	id, size, err := s.Blobs.Put(team, buffered, limit)
+	id, err := s.Blobs.PublishUpload(team, file, limit)
 	if err != nil {
 		return Asset{}, err
 	}
@@ -62,7 +74,7 @@ func (s *Service) uploadCanvasMediaForUser(ctx context.Context, team, name, prod
 			_ = os.Remove(path)
 		}
 	}()
-	a := Asset{ID: id, Name: filepath.Base(strings.ReplaceAll(name, "\\", "/")), Product: product, Kind: kind, Mime: mime, Size: size, CreatedAt: time.Now().UTC()}
+	a := Asset{ID: id, Name: filepath.Base(strings.ReplaceAll(name, "\\", "/")), Product: product, Kind: kind, Mime: mime, Size: file.Size(), Checksum: file.SHA256(), CreatedAt: time.Now().UTC()}
 	if kind != "image" {
 		probe := s.ReferenceProbe
 		if probe == nil {
@@ -85,10 +97,6 @@ func (s *Service) uploadCanvasMediaForUser(ctx context.Context, team, name, prod
 			a.Width = metadata.Width
 			a.Height = metadata.Height
 		}
-	}
-	a.Checksum, err = checksumFile(path)
-	if err != nil {
-		return Asset{}, err
 	}
 	if err = s.Repo.addOwnedAsset(ctx, team, a, actor); err != nil {
 		return Asset{}, err

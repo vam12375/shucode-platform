@@ -32,6 +32,27 @@ func countWorkerPoll(f *fixture, p *Project) *workerPollStore {
 	return db
 }
 
+func (db *workerPollStore) GetMediaProject(ctx context.Context, teamID, projectID string) ([]byte, error) {
+	if ProjectKey(teamID, projectID) == db.projectKey {
+		db.reads++
+	}
+	return db.PlatformStore.GetMediaProject(ctx, teamID, projectID)
+}
+
+func (db *workerPollStore) CompareAndSwapMediaProject(ctx context.Context, teamID, projectID string, old, value []byte) (bool, error) {
+	if ProjectKey(teamID, projectID) == db.projectKey {
+		db.writes++
+	}
+	return db.PlatformStore.CompareAndSwapMediaProject(ctx, teamID, projectID, old, value)
+}
+
+func (db *workerPollStore) ListMediaAssets(ctx context.Context, teamID string, includeDeleted bool) ([][]byte, error) {
+	if assetKey(teamID) == db.assetsKey {
+		db.assets++
+	}
+	return db.PlatformStore.ListMediaAssets(ctx, teamID, includeDeleted)
+}
+
 func (db *workerPollStore) GetConfigValue(ctx context.Context, key string) ([]byte, error) {
 	switch key {
 	case db.projectKey:
@@ -311,8 +332,8 @@ func TestWorkerAcceptedReferenceDoesNotRecheckInputs(t *testing.T) {
 	if outputProbes != 1 || outputPath != f.s.Blobs.Path(f.team, p.Shots[0].OutputAssetID) {
 		t.Fatalf("成片落盘后应探测一次，实际 %d 次", outputProbes)
 	}
-	// 唯一一次读取素材目录是落盘成片后 AddAsset 的更新基线。
-	if probes != 1 || db.assets != 1 || f.queries.Load() != 1 || f.videoDownloads.Load() != 2 || f.submits.Load() != 1 {
+	// 迁移至规范化表 media_assets 后，AddAsset 直接单行插入，查询和落盘全程不再拉取全团队素材列表。
+	if probes != 1 || db.assets != 0 || f.queries.Load() != 1 || f.videoDownloads.Load() != 2 || f.submits.Load() != 1 {
 		t.Fatalf("原片探测 %d，素材读取 %d，查询 %d，下载 %d，提交 %d", probes, db.assets, f.queries.Load(), f.videoDownloads.Load(), f.submits.Load())
 	}
 }
@@ -368,7 +389,8 @@ func TestWorkerAcceptedReferenceImageSettlesBeforeRecheckingAudio(t *testing.T) 
 		f.s.Tick(ctx)
 	}
 	p = current(t, f, p)
-	if p.Shots[0].Status != "image_ready" || db.assets != 1 || f.imageDownloads.Load() != 2 || f.queries.Load() != 1 {
+	// 迁移至规范化表 media_assets 后，首帧落盘通过单行插入登记资产，不再全量读取素材目录。
+	if p.Shots[0].Status != "image_ready" || db.assets != 0 || f.imageDownloads.Load() != 2 || f.queries.Load() != 1 {
 		t.Fatalf("首帧应独立完成，状态 %s，素材读取 %d 次", p.Shots[0].Status, db.assets)
 	}
 	f.s.Tick(ctx)

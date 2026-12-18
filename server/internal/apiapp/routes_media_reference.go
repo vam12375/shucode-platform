@@ -36,20 +36,22 @@ func registerMediaReferenceRoutes(router *gin.Engine, deps *Deps) {
 		}
 		extendUploadReadDeadline(c)
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, media.MaxReferenceBytes+(1<<20))
-		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
-			c.JSON(413, fail(413, "source_video_too_large"))
-			return
-		}
-		if c.Request.MultipartForm != nil {
-			defer c.Request.MultipartForm.RemoveAll()
-		}
-		file, header, err := c.Request.FormFile("file")
+		form, err := parseStreamedMultipart(c.Request, depsUploadSpoolRoot(deps), media.MaxReferenceBytes, 64<<10)
 		if err != nil {
+			if isUploadTooLargeErr(err) {
+				c.JSON(413, fail(413, "source_video_too_large"))
+				return
+			}
 			c.JSON(400, fail(400, "source_video_required"))
 			return
 		}
-		defer file.Close()
-		asset, err := deps.Media.UploadReference(c.Request.Context(), m.Team.ID, header.Filename, file, "")
+		defer form.RemoveAll()
+		uploaded := form.FirstFile("file")
+		if uploaded == nil {
+			c.JSON(400, fail(400, "source_video_required"))
+			return
+		}
+		asset, err := deps.Media.UploadReferenceFile(c.Request.Context(), m.Team.ID, uploaded.Filename, uploaded.upload, "")
 		if err != nil {
 			referenceError(c, deps, err)
 			return
@@ -61,9 +63,8 @@ func registerMediaReferenceRoutes(router *gin.Engine, deps *Deps) {
 		if !ok {
 			return
 		}
-		// 修复：不能在设置 MaxBytesReader 之前调用 c.Request.FormValue("kind")，
-		// 否则 net/http 会先以无上限体和 32 MiB 内存阈值触发 ParseMultipartForm，导致后续 MaxBytesReader 彻底失效并撑爆 /tmp tmpfs。
-		// 这里先只读 URL query 选择初始硬上限并立即套用 MaxBytesReader，解析完表单后再校验 multipart 字段里的 kind 与精确大小上限。
+		// 使用 MultipartReader 边流式写持久盘边算 SHA-256，彻底绕开 /tmp tmpfs 与 ParseMultipartForm。
+		// 先按 URL query 选择初始硬上限并立即套用 MaxBytesReader，解析完表单后再校验 multipart 字段里的 kind 与精确大小上限。
 		extendUploadReadDeadline(c)
 		queryKind := c.Query("kind")
 		if queryKind != "" && queryKind != "video" && queryKind != "audio" {
@@ -75,18 +76,24 @@ func registerMediaReferenceRoutes(router *gin.Engine, deps *Deps) {
 			bodyLimit = media.MaxAudio
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bodyLimit+(1<<20))
-		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
-			code := "video_reference_clip_size_limit"
-			if queryKind == "audio" {
-				code = "video_reference_audio_size_limit"
+		form, err := parseStreamedMultipart(c.Request, depsUploadSpoolRoot(deps), bodyLimit, 64<<10)
+		if err != nil {
+			if isUploadTooLargeErr(err) || c.Request.ContentLength > bodyLimit+(1<<20) {
+				code := "video_reference_clip_size_limit"
+				if queryKind == "audio" {
+					code = "video_reference_audio_size_limit"
+				}
+				c.JSON(http.StatusRequestEntityTooLarge, fail(http.StatusRequestEntityTooLarge, code))
+				return
 			}
-			c.JSON(http.StatusRequestEntityTooLarge, fail(http.StatusRequestEntityTooLarge, code))
+			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "video_reference_clip_invalid"))
 			return
 		}
-		if c.Request.MultipartForm != nil {
-			defer c.Request.MultipartForm.RemoveAll()
+		defer form.RemoveAll()
+		kind := form.Value("kind")
+		if kind == "" {
+			kind = queryKind
 		}
-		kind := c.Request.FormValue("kind")
 		if kind == "" {
 			kind = "video"
 		}
@@ -94,28 +101,24 @@ func registerMediaReferenceRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "reference_clip_kind_invalid"))
 			return
 		}
-		file, header, err := c.Request.FormFile("file")
-		if err != nil {
+		uploaded := form.FirstFile("file")
+		if uploaded == nil {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "video_reference_clip_required"))
 			return
 		}
-		defer file.Close()
-		if kind == "audio" && header.Size > media.MaxAudio {
+		if kind == "audio" && uploaded.Size > media.MaxAudio {
 			c.JSON(http.StatusRequestEntityTooLarge, fail(http.StatusRequestEntityTooLarge, "video_reference_audio_size_limit"))
 			return
 		}
-		start, startErr := strconv.ParseFloat(c.Request.FormValue("startSeconds"), 64)
-		end, endErr := strconv.ParseFloat(c.Request.FormValue("endSeconds"), 64)
-		if c.Request.FormValue("sourceAssetId") == "" || c.Request.FormValue("sourceChecksum") == "" || startErr != nil || endErr != nil || math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(end) || math.IsInf(end, 0) {
+		start, startErr := strconv.ParseFloat(form.Value("startSeconds"), 64)
+		end, endErr := strconv.ParseFloat(form.Value("endSeconds"), 64)
+		sourceAssetID := form.Value("sourceAssetId")
+		sourceChecksum := form.Value("sourceChecksum")
+		if sourceAssetID == "" || sourceChecksum == "" || startErr != nil || endErr != nil || math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(end) || math.IsInf(end, 0) {
 			c.JSON(http.StatusBadRequest, fail(http.StatusBadRequest, "video_reference_clip_invalid"))
 			return
 		}
-		var asset media.Asset
-		if kind == "audio" {
-			asset, err = deps.Media.UploadReferenceAudio(c.Request.Context(), m.Team.ID, c.Request.FormValue("sourceAssetId"), c.Request.FormValue("sourceChecksum"), start, end, file)
-		} else {
-			asset, err = deps.Media.UploadReferenceClip(c.Request.Context(), m.Team.ID, c.Request.FormValue("sourceAssetId"), c.Request.FormValue("sourceChecksum"), start, end, file)
-		}
+		asset, err := deps.Media.UploadReferenceSegment(c.Request.Context(), m.Team.ID, sourceAssetID, sourceChecksum, start, end, kind, uploaded.upload)
 		if err != nil {
 			referenceError(c, deps, err)
 			return
