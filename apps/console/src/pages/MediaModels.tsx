@@ -413,6 +413,8 @@ interface MediaModel {
   name: string;
   displayName?: string;
   kind: "image" | "video";
+  // 旧目录没有此字段，缺省视为启用。
+  enabled?: boolean;
   providerId: string;
   routes?: MediaModelRoute[];
   upstreamModel: string;
@@ -460,6 +462,7 @@ export interface MediaModelDraft {
   name: string;
   displayName?: string;
   kind: "image" | "video";
+  enabled?: boolean;
   providerId: string;
   routes?: MediaRouteDraft[];
   upstreamModel: string;
@@ -715,6 +718,7 @@ export function toDraft(model: MediaModel): MediaModelDraft {
     // 对外名称由模型展示页管理；编辑价格必须原样保留，不能被本页字段白名单丢弃。
     ...(model.displayName !== undefined ? { displayName: model.displayName } : {}),
     kind: model.kind,
+    ...(model.enabled !== undefined ? { enabled: model.enabled } : {}),
     providerId: model.providerId,
     ...(model.routes !== undefined ? { routes: model.routes.map((route) => ({ ...route, priority: String(route.priority), weight: String(route.weight) })) } : {}),
     upstreamModel: model.upstreamModel,
@@ -787,6 +791,7 @@ export function toApiModel(draft: MediaModelDraft): MediaModel {
     name: draft.name.trim(),
     ...(draft.displayName !== undefined ? { displayName: draft.displayName } : {}),
     kind: draft.kind,
+    ...(draft.enabled !== undefined ? { enabled: draft.enabled } : {}),
     providerId: draft.providerId,
     ...(draft.routes?.length ? { routes: draft.routes.map((route) => {
       const priority = mediaRouteInteger(route.priority, 0, 1_000_000);
@@ -864,6 +869,7 @@ function sharedConfiguration(draft: MediaModelDraft): Partial<MediaModelDraft> {
   return {
     displayName: draft.displayName,
     kind: draft.kind,
+    enabled: draft.enabled,
     providerId: draft.providerId,
     upstreamModel: draft.upstreamModel,
     adapter: draft.adapter ?? "ark",
@@ -883,6 +889,7 @@ function sharedFields(draft: MediaModelDraft): Record<string, unknown> {
   const vr = draft.videoReference?.enabled ? draft.videoReference : null;
   return {
     类型: draft.kind,
+    启用状态: draft.enabled !== false,
     上游供应商: draft.providerId,
     上游模型: draft.upstreamModel.trim(),
     适配器: draft.adapter ?? "ark",
@@ -1427,6 +1434,10 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
     const kind =
       record.kind === "image" || record.kind === "video" ? record.kind : null;
     if (!kind) throw new Error(`第 ${index + 1} 项的 kind 必须是 image 或 video。`);
+    const enabled = record.enabled;
+    if (enabled !== undefined && typeof enabled !== "boolean") {
+      throw new Error(`第 ${index + 1} 项的 enabled 必须是布尔值。`);
+    }
     const upstreamModel = typeof record.upstreamModel === "string" ? record.upstreamModel : "";
     const seedanceContinuous = isSeedanceVideoModel({ kind, upstreamModel });
     const priceMicro = Number(record.priceMicro);
@@ -1506,6 +1517,7 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
       name: typeof record.name === "string" ? record.name : "",
       ...(typeof record.displayName === "string" ? { displayName: record.displayName } : {}),
       kind,
+      ...(enabled !== undefined ? { enabled } : {}),
       providerId: typeof record.providerId === "string" ? record.providerId : "",
       ...(record.routes !== undefined ? { routes: importedMediaRoutes(record.routes, index) } : {}),
       upstreamModel,
@@ -3091,6 +3103,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
   const resolutions = modelResolutions(lead);
   const name = familyNameOf(lead);
   const tiers = indexes.map((index) => drafts[index]);
+  const enabled = tiers.every((tier) => tier.enabled !== false);
   const preview =
     tiers.find((draft) => tierLabel(draft) === previewTier) ??
     lead;
@@ -3211,12 +3224,28 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
               <Chip tone="stop">共享配置冲突</Chip>
             ) : missingCount > 0 ? (
               <Chip tone="stop">缺 {missingCount} 档价格</Chip>
+            ) : !enabled ? (
+              <Chip tone="mute">已停用</Chip>
             ) : (
               <Chip tone="ok">已配置</Chip>
             )}
           </span>
         </button>
         <div className="media-family-actions">
+          <label className="media-model-enabled" title="保存配置后生效">
+            启用
+            <span className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={`启用 ${name}`}
+                checked={enabled}
+                disabled={busy}
+                onChange={(event) => onUpdateFamily(indexes, { enabled: event.target.checked })}
+              />
+              <i aria-hidden="true" />
+            </span>
+          </label>
           <button
             className="btn btn-ghost btn-sm"
             type="button"

@@ -279,6 +279,9 @@ func (s *Service) RepairShots(ctx context.Context, team, id string, version int6
 			shot.TokenChargeMicro, shot.TokenRateMicroPerMillion, shot.TokenCostMicroPerMillion = 0, 0, 0
 			shot.ImageNextQueryAt = time.Time{}
 		}
+		if err := s.checkPendingModelsEnabled(ctx, p); err != nil {
+			return err
+		}
 		p.MachineReview = nil
 		p.OutputAssetID = ""
 		p.Composition = nil

@@ -922,9 +922,22 @@ display: flex; align-items: center; justify-content: space-between; gap: 8px; wi
 
 .media-family-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   margin-left: auto;
   flex: none;
+}
+
+.media-model-enabled {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.media-model-enabled .switch i {
+  pointer-events: none;
 }
 
 .media-shared-grid {

@@ -195,7 +195,10 @@ func (s *Service) quotedModel(ctx context.Context, team string, r BatchParameter
 	if price <= 0 || price > maxMediaQuoteMicro {
 		return q, m, ErrInvalid
 	}
-	raw, err := json.Marshal(m)
+	// 显式启用与旧目录缺省启用语义相同，不改变此前签发的价格摘要。
+	quotedModel := m
+	quotedModel.Enabled = nil
+	raw, err := json.Marshal(quotedModel)
 	return BatchQuote{AudioConfig: config, Params: r, ModelDigest: batchDigest(raw), QuoteMicro: price}, m, err
 }
 

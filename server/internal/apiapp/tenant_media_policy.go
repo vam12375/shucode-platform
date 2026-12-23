@@ -2,6 +2,7 @@ package apiapp
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -27,6 +28,9 @@ func tenantMediaPolicy(ctx context.Context, deps *Deps, selected []string) (tena
 	names := map[string]string{}
 	ids := make([]string, 0, len(models)+1)
 	for _, model := range models {
+		if !model.IsEnabled() && !slices.Contains(selected, model.ID) {
+			continue
+		}
 		prefix := "图片 · "
 		if model.Kind == "video" {
 			prefix = "视频 · "
@@ -34,6 +38,10 @@ func tenantMediaPolicy(ctx context.Context, deps *Deps, selected []string) (tena
 		name := prefix + publicMediaModelGroupName(model)
 		if len(model.Resolutions) > 0 {
 			name += " · " + strings.Join(model.Resolutions, " / ")
+		}
+		if !model.IsEnabled() {
+			// 保留既有团队授权，待全局重新启用后仍可使用原型号。
+			name += " · 已停用"
 		}
 		ids = append(ids, model.ID)
 		names[model.ID] = name

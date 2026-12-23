@@ -260,6 +260,30 @@ func (s *Service) Action(ctx context.Context, team, id string, version int64, ac
 	return s.action(ctx, team, id, version, action, "", "analysis_failed")
 }
 
+func (s *Service) checkPendingModelsEnabled(ctx context.Context, p *Project) error {
+	direct, isDirect := directGenerationRequest(*p)
+	var pending bool
+	for _, shot := range p.Shots {
+		if shot.Status == "succeeded" {
+			continue
+		}
+		pending = true
+		if isDirect {
+			if direct.Kind == "audio" {
+				return nil
+			}
+			return s.Repo.checkModelEnabled(ctx, direct.ModelID)
+		}
+		if p.Brief.ReferenceMode != "multimodal" && p.Brief.ImageModel != "" && shot.Plan.ImagePrompt != "" && shot.ImageAssetID == "" {
+			return s.Repo.checkModelEnabled(ctx, p.Brief.VideoModel, p.Brief.ImageModel)
+		}
+	}
+	if pending {
+		return s.Repo.checkModelEnabled(ctx, p.Brief.VideoModel)
+	}
+	return nil
+}
+
 // FailAnalysis 只保存有限业务码；原始模型异常可能含请求内容，不能成为制作单错误。
 func (s *Service) FailAnalysis(ctx context.Context, team, id string, version int64, input, code string) (*Project, error) {
 	if input == "" {
@@ -286,6 +310,9 @@ func (s *Service) action(ctx context.Context, team, id string, version int64, ac
 			}
 			if p.Plan == nil {
 				return ErrInvalid
+			}
+			if err := s.checkPendingModelsEnabled(ctx, p); err != nil {
+				return err
 			}
 			normalized := p.normalizeAcceptedPlan(*p.Plan)
 			var normalizeErr error
@@ -355,6 +382,9 @@ func (s *Service) action(ctx context.Context, team, id string, version int64, ac
 				p.Status = "composing"
 				p.Error = ""
 				return nil
+			}
+			if err := s.checkPendingModelsEnabled(ctx, p); err != nil {
+				return err
 			}
 			if e := s.validateFinishing(ctx, p.Brief); e != nil {
 				return e

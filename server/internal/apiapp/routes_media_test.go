@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -13,9 +14,101 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/vam12375/shucode-platform/server/internal/crypto"
+	"github.com/vam12375/shucode-platform/server/internal/events"
 	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/store"
 )
+
+func TestMediaCatalogSwitchPersistsAndUpdatesDeviceOverview(t *testing.T) {
+	f, token, _ := newUserConfigPolicyFixture(t)
+	ctx := t.Context()
+	hash, err := crypto.HashPassword("media-switch-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.store.CreateUser(ctx, store.UserInput{
+		Email: "media-switch@test.local", DisplayName: "媒体管理员", Role: store.RoleRoot, PasswordHash: hash,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	login := f.do(http.MethodPost, "/console/api/auth/login", "", `{"email":"media-switch@test.local","password":"media-switch-password"}`)
+	if login.Code != 200 {
+		t.Fatalf("root login: %d", login.Code)
+	}
+	cookie := sessionCookie(login)
+	provider, err := f.store.CreateUpstreamProvider(ctx, storeProviderInput("media-switch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/console/api/media/models"
+	model := media.Model{ID: "media-switch-image", Name: "Switch image", Kind: "image", ProviderID: provider.ID,
+		Adapter: "ark", UpstreamModel: "mock-switch-image", PriceMicro: 1_000_000, PriceVersion: "v1"}
+	version := f.do(http.MethodGet, path, cookie, "").Header().Get(mediaCatalogVersionHeader)
+	save := func() {
+		t.Helper()
+		raw, err := json.Marshal([]media.Model{model})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := f.doForge(http.MethodPut, path, cookie, string(raw), map[string]string{
+			"Origin": f.deps.Env.PublicAPIOrigin, "Sec-Fetch-Site": "same-origin", "If-Match": version,
+		})
+		next := rec.Header().Get(mediaCatalogVersionHeader)
+		if rec.Code != 200 || next == "" || next == version {
+			t.Fatalf("save catalog: status=%d, body=%s", rec.Code, rec.Body)
+		}
+		version = next
+	}
+	overview := func() []media.Model {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/media/overview", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		f.engine.ServeHTTP(rec, req)
+		var body struct {
+			Data struct{ Models []media.Model }
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != 200 {
+			t.Fatalf("read overview: status=%d, error=%v, body=%s", rec.Code, err, rec.Body)
+		}
+		return body.Data.Models
+	}
+	changed, unsubscribe := f.bus.Subscribe(ctx)
+	defer unsubscribe()
+	waitForCatalogEvent := func() {
+		t.Helper()
+		select {
+		case domains := <-changed:
+			if len(domains) != 1 || domains[0] != events.DomainTemplateLibrary {
+				t.Fatalf("unexpected catalog event: %v", domains)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("catalog save did not notify clients")
+		}
+	}
+	save()
+	waitForCatalogEvent()
+	initial := overview()
+	if len(initial) != 1 || initial[0].Enabled != nil {
+		t.Fatalf("legacy model must be publicly available without admin state: %+v", initial)
+	}
+	enabled := false
+	model.Enabled = &enabled
+	save()
+	waitForCatalogEvent()
+	rec := f.do(http.MethodGet, path, cookie, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("disabled model missing in console catalog: %d %s", rec.Code, rec.Body)
+	}
+	if models := overview(); len(models) != 0 {
+		t.Fatalf("disabled model visible to device: %+v", models)
+	}
+	enabled = true
+	save()
+	if models := overview(); len(models) != 1 || models[0].ID != initial[0].ID || models[0].Enabled != nil {
+		t.Fatalf("re-enabled model must retain its public identity: %+v", models)
+	}
+}
 
 func TestMediaAuthUploadTeamIsolationAndAdminBoundary(t *testing.T) {
 	f, token, team := newUserConfigPolicyFixture(t)

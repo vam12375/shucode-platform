@@ -429,6 +429,48 @@ function nodeText(tree) {
   return (tree.type === "Notice" ? tree.props.k ?? "" : "") + nodeText(tree.props?.children);
 }
 
+test("media switches save every tier of the selected card and can re-enable a model", async () => {
+  const f = await mountModels([
+    model,
+    { ...model, id: "video-model-480p", name: "Video model 480p", resolutions: ["480p"], priceMicro: 40_000_000 },
+    { ...model, id: "image-model", name: "Image model", kind: "image", resolutions: [], enabled: false },
+  ]);
+  const getSwitch = (tree, name) => nodes(tree, (node) => node.props?.role === "switch" && node.props["aria-label"] === `启用 ${name}`)[0];
+  let tree = f.render();
+  assert.equal(getSwitch(tree, "Video model").props.checked, true);
+  assert.equal(getSwitch(tree, "Image model").props.checked, false);
+  getSwitch(tree, "Video model").props.onChange({ target: { checked: false } });
+  getSwitch(tree, "Image model").props.onChange({ target: { checked: true } });
+  tree = f.render();
+  assert.match(nodeText(tree), /有未保存修改/);
+  assert.equal(f.calls.filter((call) => call.options).length, 0);
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  tree = await f.settle();
+
+  const payload = JSON.parse(f.calls.find((call) => call.options).options.body);
+  assert.deepEqual(payload.map(({ id, enabled, priceMicro }) => [id, enabled, priceMicro]), [
+    ["video-model-720p", false, 30_000_000],
+    ["video-model-480p", false, 40_000_000],
+    ["image-model", true, 30_000_000],
+  ]);
+  assert.equal(getSwitch(tree, "Video model").props.checked, false);
+  assert.equal(getSwitch(tree, "Image model").props.checked, true);
+  assert.match(nodeText(tree), /已停用/);
+  assert.match(nodeText(tree), /配置已同步/);
+});
+
+test("bulk editing preserves media enablement and detects inconsistent tiers", () => {
+  const drafts = output.assignFamilyIds(output.draftsFromJson(JSON.stringify([
+    model,
+    { ...model, id: "video-model-480p", name: "Video model 480p", resolutions: ["480p"], enabled: false },
+  ])));
+  assert.equal(output.toApiModel(drafts[0]).enabled, undefined);
+  assert.equal(output.toApiModel(drafts[1]).enabled, false);
+  assert.match(output.validateDrafts(drafts, [provider]), /启用状态/);
+  assert.equal(output.validateDrafts([{ ...drafts[0], enabled: true }, { ...drafts[1], enabled: undefined }], [provider]), null);
+  assert.throws(() => output.draftsFromJson(JSON.stringify([{ ...model, enabled: "false" }])), /enabled 必须是布尔值/);
+});
+
 test("legacy duration conversion requires an explicit action then the ordinary save", async () => {
   const f = await mountModels([
     { ...model, durations: [4, 5, 10, 15] },
@@ -577,6 +619,7 @@ test("adding preset tiers inherits the existing family shared configuration", as
     resolutions: ["480p"],
     durations: [4, 5, 10, 15],
     priceVersion: "custom-version",
+    enabled: false,
     videoReference: capability,
   }]);
   let tree = clickPreset(f, "Seedance 2.0");
@@ -589,6 +632,7 @@ test("adding preset tiers inherits the existing family shared configuration", as
   const text = nodes(tree, (node) => node.type === "textarea" && node.props["aria-label"] === "媒体模型 JSON")[0].props.value;
   const added = JSON.parse(text).find((tier) => tier.id === "seedance-2.0-mini-720p");
   assert.equal(added.priceVersion, "custom-version");
+  assert.equal(added.enabled, false);
   assert.equal(added.generateAudio, false);
   assert.equal(added.durations, undefined);
   assert.equal(added.minDuration, 4);

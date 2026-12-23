@@ -19,6 +19,8 @@ type Model struct {
 	Adapter       string       `json:"adapter"`
 	Resolutions   []string     `json:"resolutions"`
 	Routes        []ModelRoute `json:"routes,omitempty"`
+	// 旧目录没有启用字段，缺省继续提供模型。
+	Enabled *bool `json:"enabled,omitempty"`
 	// Durations 是旧版枚举时长；MinDuration/MaxDuration 是连续区间（秒）。
 	// 区间一旦配置即优先，Durations 仅作缺省时的兼容回退。
 	Durations     []int `json:"durations,omitempty"`
@@ -38,6 +40,10 @@ type Model struct {
 	VideoReference    *VideoReferenceCapability `json:"videoReference,omitempty"`
 	ImagePricing      *ImagePricing             `json:"imagePricing,omitempty"`
 	TokonSeedream     bool                      `json:"tokonSeedream,omitempty"`
+}
+
+func (m Model) IsEnabled() bool {
+	return m.Enabled == nil || *m.Enabled
 }
 
 // RequestPriceTier 是上游按时长分档的按次单价；成本只用于平台对账，不进入客户端目录。

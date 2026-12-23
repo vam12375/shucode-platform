@@ -220,6 +220,15 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		kind = directRequest.Kind
 		modelID = directRequest.ModelID
 	}
+	// 目录停用只拦截尚未提交的镜头，已经取得上游身份的任务仍需查询和结算。
+	if needsSubmission && kind != "audio" {
+		if err := s.Repo.checkModelEnabled(ctx, modelID, p.Brief.VideoModel); err != nil {
+			if errors.Is(err, errModelNotConfigured) {
+				return s.failVideoReference(ctx, p, index, shot, err.Error())
+			}
+			return err
+		}
+	}
 	globalReferences := p.Canvas == nil && p.Brief.ReferenceMode == "multimodal"
 	if !isDirect && needsSubmission && ((kind == "image" && modelID == "") || (kind == "video" && shot.Plan.AssetID == "" && shot.ImageAssetID == "" && !globalReferences)) {
 		// 旧快照可能绕过新计划校验；缺首帧必须在准入前失败，不能发送空图后误判为未知受理。

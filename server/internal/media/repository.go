@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vam12375/shucode-platform/server/internal/store"
@@ -12,6 +13,7 @@ import (
 
 var ErrConflict = errors.New("media_version_conflict")
 var ErrInvalid = errors.New("media_invalid_input")
+var errModelNotConfigured = errors.New("model_not_configured")
 var ErrCanvasToolPolicyDenied = errors.New("canvas_tool_policy_denied")
 var ErrCanvasMediaQuoteLimit = errors.New("canvas_media_quote_exceeds_limit")
 
@@ -28,6 +30,9 @@ func (r Repository) Models(ctx context.Context) ([]Model, error) {
 	available := models[:0]
 	tokonProviders := map[string]*store.UpstreamProviderRecord{}
 	for _, model := range models {
+		if !model.IsEnabled() {
+			continue
+		}
 		upstreamModel := strings.TrimSpace(model.UpstreamModel)
 		if model.IsTokonSeedance25Flash() || model.TokonSeedream || TokonSeedreamGroup(upstreamModel) != "" || model.IsTokonHappyWan() || isTokonHappyWanUpstream(upstreamModel) {
 			provider, checked := tokonProviders[model.ProviderID]
@@ -62,6 +67,20 @@ func (r Repository) ModelCatalog(ctx context.Context) ([]Model, []byte, error) {
 		models[index] = normalizeTokonHappyWanModel(NormalizeSeedanceDuration(models[index]))
 	}
 	return models, raw, err
+}
+
+// 制作单冻结了模型参数和价格，新生成动作只复验当前目录中的显式停用状态。
+func (r Repository) checkModelEnabled(ctx context.Context, modelIDs ...string) error {
+	models, _, err := r.ModelCatalog(ctx)
+	if err != nil {
+		return err
+	}
+	for _, model := range models {
+		if !model.IsEnabled() && slices.Contains(modelIDs, model.ID) {
+			return errModelNotConfigured
+		}
+	}
+	return nil
 }
 func (r Repository) Get(ctx context.Context, team, id string) (*Project, error) {
 	p, _, err := r.readProject(ctx, team, id)

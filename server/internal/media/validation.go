@@ -20,7 +20,7 @@ func FindModel(models []Model, id, kind string) (Model, error) {
 			return m, nil
 		}
 	}
-	return Model{}, fmt.Errorf("model_not_configured")
+	return Model{}, errModelNotConfigured
 }
 func ValidateModels(models []Model) error {
 	seen := map[string]bool{}

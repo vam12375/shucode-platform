@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/vam12375/shucode-platform/server/internal/credits"
+	"github.com/vam12375/shucode-platform/server/internal/events"
 	"github.com/vam12375/shucode-platform/server/internal/media"
 	"github.com/vam12375/shucode-platform/server/internal/netguard"
 	"github.com/vam12375/shucode-platform/server/internal/store"
@@ -606,6 +607,8 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			return
 		}
 		writeAudit(c.Request.Context(), deps, actor, "media.models.update", "media_catalog", media.ConfigKey, gin.H{"modelCount": len(models)})
+		// 媒体目录也决定视频模板的可用型号，通知客户端重新读取媒体概览。
+		deps.ConfigEvents.Emit(events.DomainTemplateLibrary)
 		setMediaCatalogHeaders(c, data)
 		c.JSON(200, okData(consoleMediaModels(models)))
 	})
