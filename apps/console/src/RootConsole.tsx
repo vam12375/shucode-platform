@@ -1,5 +1,5 @@
 import { lazy, useEffect, type ReactNode } from "react";
-import { Activity, BookOpen, Boxes, ChartColumn, Clapperboard, HandCoins, HeartPulse, KeyRound, LayoutDashboard, LayoutGrid, LayoutTemplate, PackageCheck, Palette, Plug, ScrollText, SlidersHorizontal, Smartphone, Tags, Users } from "lucide-react";
+import { Activity, BookOpen, Boxes, ChartColumn, Clapperboard, HandCoins, HeartPulse, KeyRound, LayoutDashboard, LayoutGrid, LayoutTemplate, ContactRound, PackageCheck, Palette, Plug, ScrollText, SlidersHorizontal, Smartphone, Tags, Users } from "lucide-react";
 import { Glyph } from "./components/Icon.js";
 import type { NavGroup } from "./navigation.js";
 
@@ -7,6 +7,7 @@ const ApiDocumentationPage = lazy(() => import("./pages/ApiDocs.js").then(({ Api
 const ConfigPage = lazy(() => import("./pages/ConfigPage.js").then(({ ConfigPage }) => ({ default: ConfigPage })));
 const ModelsPage = lazy(() => import("./pages/Models.js").then(({ ModelsPage }) => ({ default: ModelsPage })));
 const ModelDisplayPage = lazy(() => import("./pages/ModelDisplay.js").then(({ ModelDisplayPage }) => ({ default: ModelDisplayPage })));
+const PortraitsPage = lazy(() => import("./pages/Portraits.js"));
 const MediaModelsPage = lazy(() => import("./pages/MediaModels.js").then(({ MediaModelsPage }) => ({ default: MediaModelsPage })));
 const OpsPage = lazy(() => import("./pages/Ops.js").then(({ OpsPage }) => ({ default: OpsPage })));
 const OverviewPage = lazy(() => import("./pages/Overview.js").then(({ OverviewPage }) => ({ default: OverviewPage })));
@@ -53,6 +54,7 @@ const NAV_GROUPS = [
     items: [
       { path: "/providers", label: "上游供应商", icon: Plug },
       { path: "/media-models", label: "媒体模型", icon: Clapperboard },
+      { path: "/portraits", label: "虚拟人像库", icon: ContactRound },
       { path: "/model-display", label: "模型展示", icon: LayoutGrid },
       { path: "/devices", label: "设备凭据", icon: Smartphone },
       { path: "/api-keys", label: "API 密钥", icon: KeyRound },
@@ -77,6 +79,7 @@ export default function RootConsole({ section, param, userId, page, onMount, chi
     case "releases": page = <ReleasesPage />; break;
     case "models": page = <ModelsPage />; break;
     case "model-display": page = <ModelDisplayPage />; break;
+    case "portraits": page = <PortraitsPage />; break;
     case "media-models": page = <MediaModelsPage />; break;
     case "pricing": page = <PricingPage />; break;
     case "providers": page = <ProvidersPage />; break;

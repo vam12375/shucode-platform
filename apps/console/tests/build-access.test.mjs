@@ -30,6 +30,7 @@ test("production assets enforce public, session, platform and setup boundaries",
       "src/pages/Overview.tsx": "platform",
       "src/pages/ApiDocs.tsx": "platform",
       "src/pages/MediaModels.tsx": "platform",
+      "src/pages/Portraits.tsx": "platform",
       "src/pages/TemplateLibrary.tsx": "platform",
     };
     for (const [entry, level] of Object.entries(expected)) {

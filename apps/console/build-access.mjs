@@ -60,7 +60,7 @@ const entries = {
   platform: [
     "src/RootConsole.tsx",
     ...[
-      "ApiDocs", "ConfigPage", "CreditPackages", "MediaModels", "ModelDisplay", "Models", "Ops", "Org",
+      "ApiDocs", "ConfigPage", "CreditPackages", "MediaModels", "Portraits", "ModelDisplay", "Models", "Ops", "Org",
       "Overview", "PaymentConfig", "Pricing", "Providers", "Releases", "TeamDetail", "TemplateLibrary", "UiLibrary",
     ].map(page),
   ],
