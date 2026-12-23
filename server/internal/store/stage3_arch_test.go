@@ -113,6 +113,20 @@ func TestMediaRelationalTablesPostgres(t *testing.T) {
 }
 
 func testMediaRelationalTables(t *testing.T, s PlatformStore) {
+	t.Run("portrait usage projection", func(t *testing.T) {
+		team := uuid.NewString()
+		ctx := context.Background()
+		for _, payload := range []string{`{"status":"done","canvas":{"portraitKey":"abc","modelId":"v","prompt":"private"},"portraitName":"夏"}`, `{"status":"queued","agentGeneration":{"portraitKey":"def","entry":"batch","modelId":"b","requestId":"operation"}}`, `{"status":"done","canvas":{"modelId":"v"}}`} {
+			if ok, err := s.CompareAndSwapMediaProject(ctx, team, uuid.NewString(), nil, []byte(payload)); err != nil || !ok {
+				t.Fatal(err)
+			}
+		}
+		rows, err := s.ListPortraitUsage(ctx, team)
+		if err != nil || len(rows) != 2 || rows[0].Entry != "batch" || rows[0].RequestID != "operation" || rows[1].Name != "夏" || rows[1].Key != "abc" {
+			t.Fatal(err, rows)
+		}
+	})
+
 	t.Helper()
 	ctx := context.Background()
 	team := uuid.NewString()

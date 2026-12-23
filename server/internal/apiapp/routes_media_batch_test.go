@@ -184,3 +184,13 @@ func TestBatchMediaPolicyUsesPublicAliasesAndPersistsInternalNames(t *testing.T)
 		t.Fatal("retired audio handling")
 	}
 }
+
+func TestPortraitRouteDisabledByDefault(t *testing.T) {
+	f, token, team := setupAgentRouteFixture(t)
+	f.deps.Media.Portraits = nil
+	reply := agentRouteRequest(t, f, token, "GET", "/api/v1/media/portraits?refresh=1", nil)
+	data := dataOf(t, reply)
+	if reply.Code != 200 || data["configured"] != false || data["teamId"] != team || len(data["items"].([]any)) != 0 || reply.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("unexpected disabled state")
+	}
+}

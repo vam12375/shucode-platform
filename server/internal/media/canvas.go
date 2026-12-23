@@ -20,6 +20,8 @@ func canvasPromptLength(prompt string) int {
 }
 
 type CanvasRequest struct {
+	PortraitKey        string `json:"portraitKey,omitempty"`
+	portraitURI        string
 	ImageOptions       *ImageOptions          `json:"imageOptions,omitempty"`
 	ReferenceMode      string                 `json:"referenceMode,omitempty"`
 	AudioAssetIDs      []string               `json:"audioAssetIds,omitempty"`
@@ -199,6 +201,11 @@ func (s *Service) CreateCanvas(ctx context.Context, team, user, device, id strin
 	now := time.Now().UTC()
 	p := &Project{ID: id, TeamID: team, UserID: user, DeviceID: device, Version: 1, Status: "queued", Canvas: &requestForProject, Models: []Model{m}, Shots: shots, QuoteMicro: total, CreatedAt: now, UpdatedAt: now}
 	p.LocalDeliveryV1 = device != "" && r.WorkspaceIdentity == "" && r.RemoteSessionID == ""
+	if r.PortraitKey != "" {
+		if err := s.Portraits.recordRole(ctx, p, m, r.PortraitKey); err != nil {
+			return nil, err
+		}
+	}
 	bindProjectIdentity(ctx, p)
 	if err = s.Repo.Index(ctx, ProjectKey(team, id)); err != nil {
 		return nil, err

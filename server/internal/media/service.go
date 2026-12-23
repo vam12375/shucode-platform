@@ -18,6 +18,7 @@ import (
 )
 
 type Service struct {
+	Portraits           *PortraitLibrary
 	Repo                Repository
 	Blobs               Blobs
 	Provider            func(context.Context, Model) (Provider, error)
@@ -534,6 +535,9 @@ func (p Project) isActiveMediaStatus() bool {
 }
 
 func (s *Service) Run(ctx context.Context) {
+	if s.Portraits != nil {
+		go s.Portraits.run(ctx)
+	}
 	pools := newMediaWorkerPools()
 	defer pools.Wait()
 	ticker := time.NewTicker(3 * time.Second)

@@ -76,7 +76,7 @@ func NewMediaService(deps *Deps) *media.Service {
 	if mediaOrigin == "" {
 		mediaOrigin = deps.Env.PublicAPIOrigin
 	}
-	s := &media.Service{Repo: media.Repository{Store: deps.Store}, Blobs: media.Blobs{Root: root, Origin: strings.TrimRight(mediaOrigin, "/"), SigningKey: key, Client: blobClient}, WorkerID: uuid.NewString()}
+	s := &media.Service{Portraits: media.NewPortraitLibrary(deps.Store, deps.SecretBox, http.DefaultTransport), Repo: media.Repository{Store: deps.Store}, Blobs: media.Blobs{Root: root, Origin: strings.TrimRight(mediaOrigin, "/"), SigningKey: key, Client: blobClient}, WorkerID: uuid.NewString()}
 
 	s.ArchiveCanvasOutput = newCanvasArchivePublisher(deps, s.Blobs)
 	parserClient := media.NewReferenceHTTPClient(90 * time.Second)
@@ -216,6 +216,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 	registerMediaSourceRoutes(router, deps)
 	registerCanvasGenerationRoutes(router, deps)
 	registerMediaAgentGenerationRoutes(router, deps)
+	registerPortraitRoute(router, deps)
 	registerBatchGenerationRoutes(router, deps)
 	registerAudioGenerationRoutes(router, deps)
 	// 供应商会用 HEAD 探测参考媒体；复用 GET 验签与资产检查，避免合法媒体被误判为不可达。
@@ -338,7 +339,7 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			c.JSON(503, fail(503, "video_templates_unavailable"))
 			return
 		}
-		publicMediaData(c, deps, gin.H{"user": gin.H{"id": a.User.ID, "name": a.User.DisplayName}, "team": gin.H{"id": m.Team.ID, "name": m.Team.Name, "availableMicro": quota - used, "reservedMicro": int64(0), "unlimited": m.Team.Unlimited}, "models": publicMediaModels(models), "videoTemplates": templates, "videoTestTemplates": testTemplates, "assets": assets, "mediaLibrary": library, "projects": projects, "generations": generations, "compositionAvailable": media.CompositionAvailable(), "referencePricing": pricing, "capabilities": s.FinishingCapabilities(ctx), "mediaOrigin": s.Blobs.Origin})
+		publicMediaData(c, deps, gin.H{"user": gin.H{"id": a.User.ID, "name": a.User.DisplayName}, "team": gin.H{"id": m.Team.ID, "name": m.Team.Name, "availableMicro": quota - used, "reservedMicro": int64(0), "unlimited": m.Team.Unlimited}, "models": publicVideoModelsWithPortraits(c, s, m.Team.ID, models), "videoTemplates": templates, "videoTestTemplates": testTemplates, "assets": assets, "mediaLibrary": library, "projects": projects, "generations": generations, "compositionAvailable": media.CompositionAvailable(), "referencePricing": pricing, "capabilities": s.FinishingCapabilities(ctx), "mediaOrigin": s.Blobs.Origin})
 	})
 	router.POST("/api/v1/media/assets", func(c *gin.Context) {
 		a, m, ok := mediaIdentity(c, deps)

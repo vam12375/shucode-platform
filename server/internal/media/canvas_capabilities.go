@@ -125,6 +125,16 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 }
 
 func validateCanvasOptions(m Model, r CanvasRequest) error {
+	imageCount := len(r.AssetIDs)
+	if r.PortraitKey != "" {
+		if r.Kind != "video" || r.ReferenceMode != "multimodal" || r.VideoOperation != "" || m.Adapter != "" && m.Adapter != "ark" || len(r.PortraitKey) != 64 {
+			return ErrPortrait
+		}
+		if _, err := portraitPrompt(r.Prompt, imageCount); err != nil {
+			return err
+		}
+		imageCount++
+	}
 	if r.VideoOperation != "" {
 		if r.VideoOperation != "extend" || r.Kind != "video" || !m.IsTokonHappyWan() ||
 			tokonHappyWanGroup(m) != tokonHappyWanEightGroup || r.ReferenceMode != "multimodal" ||
@@ -177,7 +187,7 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 	if r.ReferenceMode != "multimodal" && len(r.AudioAssetIDs) > 0 {
 		return ErrInvalid
 	}
-	if r.ReferenceMode == "multimodal" && (len(r.AssetIDs) > c.MaxImages || len(r.VideoReferences) > c.MaxVideos || len(r.AudioAssetIDs) > c.MaxAudios || len(r.AssetIDs)+len(r.VideoReferences)+len(r.AudioAssetIDs) > c.MaxTotalReferences || len(r.AudioAssetIDs) > 0 && len(r.AssetIDs)+len(r.VideoReferences) == 0 && !c.AudioOnlyReference) {
+	if r.ReferenceMode == "multimodal" && (imageCount > c.MaxImages || len(r.VideoReferences) > c.MaxVideos || len(r.AudioAssetIDs) > c.MaxAudios || imageCount+len(r.VideoReferences)+len(r.AudioAssetIDs) > c.MaxTotalReferences || len(r.AudioAssetIDs) > 0 && imageCount+len(r.VideoReferences) == 0 && !c.AudioOnlyReference) {
 		return ErrInvalid
 	}
 	return nil

@@ -494,6 +494,7 @@ type Shot struct {
 
 // AgentGenerationRequest 是 Agent 媒体入口的独立不可变快照；entry=canvas 时受画布策略约束。
 type AgentGenerationRequest struct {
+	PortraitKey        string           `json:"portraitKey,omitempty"`
 	AudioConfig        *SeedAudioConfig `json:"audioConfig,omitempty"`
 	RequestID          string           `json:"requestId"`
 	Entry              string           `json:"entry,omitempty"`
@@ -510,6 +511,8 @@ type AgentGenerationRequest struct {
 }
 
 type Project struct {
+	PortraitName         string                        `json:"portraitName,omitempty"`
+	PortraitGroup        string                        `json:"portraitGroup,omitempty"`
 	RetryContext         *RetryContext                 `json:"retryContext,omitempty"`
 	RetryState           *retryState                   `json:"retryState,omitempty"`
 	ProviderDiagnostics  []ProviderDiagnostic          `json:"providerDiagnostics,omitempty"`
@@ -640,10 +643,10 @@ func directGenerationRequest(p Project) (CanvasRequest, bool) {
 	if p.Agent != nil {
 		r := p.Agent
 		mode := ""
-		if r.Entry == "batch" && r.Kind == "video" && len(r.AssetIDs) > 0 {
+		if r.Entry == "batch" && r.Kind == "video" && (len(r.AssetIDs) > 0 || r.PortraitKey != "") {
 			mode = "multimodal"
 		}
-		return CanvasRequest{ReferenceMode: mode, Kind: r.Kind, ModelID: r.ModelID, Prompt: r.Prompt, AssetIDs: slices.Clone(r.AssetIDs), Resolution: r.Resolution, AspectRatio: r.AspectRatio, Duration: r.Duration, Count: r.Count, ExpectedQuoteMicro: r.ExpectedQuoteMicro}, true
+		return CanvasRequest{PortraitKey: r.PortraitKey, ReferenceMode: mode, Kind: r.Kind, ModelID: r.ModelID, Prompt: r.Prompt, AssetIDs: slices.Clone(r.AssetIDs), Resolution: r.Resolution, AspectRatio: r.AspectRatio, Duration: r.Duration, Count: r.Count, ExpectedQuoteMicro: r.ExpectedQuoteMicro}, true
 	}
 	return CanvasRequest{}, false
 }

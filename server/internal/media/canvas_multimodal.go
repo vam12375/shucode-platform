@@ -19,6 +19,9 @@ func (s *Service) validateCanvasMultimodal(ctx context.Context, team string, m M
 	if c == nil {
 		return nil, ErrInvalid
 	}
+	if _, err := s.resolvePortrait(ctx, team, m, r.PortraitKey); err != nil {
+		return nil, err
+	}
 	assets, err := s.Repo.Assets(ctx, team)
 	if err != nil {
 		return nil, err
@@ -124,6 +127,9 @@ func referenceContent(prompt string, images, videos, audios []string) []any {
 }
 
 func (p Provider) CanvasMultimodalVideo(ctx context.Context, m Model, r CanvasRequest, images, videos, audios []string) (string, error) {
+	if r.PortraitKey != "" && (r.portraitURI == "" || p.Adapter != "" && p.Adapter != "ark" || len(images) != len(r.AssetIDs)) {
+		return "", ErrPortrait
+	}
 	if p.Adapter == tokonHappyWanAdapter {
 		r.ReferenceMode = "multimodal"
 		return p.submitTokonHappyWan(ctx, m, r, images, videos, audios)
@@ -143,12 +149,20 @@ func (p Provider) CanvasMultimodalVideo(ctx context.Context, m Model, r CanvasRe
 		return "", err
 	}
 	c := CanvasCapabilitiesFor(m)
+	if r.PortraitKey != "" {
+		prompt, err := portraitPrompt(r.Prompt, len(images))
+		if err != nil {
+			return "", err
+		}
+		r.Prompt = prompt
+		images = append(images, r.portraitURI)
+	}
 	if c == nil || len(images) > c.MaxImages || len(videos) > c.MaxVideos || len(audios) > c.MaxAudios || len(images)+len(videos)+len(audios) > c.MaxTotalReferences || len(audios) > 0 && len(images)+len(videos) == 0 {
 		return "", ErrInvalid
 	}
 	for _, urls := range [][]string{images, videos, audios} {
 		for _, url := range urls {
-			if !ValidURL(url) {
+			if (r.portraitURI == "" || url != r.portraitURI) && !ValidURL(url) {
 				return "", ErrInvalid
 			}
 		}

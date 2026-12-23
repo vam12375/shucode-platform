@@ -400,6 +400,13 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return downloadVideo(m, shot.ResultURL)
 	}
 	provider, e := s.Provider(ctx, m)
+	if e == nil && needsSubmission && directRequest.PortraitKey != "" {
+		uri, err := s.resolvePortrait(ctx, p.TeamID, m, directRequest.PortraitKey)
+		if err != nil || !s.Portraits.permitsProvider(provider) {
+			return s.failVideoReference(ctx, p, index, shot, ErrPortrait.Error())
+		}
+		directRequest.portraitURI = uri
+	}
 	if e != nil {
 		return e
 	}

@@ -8,6 +8,7 @@ import (
 )
 
 type fixturesFile struct {
+	VideoPortraits       json.RawMessage `json:"videoPortraits"`
 	ProvisioningVersions []struct {
 		Values  []string `json:"values"`
 		Version int      `json:"version"`
@@ -174,4 +175,12 @@ func mustDump(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func TestVideoPortraits(t *testing.T) {
+	raw := loadFixtures(t).VideoPortraits
+	var c VideoPortraitCatalog
+	if json.Unmarshal(raw, &c) != nil || !c.Configured || c.TeamID != "t" || c.UserID != "u" || len(c.Items) != 1 || len(c.Items[0].Key) != 64 || c.Items[0].Name != "苏夏" || c.Items[0].Group != "角色" {
+		t.Fatal("portrait contract changed")
+	}
 }

@@ -54,6 +54,8 @@ func generationError(c *gin.Context, deps *Deps, entry string, err error) {
 	switch {
 	case errors.Is(err, media.ErrInvalid):
 		c.JSON(422, fail(422, entry+"_input_invalid"))
+	case errors.Is(err, media.ErrPortrait):
+		c.JSON(422, fail(422, media.ErrPortrait.Error()))
 	case errors.Is(err, media.ErrBatchModel):
 		c.JSON(422, fail(422, entry+"_model_unavailable"))
 	case errors.Is(err, media.ErrBatchSource):
@@ -137,7 +139,7 @@ func registerBatchGenerationRoutes(router *gin.Engine, deps *Deps) {
 				visual = append(visual, model)
 			}
 		}
-		publicMediaData(c, deps, gin.H{"userId": a.User.ID, "teamId": m.Team.ID, "models": publicMediaModels(visual), "audio": audio})
+		publicMediaData(c, deps, gin.H{"userId": a.User.ID, "teamId": m.Team.ID, "models": publicVideoModelsWithPortraits(c, s, m.Team.ID, visual), "audio": audio})
 	})
 	router.POST(batchBase+"/generations/quote", func(c *gin.Context) {
 		a, m, ok := mediaIdentity(c, deps)

@@ -75,6 +75,10 @@ func securityHeaders(deps *Deps) gin.HandlerFunc {
 		// 设备登录页与控制台认证页的背景视频经媒体 CDN 分发（specs/device-login-pages.md），
 		// 只对这些页面放行该 origin；/console/api/ 是 JSON 接口，不需要。
 		path := c.Request.URL.Path
+		// 控制台由同一 SPA 文档承载，原有 img-src 会拦截经目录校验的方舟临时缩略图。
+		if (path == "/console" || strings.HasPrefix(path, "/console/")) && !strings.HasPrefix(path, "/console/api/") {
+			csp = strings.Replace(csp, "img-src 'self' data:;", "img-src 'self' data: https://*.volces.com;", 1)
+		}
 		if strings.HasPrefix(path, "/app/platform/") ||
 			((path == "/console" || strings.HasPrefix(path, "/console/")) && !strings.HasPrefix(path, "/console/api/")) {
 			if mediaOrigin := deviceAuthMediaOrigin(deps.Env); mediaOrigin != "" {

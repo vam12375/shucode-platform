@@ -1,4 +1,8 @@
 {
+  "videoPortraits": {
+    "userId": "u", "teamId": "t", "configured": true,
+    "items": [{"key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "苏夏", "group": "角色"}]
+  },
   "canvasLocalAcks": [
     {"body":{"outputs":[{"sourceAssetId":"5514a286-c86a-43f0-9e82-47e427627410","size":42,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"valid":true},
     {"body":{"outputs":[]},"valid":false},

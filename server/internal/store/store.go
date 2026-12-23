@@ -192,6 +192,7 @@ type PlatformStore interface {
 	// ---- media normalized tables (media_projects / media_assets) ----
 	GetMediaProject(ctx context.Context, teamID, projectID string) ([]byte, error)
 	ListMediaProjects(ctx context.Context, teamID string) ([][]byte, error)
+	ListPortraitUsage(ctx context.Context, teamID string) ([]PortraitUsage, error)
 	CompareAndSwapMediaProject(ctx context.Context, teamID, projectID string, expected, value []byte) (bool, error)
 	GetMediaAsset(ctx context.Context, teamID, assetID string) ([]byte, error)
 	ListMediaAssets(ctx context.Context, teamID string, includeDeleted bool) ([][]byte, error)

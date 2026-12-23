@@ -17,6 +17,7 @@ import (
 )
 
 type BatchParameters struct {
+	PortraitKey     string   `json:"portraitKey,omitempty"`
 	OperationID     string   `json:"operationId"`
 	Kind            string   `json:"kind"`
 	ModelID         string   `json:"modelId"`
@@ -134,6 +135,15 @@ func (s *Service) quotedModel(ctx context.Context, team string, r BatchParameter
 		}
 	}
 	refs := len(r.ReferenceSHA256)
+	if r.PortraitKey != "" {
+		if r.Kind != "video" {
+			return q, m, ErrInvalid
+		}
+		if _, err := s.resolvePortrait(ctx, team, m, r.PortraitKey); err != nil {
+			return q, m, err
+		}
+		refs++
+	}
 	price := m.PriceMicro
 	if r.Kind != "audio" && !slices.Contains(ModelAspectRatios(m), r.AspectRatio) {
 		return q, m, ErrInvalid
@@ -242,7 +252,7 @@ func (s *Service) createQuotedGeneration(ctx context.Context, team, user, device
 	if assetIDs == nil {
 		assetIDs = []string{}
 	}
-	request := AgentGenerationRequest{Entry: entry, AudioConfig: q.AudioConfig, RequestID: r.OperationID, Intent: "generate", Kind: r.Kind, ModelID: r.ModelID, Resolution: r.Resolution, AspectRatio: r.AspectRatio, Duration: r.Duration, Prompt: prompt, AssetIDs: assetIDs, Count: 1, ExpectedQuoteMicro: q.QuoteMicro}
+	request := AgentGenerationRequest{PortraitKey: r.PortraitKey, Entry: entry, AudioConfig: q.AudioConfig, RequestID: r.OperationID, Intent: "generate", Kind: r.Kind, ModelID: r.ModelID, Resolution: r.Resolution, AspectRatio: r.AspectRatio, Duration: r.Duration, Prompt: prompt, AssetIDs: assetIDs, Count: 1, ExpectedQuoteMicro: q.QuoteMicro}
 	existing := func() (*Project, error) {
 		p, err := s.getQuotedGeneration(ctx, team, user, r.OperationID, entry)
 		if err != nil || p == nil {
@@ -298,6 +308,11 @@ func (s *Service) createQuotedGeneration(ctx context.Context, team, user, device
 	now := time.Now().UTC()
 	p := &Project{ID: quotedProjectID(team, user, r.OperationID, entry), TeamID: team, UserID: user, DeviceID: device, Version: 1, Status: "queued", Agent: &request, Models: []Model{m}, QuoteMicro: q.QuoteMicro, CreatedAt: now, UpdatedAt: now,
 		Shots: []Shot{{Status: "pending", Attempt: 1, Plan: ShotPlan{Prompt: prompt, ImagePrompt: prompt, Duration: r.Duration}, QuoteMicro: q.QuoteMicro}}}
+	if r.PortraitKey != "" {
+		if err := s.Portraits.recordRole(ctx, p, m, r.PortraitKey); err != nil {
+			return nil, err
+		}
+	}
 	bindProjectIdentity(ctx, p)
 	if err = s.Repo.Index(ctx, ProjectKey(team, p.ID)); err != nil {
 		return nil, err

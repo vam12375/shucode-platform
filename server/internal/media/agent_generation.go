@@ -20,7 +20,7 @@ func AgentGenerationProjectID(team, user, requestID string) string {
 
 func (s *Service) ValidateAgentGeneration(ctx context.Context, team string, request AgentGenerationRequest) (Model, int64, error) {
 	request.Prompt = strings.TrimSpace(request.Prompt)
-	if request.Entry != "" && request.Entry != "canvas" {
+	if request.PortraitKey != "" || request.Entry != "" && request.Entry != "canvas" {
 		return Model{}, 0, ErrInvalid
 	}
 	if request.RequestID == "" || len(request.RequestID) > 200 ||
