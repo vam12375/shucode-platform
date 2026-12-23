@@ -11,7 +11,7 @@ require (
 	github.com/volcengine/volcengine-go-sdk v1.2.76
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 	golang.org/x/time v0.14.0
 )
 
