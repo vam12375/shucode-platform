@@ -1492,6 +1492,82 @@ const otherVideoProviders = [
   { ...tokonProvider, id: "other", baseUrl: "https://tokon.tech.example" },
 ];
 
+test("Tokon Seedance 2.6 presets save five token tiers and independent video-input rates", async () => {
+  const channels = [tokonProvider, provider, happyWanSeven, { ...tokonProvider, id: "image", name: "Tokon 7折Seedream" }];
+  const f = await mountModels([], channels);
+  let tree = clickPreset(f, "Tokon Seedance 2.6");
+  tree = clickPreset(f, "Tokon Seedance 2.6 Flash", tree);
+  const field = (label) => nodes(tree, (node) => [node.props?.ariaLabel, node.props?.["aria-label"]].includes(`模型 Tokon Seedance 2.6 ${label}`))[0];
+  const options = (label) => Array.from(field(label).props.options, ({ value }) => value);
+  assert.deepEqual(options("上游供应商"), ["", tokonProvider.id]);
+  assert.deepEqual(options("第 1 档分辨率"), ["720p", "1080p", "4k"]);
+  assert.deepEqual(options("Flash 第 1 档分辨率"), ["720p", "1080p"]);
+  assert.deepEqual(options("Flash 720p 计费单位"), ["token"]);
+  assert.equal(field("720p 添加路由"), undefined);
+  assert.match(nodeText(field("参考素材上限")), /30 图 .*10 视频 .*10 音频/);
+  assert.match(nodeText(field("Flash 参考素材上限")), /10 图 .*5 视频 .*5 音频/);
+  assert.equal(field("Flash 视频参考时长上限").props.max, 30);
+  assert.equal(field("最小时长").props.readOnly, true);
+  assert.equal(field("Flash 最大时长").props.readOnly, true);
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options?.method === "PUT").options.body);
+  assert.deepEqual(saved.map((tier) => [
+    tier.upstreamModel, tier.resolutions, tier.tokenCostMicroPerMillion, tier.videoReference.tokenCostMicroPerMillion,
+  ]), [
+    ["doubao-seedance-2-6", ["720p"], 6_300_000_000, 3_780_000_000],
+    ["doubao-seedance-2-6", ["1080p"], 6_930_000_000, 4_140_000_000],
+    ["doubao-seedance-2-6", ["4k"], 2_790_000_000, 1_710_000_000],
+    ["doubao-seedance-2-6-flash", ["720p"], 2_520_000_000, 1_530_000_000],
+    ["doubao-seedance-2-6-flash", ["1080p"], 2_250_000_000, 1_350_000_000],
+  ]);
+  for (const tier of saved) {
+    assert.equal(tier.providerId, tokonProvider.id);
+    assert.equal(tier.adapter, "ark");
+    assert.equal(tier.billingUnit, "token");
+    assert.deepEqual([tier.minDuration, tier.maxDuration, tier.generateAudio], [4, 30, true]);
+    assert.deepEqual([tier.videoReference.maxDurationSeconds, tier.videoReference.maxAudioSeconds], [30, 30]);
+    for (const rate of [tier, tier.videoReference]) {
+      assert.equal(rate.tokenPriceMicroPerMillion, Math.ceil(rate.tokenCostMicroPerMillion * 10 / 7));
+    }
+  }
+  const imported = output.assignFamilyIds(output.draftsFromJson(JSON.stringify(saved)));
+  assert.equal(output.validateDrafts(imported, channels), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(imported.map(output.toApiModel))), saved);
+  const flash = imported.at(-1);
+  for (const [patch, expected] of [
+    [{ providerId: provider.id }, /Tokon Seedance 视频渠道/],
+    [{ providerId: "image" }, /Tokon Seedance 视频渠道/],
+    [{ billingUnit: "second" }, /按 Token/],
+    [{ resolutions: ["4k"] }, /分辨率/],
+    [{ resolutions: ["720p", "1080p"] }, /分辨率/],
+    [{ routes: [{ providerId: tokonProvider.id, priority: "1", weight: "1", enabled: true }] }, /单一上游/],
+    [{ minDuration: "3" }, /4–30 秒/],
+    [{ videoReference: { ...flash.videoReference, maxDurationSeconds: "31" } }, /2–30 秒/],
+    [{ videoReference: { ...flash.videoReference, tokenPriceCredits: "0" } }, /售价必须大于 0/],
+  ]) assert.match(output.validateDrafts([{ ...flash, ...patch }], channels), expected);
+});
+
+test("Tokon Seedance 2.6 reuses the chosen channel and keeps custom tiers when filling gaps", async () => {
+  const blocked = await mountModels([], [...otherVideoProviders, { ...happyWanEight, enabled: true }]);
+  const rejected = clickPreset(blocked, "Tokon Seedance 2.6 Flash");
+  assert.equal(nodes(rejected, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.disabled, true);
+  const channels = [tokonProvider, { ...tokonFlashProvider, enabled: true }];
+  const fresh = await mountModels([], channels);
+  let tree = clickPreset(fresh, "Tokon Seedance 2.6 · Neptune");
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await fresh.settle();
+  const saved = JSON.parse(fresh.calls.find((call) => call.options?.method === "PUT").options.body);
+  const tier = { ...saved[0], id: "custom-720p", tokenPriceMicroPerMillion: 9_900_000_000 };
+  tier.videoReference.tokenPriceMicroPerMillion = 5_900_000_000;
+  const f = await mountModels([tier], channels);
+  tree = clickPreset(f, "Tokon Seedance 2.6");
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const filled = JSON.parse(f.calls.find((call) => call.options?.method === "PUT").options.body);
+  assert.deepEqual(filled, [tier, ...saved.slice(1)]);
+});
+
 test("Tokon Flash can be staged with its dedicated channel and exact second-based prices", async () => {
   const channels = [tokonProvider, tokonFlashProvider];
   const f = await mountModels([], channels);

@@ -96,16 +96,22 @@ function isTokonSeedanceFlashProvider(provider: ProviderOption): boolean {
   return provider.name === TOKON_SEEDANCE_25_FLASH_PROVIDER && TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, ""));
 }
 
+function isTokonSeedanceProvider(provider: ProviderOption): boolean {
+  return TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, "")) &&
+    ![TOKON_SEEDREAM_50_PROVIDER, TOKON_SEEDREAM_55_PROVIDER, ...TOKON_HAPPYWAN_PROVIDERS].includes(provider.name);
+}
+
 function seedanceModelMaxDuration(upstreamModel: string): number {
   const upstream = upstreamModel.trim();
+  const tokon26 = tokonSeedance26Preset(upstream);
+  if (tokon26) return tokon26.maxDuration;
   return upstream === "seedance-2-5" || upstream === "seedance-2.5-ext" || upstream === TOKENEASY_SEEDANCE_25_FLASH_MODEL || isArkSeedance25(upstream) || isTokonSeedance25Flash(upstream)
     ? SEEDANCE_25_MAX_DURATION
     : DEFAULT_MAX_DURATION;
 }
 
 // 一卡 = 一个上游模型；分辨率档位是卡内价格行，保存时仍按每档一条模型下发，
-// 因此服务端目录与结算口径保持不变。视频参考的 token 费率随上游模型共享，
-// 旧按秒口径跟随档位主价格，仅作兼容字段。
+// 因此服务端目录与结算口径保持不变。按 Token 计费的档位各自保存普通和含视频费率。
 const SEEDANCE_PRESETS = [
   {
     key: "seedance-mini",
@@ -204,7 +210,35 @@ const TOKON_SEEDANCE_PRESETS = {
       { id: "tokon-seedance-2.5-flash-720p", resolution: "720p", costCredits: "0.89424000", priceCredits: "1.27748572" },
     ],
   },
+  seedance26: {
+    name: "Tokon Seedance 2.6",
+    upstreamModel: "doubao-seedance-2-6",
+    billingUnit: "token",
+    minDuration: DEFAULT_MIN_DURATION,
+    maxDuration: 30,
+    tiers: [
+      tokonSeedanceTier("2.6", "720p", 63, 37.8),
+      tokonSeedanceTier("2.6", "1080p", 69.3, 41.4),
+      tokonSeedanceTier("2.6", "4k", 27.9, 17.1),
+    ],
+  },
+  seedance26flash: {
+    name: "Tokon Seedance 2.6 Flash",
+    upstreamModel: "doubao-seedance-2-6-flash",
+    billingUnit: "token",
+    minDuration: DEFAULT_MIN_DURATION,
+    maxDuration: 30,
+    tiers: [
+      tokonSeedanceTier("2.6-flash", "720p", 25.2, 15.3),
+      tokonSeedanceTier("2.6-flash", "1080p", 22.5, 13.5),
+    ],
+  },
 } as const;
+
+function tokonSeedance26Preset(upstreamModel: string) {
+  const { seedance26, seedance26flash } = TOKON_SEEDANCE_PRESETS;
+  return [seedance26, seedance26flash].find((preset) => preset.upstreamModel === upstreamModel.trim());
+}
 
 function tokonHappyWanReference(): NonNullable<MediaModelDraft["videoReference"]> {
   return {
@@ -623,6 +657,8 @@ function modelResolutions(draft: MediaModelDraft): readonly string[] {
   if (isTokonHappyWanAdapter(draft)) return TOKON_HAPPYWAN_RESOLUTIONS;
   if (draft.adapter === "tokeneasy") return ["480p", "720p"];
   if (isTokonSeedance25Flash(draft.upstreamModel)) return TOKON_SEEDANCE_PRESETS.seedance25flash.tiers.map((tier) => tier.resolution);
+  const tokon26 = tokonSeedance26Preset(draft.upstreamModel);
+  if (tokon26) return tokon26.tiers.map((tier) => tier.resolution);
   if ((draft.adapter ?? "ark") === "ark" && draft.kind === "video" && isArkSeedance25(draft.upstreamModel)) {
     return isArkSeedance25Flash(draft.upstreamModel) ? ["480p", "720p"] : ["480p", "720p", "1080p"];
   }
@@ -1145,6 +1181,21 @@ function tierProblem(
   if (draft.billingUnit !== "second" && draft.billingUnit !== "request" && draft.billingUnit !== "token") {
     return `「${label}」计费单位不受支持。`;
   }
+  const tokon26 = tokonSeedance26Preset(upstreamModel);
+  if (tokon26) {
+    if (adapter !== "ark" || draft.kind !== "video" || !isTokonSeedanceProvider(provider)) {
+      return `「${label}」必须使用 Ark 适配器和 Tokon Seedance 视频渠道。`;
+    }
+    if (draft.routes?.length) return `「${label}」使用单一上游供应商，请从目录 JSON 移除 routes 配置。`;
+    const resolutions = modelResolutions(draft);
+    if (draft.resolutions.length !== 1 || !resolutions.includes(draft.resolutions[0])) {
+      return `「${label}」每档仅支持一个分辨率，可选 ${resolutions.join("、")}。`;
+    }
+    if (Number(draft.minDuration) !== tokon26.minDuration || Number(draft.maxDuration) !== tokon26.maxDuration) {
+      return `「${label}」镜头时长固定为 4–30 秒。`;
+    }
+    if (draft.billingUnit !== "token") return `「${label}」使用按 Token 计费。`;
+  }
   if (isTokonSeedance25Flash(upstreamModel)) {
     if (adapter !== "ark" || draft.kind !== "video" || !isTokonSeedanceFlashProvider(provider)) {
       return `「${label}」必须使用 Ark 适配器及 ${TOKON_SEEDANCE_25_FLASH_PROVIDER} 专用视频渠道。`;
@@ -1306,11 +1357,11 @@ function tierProblem(
     const klingReference = draft.adapter === "toapis" && draft.upstreamModel.trim() === "kling-4.0";
     const wanReference = adapter === "toapis" && isWanModel(upstreamModel);
     const magiReference = adapter === "toapis" && isMagiModel(upstreamModel);
-    const arkSeedance25Reference = adapter === "ark" && (isArkSeedance25(upstreamModel) || isTokonSeedance25Flash(upstreamModel));
+    const arkLongReference = adapter === "ark" && (isArkSeedance25(upstreamModel) || isTokonSeedance25Flash(upstreamModel) || tokon26);
     const tokeneasyReference = adapter === "tokeneasy";
     const tokonHappyWan = isTokonHappyWanAdapter(draft);
-    const referenceMinDuration = arkSeedance25Reference || tokeneasyReference || tokonHappyWan ? 2 : 1;
-    const referenceMaxDuration = tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : wanReference ? 15 : klingReference || magiReference || arkSeedance25Reference || tokeneasyReference ? 30 : 90;
+    const referenceMinDuration = arkLongReference || tokeneasyReference || tokonHappyWan ? 2 : 1;
+    const referenceMaxDuration = tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : wanReference ? 15 : klingReference || magiReference || arkLongReference || tokeneasyReference ? 30 : 90;
     const referenceMaxImages = tokonHappyWan ? 50 : klingReference || wanReference || magiReference ? 10 : 8;
     if (draft.videoReference.inputSecondPricing && !tokonHappyWan) return `「${label}」当前模型不支持单独计入输入秒数。`;
     if (!/^\d+$/.test(draft.videoReference.maxDurationSeconds.trim())) {
@@ -1362,8 +1413,8 @@ function tierProblem(
       if (rate < 0 || rate > MAX_TOKEN_RATE_MICRO) {
         return `「${label}」视频参考 ${field} 超出允许范围。`;
       }
-      if (tokeneasyReference && field === "token 售价" && rate <= 0) {
-        return `「${label}」TokenEasy 输入视频 Token 售价必须大于 0。`;
+      if ((tokeneasyReference || tokon26) && field === "token 售价" && rate <= 0) {
+        return `「${label}」${tokon26?.name ?? "TokenEasy"} 输入视频 Token 售价必须大于 0。`;
       }
     }
   }
@@ -1933,10 +1984,13 @@ export function MediaModelsPage() {
     return ark?.id ?? candidates.find((provider) => provider.enabled)?.id ?? candidates[0]?.id ?? "";
   };
 
-  const addVideoPresets = (source: "ark" | "toapis" | "tokon" | "tokeneasy", family: "seedance" | "minimax" | "seedance25" | "seedance25flash" | "seedance25ext" | "kling" | "wan" | "magi" = "seedance", relayProviderId?: string): void => {
+  const addVideoPresets = (source: "ark" | "toapis" | "tokon" | "tokeneasy", family: keyof typeof TOKON_SEEDANCE_PRESETS | "minimax" | "seedance25ext" | "kling" | "wan" | "magi" = "seedance", relayProviderId?: string): void => {
     const adapter = source === "tokon" ? "ark" : source;
     const tokonFlash = source === "tokon" && family === "seedance25flash";
-    const familyName = family === "wan" ? "Wan 3.0 / Prime" : family === "magi" ? "MAGI-2" : family === "minimax" ? "MiniMax H3" : family === "seedance25flash" ? "Seedance 2.5 Flash" : family === "seedance25" ? "Seedance 2.5" : family === "seedance25ext" ? "Seedance 2.5 Ext" : family === "kling" ? "Kling 4.0" : "Seedance 2.0";
+    const tokonPreset = source === "tokon" && family in TOKON_SEEDANCE_PRESETS
+      ? TOKON_SEEDANCE_PRESETS[family as keyof typeof TOKON_SEEDANCE_PRESETS] : undefined;
+    const tokon26 = tokonPreset && tokonSeedance26Preset(tokonPreset.upstreamModel);
+    const familyName = tokonPreset ? tokonPreset.name : family === "wan" ? "Wan 3.0 / Prime" : family === "magi" ? "MAGI-2" : family === "minimax" ? "MiniMax H3" : family === "seedance25flash" ? "Seedance 2.5 Flash" : family === "seedance25" ? "Seedance 2.5" : family === "seedance25ext" ? "Seedance 2.5 Ext" : family === "kling" ? "Kling 4.0" : "Seedance 2.0";
     const toapisProvider = providers.find((provider) => {
       try {
         return provider.enabled && ["toapis.com", "toapis.cn", "api.toapis.com", "api.toapis.cn"].includes(new URL(provider.baseUrl).hostname);
@@ -1950,6 +2004,8 @@ export function MediaModelsPage() {
     if (!providerId) {
       toastErr(tokonFlash
         ? `请先在「上游供应商」创建「${TOKON_SEEDANCE_25_FLASH_PROVIDER}」，Base URL 填写 https://tokon.tech/v1。请使用已开通 Flash 的 Seedance9折Neptune 分组密钥。`
+        : tokon26
+        ? "请先在「上游供应商」启用 Tokon 视频渠道，Base URL 填写 https://tokon.tech/v1，使用已开通 Seedance 2.6 的 Seedance9折Neptune 分组密钥。"
         : source === "tokon"
         ? "请先在「上游供应商」启用 Tokon 视频渠道，Base URL 填写 https://tokon.tech/v1，并使用对应模型的分组密钥。"
         : source === "tokeneasy"
@@ -1965,7 +2021,7 @@ export function MediaModelsPage() {
     const additions: MediaModelDraft[] = [];
     const upgrades = new Map<string, Partial<MediaModelDraft>>();
     const touched: string[] = [];
-    const presets = source === "tokon" ? [TOKON_SEEDANCE_PRESETS[family === "seedance25" || family === "seedance25flash" ? family : "seedance"]]
+    const presets = tokonPreset ? [tokonPreset]
       : source === "tokeneasy" ? TOKENEASY_SEEDANCE_25_FLASH_PRESETS
       : family === "seedance25flash" ? ARK_SEEDANCE_25_FLASH_PRESETS : family === "wan" ? TOAPIS_WAN_PRESETS : family === "minimax"
       ? TOAPIS_MINIMAX_PRESETS
@@ -1978,7 +2034,7 @@ export function MediaModelsPage() {
             : family === "magi"
               ? TOAPIS_MAGI_PRESETS
             : adapter === "toapis" ? TOAPIS_SEEDANCE_PRESETS : SEEDANCE_PRESETS;
-    const referenceMaxDuration = family === "seedance25flash" || family === "magi" || (source === "tokon" && family === "seedance25") ? "30" : "15";
+    const referenceMaxDuration = tokon26 || family === "seedance25flash" || family === "magi" || (source === "tokon" && family === "seedance25") ? "30" : "15";
     for (const preset of presets) {
       const repairsArkSeedance25 = source === "ark" && family === "seedance25";
       const existingFamily = drafts.find(
@@ -1993,6 +2049,8 @@ export function MediaModelsPage() {
       const before = additions.length;
       const tokonSecond = source === "tokon" && (family === "seedance25" || tokonFlash);
       for (const tier of preset.tiers) {
+        // 已有档位可以自定义平台 ID，补档时按同卡实际分辨率去重。
+        if (tokon26 && existingFamily && drafts.some((draft) => draft.familyId === familyId && draft.resolutions.includes(tier.resolution))) continue;
         const tierPricing = tier as typeof tier & {
           costCredits?: string;
           priceCredits?: string;
@@ -2084,7 +2142,7 @@ export function MediaModelsPage() {
               maxDurationSeconds: referenceMaxDuration,
               maxImages: "8",
               maxSegments: "1",
-              ...(tokonFlash ? { maxAudioSeconds: referenceMaxDuration } : {}),
+              ...(tokonFlash || tokon26 ? { maxAudioSeconds: referenceMaxDuration } : {}),
               tokenCostCredits: tierPricing.videoReferenceTokenCostCredits ?? "0",
               tokenPriceCredits: tierPricing.videoReferenceTokenPriceCredits ?? "0",
             },
@@ -2124,7 +2182,7 @@ export function MediaModelsPage() {
             },
           } : {}),
           ...(repairsArkSeedance25 ? { upstreamModel: preset.upstreamModel } : {}),
-          ...(existingFamily && "videoReferenceTokenPriceCredits" in tierPricing ? {
+          ...(existingFamily && (!tokon26 || existingFamily.videoReference?.enabled) && "videoReferenceTokenPriceCredits" in tierPricing ? {
             videoReference: {
               ...(existingFamily.videoReference ?? {
                 enabled: true,
@@ -2160,7 +2218,7 @@ export function MediaModelsPage() {
       [
         additions.length ? `已加入 ${additions.length} 个档位条目` : "",
         upgrades.size ? `已升级 ${upgrades.size} 个存量档位的时长/分档` : "",
-      ].filter(Boolean).join("，") + (additions.length ? family === "wan" ? "，已填入成本与售价，请确认后保存" : "，请确认供应商并填写成本和售价" : ""),
+      ].filter(Boolean).join("，") + (additions.length ? family === "wan" || tokon26 ? "，已填入成本与售价，请确认后保存" : "，请确认供应商并填写成本和售价" : ""),
       `已处理 ${adapter === "toapis" ? "ToAPIs " : ""}${familyName} 系列`,
     );
   };
@@ -2323,6 +2381,7 @@ export function MediaModelsPage() {
   // 平台模型 ID 默认跟随上游模型；用户手动改过 ID 后不再覆盖。
   const updateUpstreamModel = (indexes: number[], value: string): void => {
     const target = new Set(indexes);
+    const tokon26 = tokonSeedance26Preset(value);
     setDrafts((previous) =>
       previous.map((draft, index) => {
         if (!target.has(index)) return draft;
@@ -2331,6 +2390,7 @@ export function MediaModelsPage() {
         return {
           ...draft,
           upstreamModel: value,
+          ...(tokon26 ? { minDuration: String(tokon26.minDuration), maxDuration: String(tokon26.maxDuration), legacyDurations: undefined } : {}),
           supportedAspectRatios: undefined,
           ...(mirrorID ? { id: value } : {}),
         };
@@ -2514,9 +2574,7 @@ export function MediaModelsPage() {
   ].join(" · ");
 
   const tokonFlashProvider = providers.find(isTokonSeedanceFlashProvider);
-  const tokonProviders = providers.filter((provider) => provider.enabled &&
-    ![TOKON_SEEDANCE_25_FLASH_PROVIDER, TOKON_SEEDREAM_50_PROVIDER, TOKON_SEEDREAM_55_PROVIDER, ...TOKON_HAPPYWAN_PROVIDERS].includes(provider.name) &&
-    TOKON_BASE_URLS.includes(provider.baseUrl.replace(/\/+$/, "")));
+  const tokonProviders = providers.filter(isTokonSeedanceProvider);
   const tokeneasyProviders = providers.filter((provider) => {
     try {
       return provider.enabled && new URL(provider.baseUrl).hostname === "api.tokeneasy.com.cn";
@@ -2528,18 +2586,21 @@ export function MediaModelsPage() {
   const tokeneasyBoundIds = new Set(drafts.filter((draft) => draft.adapter === "tokeneasy" && draft.upstreamModel === tokeneasyPreset.upstreamModel && tokeneasyPreset.tiers.some((tier) => tier.id === draft.id)).map((draft) => draft.providerId));
   const tokeneasyCandidates = tokeneasyBoundIds.size ? tokeneasyProviders.filter((provider) => tokeneasyBoundIds.has(provider.id)) : tokeneasyProviders;
   const presetActions: { key?: string; label: string; title: string; run: () => void }[] = [
-    ...(["seedance", "seedance25"] as const).flatMap((family) => {
+    ...(["seedance", "seedance25", "seedance26", "seedance26flash"] as const).flatMap((family) => {
       const preset = TOKON_SEEDANCE_PRESETS[family];
+      const tokon26 = tokonSeedance26Preset(preset.upstreamModel);
       // 不同分组的密钥可以共用一个站点；补档沿用本系列渠道，首次添加时由管理员选择同址渠道。
       const boundIds = new Set(drafts.filter((draft) =>
         draft.kind === "video" && (draft.adapter ?? "ark") === "ark" &&
-        draft.upstreamModel === preset.upstreamModel && preset.tiers.some((tier) => tier.id === draft.id),
+        draft.upstreamModel.trim() === preset.upstreamModel && (tokon26 || preset.tiers.some((tier) => tier.id === draft.id)),
       ).map((draft) => draft.providerId));
-      const candidates = boundIds.size ? tokonProviders.filter((provider) => boundIds.has(provider.id)) : tokonProviders;
+      const candidates = tokonProviders.filter((provider) => provider.enabled &&
+        (tokon26 || provider.name !== TOKON_SEEDANCE_25_FLASH_PROVIDER) &&
+        (!boundIds.size || boundIds.has(provider.id)));
       return (candidates.length ? candidates : [undefined]).map((provider) => ({
         key: `tokon-${family}-${provider?.id ?? ""}`,
         label: candidates.length > 1 ? `${preset.name} · ${provider?.name}` : preset.name,
-        title: `加入 ${preset.name} 的 ${preset.tiers.map((tier) => tier.resolution).join(" / ")} 档位并预填${preset.billingUnit === "second" ? "每秒成本和售价" : " 30% 毛利售价"}`,
+        title: `加入 ${preset.name} 的 ${preset.tiers.map((tier) => tier.resolution).join(" / ")} 档位${tokon26 ? "（Seedance9折Neptune，4–30 秒）" : ""}并预填${preset.billingUnit === "second" ? "每秒成本和售价" : " 30% 毛利售价"}`,
         run: () => addVideoPresets("tokon", family, provider?.id),
       }));
     }),
@@ -2678,7 +2739,7 @@ export function MediaModelsPage() {
         hidden={section !== "models"}
       >
         <Notice k="计费口径">
-          一个上游模型一张卡：分辨率价格条目在卡内维护，镜头时长按模型能力配置（Seedance 2.0 为 4–15 秒，Seedance 2.5 为 4–30 秒），共享配置只填一次。保存后仍按每个分辨率条目下发一条模型；视频按模型计费单位（按秒、按次或按 Token）结算，图片按张计价，1 credit = ¥1。Token 模型以供应商返回的实际 usage 结算；按次模型默认固定售价，配置时长分档后按实际输出时长命中分档。
+          一个上游模型一张卡：分辨率价格条目在卡内维护，镜头时长按模型能力配置（Seedance 2.0 为 4–15 秒，Seedance 2.5 和 2.6 为 4–30 秒），共享配置只填一次。保存后仍按每个分辨率条目下发一条模型；视频按模型计费单位（按秒、按次或按 Token）结算，图片按张计价，1 credit = ¥1。Token 模型以供应商返回的实际 usage 结算；按次模型默认固定售价，配置时长分档后按实际输出时长命中分档。
         </Notice>
         {!loading && providers.length === 0 ? (
           <Notice
@@ -2732,7 +2793,7 @@ export function MediaModelsPage() {
 
           {presetsOpen ? (
             <div className="pane-b media-presets" id="media-presets">
-              <span className="readout">预设会追加尚未存在的分辨率价格条目，已存在的条目保持不动；价格仍需逐条填写。</span>
+              <span className="readout">预设会追加尚未存在的分辨率价格条目，已存在的条目保持不动；保存前请核对各档成本和售价。</span>
               <div className="preset-actions">
                 {presetActions.map((preset) => (
                   <button
@@ -2854,6 +2915,7 @@ export function MediaModelsPage() {
                     ? providers.filter((provider) => isTokonSeedreamProvider(provider, seedreamGroup)).map((provider) => provider.id)
                     : happyWan
                       ? providers.filter((provider) => isTokonHappyWanProvider(provider, happyWan.providerName)).map((provider) => provider.id)
+                      : lead && tokonSeedance26Preset(lead.upstreamModel) ? tokonProviders.map((provider) => provider.id)
                       : lead && isTokonSeedance25Flash(lead.upstreamModel) ? [tokonFlashProvider?.id] : undefined;
                   return (
                     <MediaFamilyCard
@@ -3074,6 +3136,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
   const isToapis = lead.adapter === "toapis";
   const isTokeneasy = lead.adapter === "tokeneasy";
   const tokonFlash = isTokonSeedance25Flash(lead.upstreamModel);
+  const tokon26 = tokonSeedance26Preset(lead.upstreamModel);
   const tokonHappyWan = isTokonHappyWanAdapter(lead);
   const happyWan = tokonHappyWan ? tokonHappyWanPreset(lead.id) : undefined;
   const tokonSeedream = lead.tokonSeedream ? TOKON_SEEDREAM_IMAGE_MODELS.get(lead.upstreamModel) : undefined;
@@ -3094,7 +3157,8 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
   ] : [];
   const arkSeedance25 = !isToapis && !isTokeneasy && isArkSeedance25(lead.upstreamModel);
   const arkSeedance25Flash = arkSeedance25 && isArkSeedance25Flash(lead.upstreamModel);
-  const seedance25 = arkSeedance25 || tokonFlash ||
+  const arkLongReference = arkSeedance25 || tokonFlash || tokon26;
+  const seedanceLongReference = arkLongReference ||
     (isToapis && (lead.upstreamModel.trim() === "seedance-2-5" || lead.upstreamModel.trim() === "seedance-2.5-ext"));
   const minimax = isToapis ? minimaxCapability(lead.upstreamModel.trim()) : undefined;
   const kling = isToapis && lead.upstreamModel.trim() === "kling-4.0";
@@ -3109,7 +3173,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
     lead;
   const maxAllowedDuration = tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : 30;
   const minDuration = Math.max(
-    happyWan?.minDuration ?? 2,
+    happyWan?.minDuration ?? tokon26?.minDuration ?? 2,
     Math.min(maxAllowedDuration, Number.parseInt(lead.minDuration, 10) || DEFAULT_MIN_DURATION),
   );
   const maxDuration = Math.max(
@@ -3410,11 +3474,11 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
               : "保存后由平台同步支持比例"}
           </span>
         </div>
-        {seedance25 || isTokeneasy || magi ? (
+        {seedanceLongReference || isTokeneasy || magi ? (
           <div className="field">
             <span className="field-label">参考素材上限</span>
             <span className="readout" aria-label={`模型 ${name} 参考素材上限`}>
-              {magi ? "10 图 / 5 视频 / 5 音频 · 合计 20（4–30 秒）" : isTokeneasy ? "10 图 / 5 视频 · 合计 15（首帧与多模态参考）" : arkSeedance25Flash || tokonFlash ? "10 图 / 5 视频 / 5 音频 · 合计 20" : "30 图 / 10 视频 / 10 音频 · 合计 50"}
+              {magi ? "10 图 / 5 视频 / 5 音频 · 合计 20（4–30 秒）" : isTokeneasy ? "10 图 / 5 视频 · 合计 15（首帧与多模态参考）" : arkSeedance25Flash || tokonFlash || tokon26 === TOKON_SEEDANCE_PRESETS.seedance26flash ? "10 图 / 5 视频 / 5 音频 · 合计 20" : "30 图 / 10 视频 / 10 音频 · 合计 50"}
             </span>
           </div>
         ) : null}
@@ -3568,7 +3632,8 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
                           } } : {}),
                         } : {}),
                       })}
-                      options={tokonFlash || tokonHappyWan ? BILLING_UNIT_OPTIONS.filter((option) => option.value === "second") : BILLING_UNIT_OPTIONS}
+                      options={tokon26 ? BILLING_UNIT_OPTIONS.filter((option) => option.value === "token")
+                        : tokonFlash || tokonHappyWan ? BILLING_UNIT_OPTIONS.filter((option) => option.value === "second") : BILLING_UNIT_OPTIONS}
                     />}
                   </td>
                   <td className="num">
@@ -3763,7 +3828,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
         </div>
       ) : null}
 
-      {!tokonFlash && !tokonHappyWan ? <div style={{ margin: "18px 0" }}>
+      {!tokonFlash && !tokon26 && !tokonHappyWan ? <div style={{ margin: "18px 0" }}>
         <h3>路由池 · 每个档位独立配置</h3>
         <p className="readout">同一真实模型可绑定多个供应商，共用当前适配器、上游模型和能力。优先级小者先用，同优先级按权重轮转。</p>
         <p className="readout">媒体在生成阶段开始时选择供应商；任务受理后固定该供应商查询与结算，结果不明时进入核对，不跨供应商重复提交。</p>
@@ -3855,6 +3920,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
                 inputMode="numeric"
                 aria-label={`模型 ${name} 最小时长`}
                 value={lead.minDuration}
+                readOnly={Boolean(tokon26)}
                 onChange={(event) =>
                   onUpdateFamily(indexes, { minDuration: event.target.value })
                 }
@@ -3865,6 +3931,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
                 inputMode="numeric"
                 aria-label={`模型 ${name} 最大时长`}
                 value={lead.maxDuration}
+                readOnly={Boolean(tokon26)}
                 onChange={(event) =>
                   onUpdateFamily(indexes, { maxDuration: event.target.value })
                 }
@@ -3939,11 +4006,10 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
                   videoReference: event.target.checked
                     ? lead.videoReference ?? (tokonHappyWan ? tokonHappyWanReference() : {
                         enabled: true,
-                        // 2.5 的输入上限独立于旧 2.0 默认值，避免把 30 秒参考片误限为 15 秒。
-                        maxDurationSeconds: arkSeedance25 || tokonFlash || isTokeneasy || magi ? "30" : "15",
+                        maxDurationSeconds: arkLongReference || isTokeneasy || magi ? "30" : "15",
                         maxImages: magi ? "10" : "8",
                         maxSegments: "1",
-                        ...(magi || tokonFlash ? { maxAudioSeconds: "30" } : {}),
+                        ...(magi || tokonFlash || tokon26 ? { maxAudioSeconds: "30" } : {}),
                         tokenCostCredits: isToapis || tokonFlash ? "0" : "",
                         tokenPriceCredits: isToapis || tokonFlash ? "0" : "",
                       })
@@ -3976,7 +4042,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
                     type="number"
                     inputMode="numeric"
                     min={2}
-                    max={tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : isToapis ? (kling || magi ? 30 : 15) : arkSeedance25 || isTokeneasy || tokonFlash ? 30 : 90}
+                    max={tokonHappyWan ? TOKON_HAPPYWAN_MAX_DURATION : isToapis ? (kling || magi ? 30 : 15) : arkLongReference || isTokeneasy ? 30 : 90}
                     step={1}
                     aria-label={`模型 ${name} 视频参考时长上限`}
                     value={reference.maxDurationSeconds}
@@ -4048,7 +4114,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
                       })
                     }
                   />
-                  <span className="video-reference-note">0 = 不发送原片音轨。{tokonHappyWan ? "参考音频合计上限 45 秒" : wan ? "Wan 3.0 参考音频合计上限 15 秒" : magi ? "MAGI-2 参考音频合计上限 30 秒" : tokonFlash || arkSeedance25 ? "参考音频单段上限 30 秒" : "Ark 2.0 单段上限 15 秒"}</span>
+                  <span className="video-reference-note">0 = 不发送原片音轨。{tokonHappyWan ? "参考音频合计上限 45 秒" : wan ? "Wan 3.0 参考音频合计上限 15 秒" : magi ? "MAGI-2 参考音频合计上限 30 秒" : tokon26 ? "参考视频和参考音频各合计最多 30 秒" : tokonFlash || arkSeedance25 ? "参考音频单段上限 30 秒" : "Ark 2.0 单段上限 15 秒"}</span>
                 </label> : null}
                 {!isToapis && !referenceSecondPrice ? <label className="field">
                   <span className="field-label">Token 成本（Credit/1M token）</span>
