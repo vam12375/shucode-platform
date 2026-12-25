@@ -91,7 +91,7 @@ func NewMediaService(deps *Deps) *media.Service {
 		if p == nil || !p.Enabled || deps.SecretBox == nil {
 			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
 		}
-		if m.IsTokonSeedance25Flash() && !media.TokonSeedance25FlashProviderAvailable(p) {
+		if m.RequiresTokonSeedance() && !media.TokonSeedanceProviderAvailable(p) {
 			return media.Provider{}, fmt.Errorf("media_provider_unavailable")
 		}
 		if !media.TokonSeedreamProviderAvailable(m, p) || !media.TokonHappyWanProviderAvailable(m, p) {
@@ -579,8 +579,8 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 					return
 				}
 				p := &prov
-				if m.IsTokonSeedance25Flash() && !upstreamurl.IsTokonBase(p.BaseURL) {
-					c.JSON(400, fail(400, "Tokon Seedance 2.5 Flash 需要绑定 Tokon 渠道"))
+				if m.RequiresTokonSeedance() && !upstreamurl.IsTokonBase(p.BaseURL) {
+					c.JSON(400, fail(400, "该 Seedance 型号需要绑定 Tokon 渠道"))
 					return
 				}
 				if !media.TokonSeedreamProviderMatches(m, p) {

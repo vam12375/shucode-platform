@@ -170,7 +170,7 @@ func videoContent(prompt string, images []string, referenceVideo string, referen
 func videoSubmitBodyWithImages(m Model, b Brief, s ShotPlan, images []string, referenceVideo string, referenceAudio ...string) map[string]any {
 	// 原 true 会启用供应商可见水印；制作视频统一显式关闭，保留原首帧和视频参考语义。
 	body := map[string]any{"model": m.UpstreamModel, "content": videoContent(s.Prompt, images, referenceVideo, referenceAudio...), "resolution": b.Resolution, "ratio": providerVideoRatio(b.AspectRatio), "duration": s.Duration, "watermark": false}
-	applyArkSeedance25TaskOptions(body, m, images, referenceVideo != "" || len(referenceAudio) > 0 && referenceAudio[0] != "")
+	applyArkSeedanceTaskOptions(body, m, images, referenceVideo != "" || len(referenceAudio) > 0 && referenceAudio[0] != "")
 	// 只在模型显式开启时下发；Seedance 1.0 等不支持该参数的模型保持原请求不变。
 	if m.GenerateAudio {
 		// 声音随视频模型生成；旧独立后期和nativeAudio=false不能再关闭供应商原声。
@@ -179,17 +179,17 @@ func videoSubmitBodyWithImages(m Model, b Brief, s ShotPlan, images []string, re
 	return body
 }
 
-func applyArkSeedance25TaskOptions(body map[string]any, m Model, images []string, multimodal bool) {
-	if m.Adapter != "" && m.Adapter != "ark" || !seedance25Model(m.UpstreamModel) {
+func applyArkSeedanceTaskOptions(body map[string]any, m Model, images []string, multimodal bool) {
+	if m.Adapter != "" && m.Adapter != "ark" || !(seedance25Model(m.UpstreamModel) || tokonSeedance26(m.UpstreamModel)) {
 		return
 	}
 	if multimodal {
-		// Tokon 的显式任务类型只对火山官方渠道有文档，Neptune Flash 使用公共多模态参数。
-		if !m.IsTokonSeedance25Flash() {
+		// Tokon 的显式任务类型只对火山官方渠道有文档，Neptune 使用公共多模态参数。
+		if !m.RequiresTokonSeedance() {
 			body["omni_reference_task_type"] = "reference"
 		}
 	} else if len(images) > 0 {
-		// 2.5 首尾帧任务只接受 adaptive，输出比例由首帧确定，不能沿用 2.0 的固定 ratio。
+		// 2.5 和 2.6 首尾帧任务只接受 adaptive，输出比例由首帧确定，不能沿用 2.0 的固定 ratio。
 		body["ratio"] = "adaptive"
 	}
 }
@@ -385,7 +385,7 @@ func (p Provider) CanvasVideo(ctx context.Context, m Model, r CanvasRequest, ima
 	}
 	// 原 true 会把供应商水印写入视频；画布各生成模式也需显式关闭，不能依赖默认值。
 	body := map[string]any{"model": m.UpstreamModel, "content": videoContent(r.Prompt, images, video), "resolution": r.Resolution, "ratio": providerVideoRatio(r.AspectRatio), "duration": r.Duration, "watermark": false}
-	applyArkSeedance25TaskOptions(body, m, images, video != "")
+	applyArkSeedanceTaskOptions(body, m, images, video != "")
 	if m.GenerateAudio {
 		body["generate_audio"] = true
 		if r.GenerateAudio != nil {

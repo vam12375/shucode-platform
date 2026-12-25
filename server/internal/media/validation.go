@@ -49,6 +49,7 @@ func ValidateModels(models []Model) error {
 		displayNames[group] = m.DisplayName
 		unit := m.EffectiveBillingUnit()
 		ark25 := m.Adapter == "ark" && seedance25Model(m.UpstreamModel)
+		tokon26 := tokonSeedance26(m.UpstreamModel)
 		priceMissing := m.PriceMicro <= 0 && !(m.Kind == "video" && unit == BillingUnitToken && m.TokenPriceMicroPerMillion > 0)
 		if strings.TrimSpace(m.ID) == "" || strings.HasPrefix(m.ID, "mm_") || m.Name == "" || seen[m.ID] || m.ProviderID == "" || m.UpstreamModel == "" || m.PriceVersion == "" || m.PriceMicro < 0 || priceMissing || m.PriceMicro > maxMediaUnitPriceMicro || m.CostMicro < 0 || m.CostMicro > maxMediaUnitPriceMicro {
 			return ErrInvalid
@@ -67,6 +68,20 @@ func ValidateModels(models []Model) error {
 		}
 		if m.TokonSeedream && !validTokonSeedreamModel(m) {
 			return ErrInvalid
+		}
+		if tokonSeedance26(strings.TrimSpace(m.UpstreamModel)) {
+			// 普通生成和含视频参考按不同 Token 费率结算，每个分辨率单独锁价。
+			if !tokon26 || m.Kind != "video" || m.Adapter != "ark" ||
+				unit != BillingUnitToken || len(m.Resolutions) != 1 || len(m.Routes) != 0 ||
+				m.MinDuration != 4 || m.MaxDuration != 30 || len(m.Durations) != 0 {
+				return ErrInvalid
+			}
+			if res := m.Resolutions[0]; res != "720p" && res != "1080p" && !(res == "4k" && m.UpstreamModel == tokonSeedance26Model) {
+				return ErrInvalid
+			}
+			if ref := m.VideoReference; ref != nil && ref.TokenPriceMicroPerMillion <= 0 {
+				return ErrInvalid
+			}
 		}
 		if strings.TrimSpace(m.UpstreamModel) == tokonSeedance25FlashModel {
 			// Flash 按输出秒计费，任务与内容下载都使用同一个 Neptune 渠道的凭据。
@@ -132,8 +147,8 @@ func ValidateModels(models []Model) error {
 			if c.InputSecondPricing != m.IsTokonHappyWan() {
 				return ErrInvalid
 			}
-			// 2.5 参考输入最多 30 秒，不能沿用平台原片存储的 90 秒上限开放上游不支持的请求。
-			if ark25 && (c.MaxDurationSeconds < 2 || c.MaxDurationSeconds > maxCanvasReferenceSeconds) {
+			// 2.5 和 2.6 参考输入最多 30 秒，不能沿用平台原片存储的 90 秒上限开放上游不支持的请求。
+			if (ark25 || tokon26) && (c.MaxDurationSeconds < 2 || c.MaxDurationSeconds > maxCanvasReferenceSeconds) {
 				return ErrInvalid
 			}
 			maxReferenceImages := 8

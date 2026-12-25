@@ -40,7 +40,7 @@ func ModelAspectRatios(m Model) []string {
 			return append([]string{"auto"}, fixedVideoRatios...)
 		}
 		if m.Adapter == "ark" {
-			if seedance20Model(upstream) || seedance25Model(upstream) {
+			if seedance20Model(upstream) || seedance25Model(upstream) || tokonSeedance26(upstream) {
 				return append([]string{"auto"}, fixedVideoRatios...)
 			}
 			if datedModelFamily(upstream, []string{"doubao-seedance-1-0-pro-fast-", "doubao-seedance-1-0-pro-"}) {

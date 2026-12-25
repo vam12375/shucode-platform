@@ -144,8 +144,7 @@ func SeedanceDurationRange(m Model) (int, int, bool) {
 	}
 	switch adapter {
 	case "ark":
-		// Ark Doubao-Seedance 2.5 支持单段 30 秒；2.0 仍是 4–15 秒。
-		if seedance25Model(m.UpstreamModel) {
+		if seedance25Model(m.UpstreamModel) || tokonSeedance26(m.UpstreamModel) {
 			return 4, 30, true
 		}
 		if seedance20Model(m.UpstreamModel) {
@@ -169,7 +168,7 @@ func SeedanceDurationRange(m Model) (int, int, bool) {
 
 // NormalizeSeedanceDuration upgrades a catalog entry to the model family's
 // current continuous duration contract while leaving unrelated legacy models
-// untouched: Seedance 2.0 is 4–15 seconds, Ark/ToAPIs Seedance 2.5 is 4–30.
+// untouched.
 func NormalizeSeedanceDuration(m Model) Model {
 	if minDuration, maxDuration, ok := SeedanceDurationRange(m); ok {
 		m.MinDuration, m.MaxDuration = minDuration, maxDuration

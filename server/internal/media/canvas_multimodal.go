@@ -157,7 +157,7 @@ func (p Provider) CanvasMultimodalVideo(ctx context.Context, m Model, r CanvasRe
 		r.Prompt = prompt
 		images = append(images, r.portraitURI)
 	}
-	if c == nil || len(images) > c.MaxImages || len(videos) > c.MaxVideos || len(audios) > c.MaxAudios || len(images)+len(videos)+len(audios) > c.MaxTotalReferences || len(audios) > 0 && len(images)+len(videos) == 0 {
+	if c == nil || len(images) > c.MaxImages || len(videos) > c.MaxVideos || len(audios) > c.MaxAudios || len(images)+len(videos)+len(audios) > c.MaxTotalReferences || len(audios) > 0 && len(images)+len(videos) == 0 && !c.AudioOnlyReference {
 		return "", ErrInvalid
 	}
 	for _, urls := range [][]string{images, videos, audios} {
@@ -191,7 +191,7 @@ func (p Provider) CanvasMultimodalVideo(ctx context.Context, m Model, r CanvasRe
 	} else if p.Adapter == "ark" || p.Adapter == "" {
 		body["content"] = referenceContent(r.Prompt, images, videos, audios)
 		body["ratio"] = providerVideoRatio(r.AspectRatio)
-		applyArkSeedance25TaskOptions(body, m, images, len(images)+len(videos)+len(audios) > 0)
+		applyArkSeedanceTaskOptions(body, m, images, len(images)+len(videos)+len(audios) > 0)
 	} else {
 		return "", ErrInvalid
 	}

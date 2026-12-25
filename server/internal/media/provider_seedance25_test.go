@@ -74,16 +74,30 @@ func TestArkSeedance25TaskOptionsKeepOtherModelsUnchanged(t *testing.T) {
 		{Adapter: "toapis", UpstreamModel: "seedance-2-5"},
 	} {
 		body := map[string]any{"ratio": "9:16"}
-		applyArkSeedance25TaskOptions(body, model, []string{"https://example.test/first.png"}, true)
+		applyArkSeedanceTaskOptions(body, model, []string{"https://example.test/first.png"}, true)
 		if len(body) != 1 || body["ratio"] != "9:16" {
 			t.Fatalf("unexpected options for %s: %#v", model.UpstreamModel, body)
 		}
 	}
 }
 
-func TestTokonSeedance25FlashUsesNeptuneParameters(t *testing.T) {
-	model := Model{Kind: "video", Adapter: "ark", UpstreamModel: tokonSeedance25FlashModel, GenerateAudio: true,
-		VideoReference: &VideoReferenceCapability{MaxDurationSeconds: 30, MaxImages: 8, PriceMicro: 1}}
+func TestTokonSeedanceUsesNeptuneParameters(t *testing.T) {
+	for _, tc := range []struct{ upstream, resolution string }{
+		{tokonSeedance25FlashModel, "480p"}, {tokonSeedance26Model, "4k"}, {tokonSeedance26FlashModel, "1080p"},
+	} {
+		t.Run(tc.upstream, func(t *testing.T) {
+			testNeptuneParameters(t, tc.upstream, tc.resolution)
+		})
+	}
+}
+
+func testNeptuneParameters(t *testing.T, upstream, resolution string) {
+	t.Helper()
+	model := Model{Kind: "video", Adapter: "ark", UpstreamModel: upstream, GenerateAudio: true,
+		Resolutions: []string{resolution}, MinDuration: 4, MaxDuration: 30}
+	if tokonSeedance26(upstream) {
+		model.BillingUnit, model.TokenPriceMicroPerMillion = BillingUnitToken, 100000000
+	}
 	for _, tc := range []struct {
 		mode, ratio, role string
 	}{
@@ -110,13 +124,13 @@ func TestTokonSeedance25FlashUsesNeptuneParameters(t *testing.T) {
 					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 						t.Fatal(err)
 					}
-					if body.Model != model.UpstreamModel || body.Resolution != "480p" || body.Duration != 30 || !body.GenerateAudio ||
+					if body.Model != model.UpstreamModel || body.Resolution != resolution || body.Duration != 30 || !body.GenerateAudio ||
 						body.Ratio != tc.ratio || body.TaskType != "" || len(body.Content) != 2 || body.Content[1].Role != tc.role {
 						t.Fatalf("unexpected Neptune request body: %+v", body)
 					}
 					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"task_flash"}`))}, nil
 				})}}
-			r := CanvasRequest{Kind: "video", ReferenceMode: tc.mode, Prompt: "animate", Resolution: "480p", AspectRatio: "9:16", Duration: 30}
+			r := CanvasRequest{Kind: "video", ReferenceMode: tc.mode, Prompt: "animate", Resolution: resolution, AspectRatio: "9:16", Duration: 30}
 			images := []string{"https://example.test/frame.png"}
 			var id string
 			var err error

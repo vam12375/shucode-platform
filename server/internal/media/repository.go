@@ -34,7 +34,7 @@ func (r Repository) Models(ctx context.Context) ([]Model, error) {
 			continue
 		}
 		upstreamModel := strings.TrimSpace(model.UpstreamModel)
-		if model.IsTokonSeedance25Flash() || model.TokonSeedream || TokonSeedreamGroup(upstreamModel) != "" || model.IsTokonHappyWan() || isTokonHappyWanUpstream(upstreamModel) {
+		if model.RequiresTokonSeedance() || model.TokonSeedream || TokonSeedreamGroup(upstreamModel) != "" || model.IsTokonHappyWan() || isTokonHappyWanUpstream(upstreamModel) {
 			provider, checked := tokonProviders[model.ProviderID]
 			if !checked {
 				provider, err = r.Store.GetUpstreamProvider(ctx, model.ProviderID)
@@ -43,7 +43,7 @@ func (r Repository) Models(ctx context.Context) ([]Model, error) {
 				}
 				tokonProviders[model.ProviderID] = provider
 			}
-			if model.IsTokonSeedance25Flash() && !TokonSeedance25FlashProviderAvailable(provider) ||
+			if model.RequiresTokonSeedance() && !TokonSeedanceProviderAvailable(provider) ||
 				!TokonSeedreamProviderAvailable(model, provider) || !TokonHappyWanProviderAvailable(model, provider) {
 				continue
 			}

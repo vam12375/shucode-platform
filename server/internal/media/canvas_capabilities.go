@@ -77,24 +77,24 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 		// 历史目录未写adapter时provider一直默认Ark，能力投影必须与真实执行协议一致。
 		adapter = "ark"
 	}
-	ark25 := adapter == "ark" && seedance25Model(m.UpstreamModel)
-	ark25Flash := ark25 && seedance25FlashModel(m.UpstreamModel)
+	tokon26 := adapter == "ark" && tokonSeedance26(m.UpstreamModel)
+	arkLong := adapter == "ark" && (seedance25Model(m.UpstreamModel) || tokon26)
+	arkFlash := arkLong && (seedance25FlashModel(m.UpstreamModel) || m.UpstreamModel == tokonSeedance26FlashModel)
 	toapis25 := adapter == "toapis" && (m.UpstreamModel == "seedance-2-5" || m.UpstreamModel == "seedance-2.5-ext")
-	if m.Kind != "video" || !(adapter == "ark" && (seedance20Model(m.UpstreamModel) || ark25) || adapter == "toapis" && (toapisSeedanceModel(m.UpstreamModel) || m.UpstreamModel == "kling-4.0")) {
+	if m.Kind != "video" || !(adapter == "ark" && (seedance20Model(m.UpstreamModel) || arkLong) || adapter == "toapis" && (toapisSeedanceModel(m.UpstreamModel) || m.UpstreamModel == "kling-4.0")) {
 		return nil
 	}
 	maxImages, maxVideos, maxAudios, maxVideoSeconds, maxAudioSeconds := 9, 0, 3, 15, 15
 	maxTotalReferences := 12
-	if ark25 || toapis25 {
-		// Seedance 2.5：单次最多 50 个参考素材（30 图 + 10 视频 + 10 音频）。
+	if arkLong || toapis25 {
+		// Seedance 2.5、2.6：单次最多 50 个参考素材（30 图 + 10 视频 + 10 音频）。
 		maxImages, maxAudios, maxTotalReferences = 30, 10, 50
 	}
-	if ark25Flash {
+	if arkFlash {
 		// Flash 的参考容量低于基础版，按具体型号限制，避免同家族判定放行上游超限请求。
 		maxImages, maxAudios, maxTotalReferences = 10, 5, 20
 	}
-	if ark25 {
-		// 原先共用 2.0 的 15 秒限制，导致合法的 2.5 视频与音频参考在准入时被拒绝。
+	if arkLong {
 		maxVideoSeconds, maxAudioSeconds = maxCanvasReferenceSeconds, maxCanvasReferenceSeconds
 	}
 	if adapter == "toapis" && m.UpstreamModel == "kling-4.0" {
@@ -103,18 +103,22 @@ func CanvasCapabilitiesFor(m Model) *CanvasCapabilities {
 			maxAudios = 0
 		}
 	}
-	c := &CanvasCapabilities{Modes: []string{"frames", "multimodal"}, MaxImages: maxImages, MaxAudios: maxAudios, MaxTotalReferences: maxTotalReferences, MaxVideoSeconds: maxVideoSeconds, MaxVideos: maxVideos, MaxAudioSeconds: maxAudioSeconds, GenerateAudio: m.GenerateAudio, ReturnLastFrame: adapter == "ark"}
+	c := &CanvasCapabilities{
+		Modes: []string{"frames", "multimodal"}, MaxImages: maxImages, MaxVideos: maxVideos, MaxAudios: maxAudios,
+		MaxTotalReferences: maxTotalReferences, MaxVideoSeconds: maxVideoSeconds, MaxAudioSeconds: maxAudioSeconds,
+		GenerateAudio: m.GenerateAudio, ReturnLastFrame: adapter == "ark", AudioOnlyReference: tokon26,
+	}
 	// 含视频报价必须有可用的计费口径：按次请求已含全部输入；按秒/Token 仍需配置参考费率。
 	referencePriced := m.VideoReference != nil && (m.VideoReference.PriceMicro > 0 || m.VideoReference.TokenPriceMicroPerMillion > 0 || m.EffectiveBillingUnit() == BillingUnitRequest)
-	if referencePriced {
+	if referencePriced && (!tokon26 || m.VideoReference.TokenPriceMicroPerMillion > 0) {
 		switch {
-		case ark25Flash:
+		case arkFlash:
 			c.MaxVideos = 5
 		case adapter == "toapis" && m.UpstreamModel == "kling-4.0":
 			if capability, ok := toapisModelCapabilities(m.UpstreamModel); ok {
 				c.MaxVideos = capability.maxVideos
 			}
-		case ark25 || toapis25:
+		case arkLong || toapis25:
 			c.MaxVideos = 10
 		default:
 			c.MaxVideos = 3
@@ -150,6 +154,10 @@ func validateCanvasOptions(m Model, r CanvasRequest) error {
 	}
 	if m.Adapter == tokenEasyAdapter {
 		return validateTokenEasyCanvasInput(m, r, len(r.AssetIDs), len(r.VideoReferences), len(r.AudioAssetIDs))
+	}
+	if tokonSeedance26(m.UpstreamModel) && r.ReferenceMode == "frames" && (imageCount > 2 || len(r.VideoReferences) > 0) {
+		// 首尾帧不能混入普通参考素材，否则提交时会把首帧误作 reference_image。
+		return ErrInvalid
 	}
 	if m.IsTokonHappyWan() && r.ReferenceMode != "multimodal" && len(r.VideoReferences) != 0 {
 		return ErrInvalid

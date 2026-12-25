@@ -12,13 +12,26 @@ import (
 	"github.com/vam12375/shucode-platform/server/internal/upstreamurl"
 )
 
-const tokonSeedance25FlashModel = "seedance-2.5-flash"
+const (
+	tokonSeedance25FlashModel = "seedance-2.5-flash"
+	tokonSeedance26Model      = "doubao-seedance-2-6"
+	tokonSeedance26FlashModel = "doubao-seedance-2-6-flash"
+)
 
 func (m Model) IsTokonSeedance25Flash() bool {
 	return m.UpstreamModel == tokonSeedance25FlashModel
 }
 
-func TokonSeedance25FlashProviderAvailable(provider *store.UpstreamProviderRecord) bool {
+func tokonSeedance26(upstream string) bool {
+	return upstream == tokonSeedance26Model || upstream == tokonSeedance26FlashModel
+}
+
+// 这些无日期别名仅由 Tokon 提供，提交、轮询和下载必须使用同一渠道。
+func (m Model) RequiresTokonSeedance() bool {
+	return m.IsTokonSeedance25Flash() || tokonSeedance26(m.UpstreamModel)
+}
+
+func TokonSeedanceProviderAvailable(provider *store.UpstreamProviderRecord) bool {
 	return provider != nil && provider.Enabled && provider.APIKeyCiphertext != "" && upstreamurl.IsTokonBase(provider.BaseURL)
 }
 
