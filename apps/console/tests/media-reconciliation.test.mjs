@@ -71,7 +71,7 @@ test("media reconciliation restores a locked stage price without treating it as 
 
 test("only an exact frozen ToAPIs image SKU enables asynchronous image recovery", () => {
   const frozen = { id: "image-sku", kind: "image", adapter: "toapis", upstreamModel: "gpt-image-2" };
-  for (const upstreamModel of ["gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"]) {
+  for (const upstreamModel of ["gemini-nano-banana-3", "gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"]) {
     assert.equal(hasAsyncImageReconciliation({ brief: { imageModel: frozen.id }, models: [{ ...frozen, upstreamModel }] }), true);
     assert.equal(hasAsyncImageReconciliation({ canvas: { kind: "image", modelId: frozen.id }, models: [{ ...frozen, upstreamModel }] }), true);
   }
@@ -233,6 +233,37 @@ test("the drawer submits an image task only for its frozen asynchronous model", 
     version: 7, shot: 0, outcome: "image_task", value: "task_img_fixture", tokens: 0, reason: "已核实供应商受理",
   });
 });
+
+for (const imageTaskId of [undefined, "tsk_img_accepted"]) {
+  test(`Nano Banana 3 restores all outputs from the original task (${imageTaskId ?? "unknown"})`, async () => {
+    const project = projectFixture();
+    project.models[0].upstreamModel = "gemini-nano-banana-3";
+    project.shots[0].imageTaskId = imageTaskId;
+    const ui = await mountProject(project);
+    nodes(ui.render(), (node) => node.type === "button" && nodeText(node) === "核对")[0].props.onClick();
+    const tree = ui.render();
+    const select = nodes(tree, (node) => node.type === "Select")[0].props;
+    assert.equal(select.value, "image_task");
+    assert.deepEqual(select.options.map(({ value }) => value), imageTaskId ? ["image_task"] : ["image_task", "not_accepted"]);
+    assert.match(nodeText(tree), /全部结果/);
+    const input = nodes(tree, (node) => node.type === "input")[0].props;
+    assert.equal(input.readOnly, Boolean(imageTaskId));
+    input.onChange?.({ target: { value: "tsk_img_recovered" } });
+    nodes(tree, (node) => node.type === "textarea")[0].props.onChange({ target: { value: "已核实原任务" } });
+    const submit = () => nodes(ui.render(), (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
+    select.onChange("image_result");
+    submit();
+    await ui.settle();
+    assert.equal(ui.calls.some(({ options }) => options), false);
+    select.onChange("image_task");
+    submit();
+    await ui.settle();
+    const call = ui.calls.find(({ options }) => options);
+    assert.deepEqual(JSON.parse(call.options.body), {
+      version: 7, shot: 0, outcome: "image_task", value: imageTaskId ?? "tsk_img_recovered", tokens: 0, reason: "已核实原任务",
+    });
+  });
+}
 
 test("the Ark drawer rejects a forged image_task selection before submitting", async () => {
   const project = projectFixture();

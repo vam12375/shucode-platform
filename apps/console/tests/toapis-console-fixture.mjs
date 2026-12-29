@@ -18,7 +18,13 @@ const projects = ["toapis", "ark"].map((adapter) => ({
   shots: [{ status: "reconciliation_required", stage: "image", attempt: 1, pendingChargeMicro: 100000, chargedMicro: 0 }],
   updatedAt: "2026-10-25T01:00:00Z", quoteMicro: 100000,
 }));
-const html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ToAPIs 媒体目录验收</title></head><body><div id="root"></div>
+projects.push({
+  ...projects[0], id: "nano-banana-3-project",
+  brief: { ...projects[0].brief, product: "Nano Banana 3 位图分层" },
+  models: [{ ...projects[0].models[0], upstreamModel: "gemini-nano-banana-3", imageTask: "layer" }],
+  shots: [{ ...projects[0].shots[0], imageTaskId: "tsk_img_fixture" }],
+});
+const html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ToAPIs 媒体目录验收</title><link rel="icon" href="data:,"></head><body><div id="root"></div>
 <script>
 window.__fixture = {models:JSON.parse(localStorage.getItem('toapis-catalog-fixture') || 'null') || ${JSON.stringify([first, arkImage])},projects:${JSON.stringify(projects)},calls:[]};
 window.fetch = async (input, init={}) => {
@@ -32,10 +38,12 @@ window.fetch = async (input, init={}) => {
     etag = '"fixture-' + version + '"';
     if(method==='PUT' && init.headers['If-Match'] !== etag) return Response.json({code:409,msg:'目录已更新'},{status:409});
     if(method==='PUT') {localStorage.setItem('toapis-catalog-version',String(version+1));etag='"fixture-' + (version+1) + '"';}
-    if(method==='PUT') {window.__fixture.models=JSON.parse(init.body).map(model=>({...model,aspectRatios:model.kind==='image'&&model.adapter==='toapis'?['1:1','3:2','2:3','4:3','3:4','5:4','4:5','16:9','9:16','21:9',...(model.upstreamModel==='gpt-image-2'?['2:1','1:2','9:21']:[])]:['auto','16:9','4:3','1:1','3:4','9:16','21:9']}));localStorage.setItem('toapis-catalog-fixture',JSON.stringify(window.__fixture.models));}
+    if(method==='PUT') {window.__fixture.models=JSON.parse(init.body).map(model=>({...model,aspectRatios:model.upstreamModel==='gemini-nano-banana-3'
+      ?model.imageTask==='upscale'?['auto']:['1:1','auto','2:3','3:2','3:4','4:3','4:5','5:4','9:16','16:9','21:9','1:4','4:1','1:8','8:1']
+      :model.kind==='image'&&model.adapter==='toapis'?['1:1','3:2','2:3','4:3','3:4','5:4','4:5','16:9','9:16','21:9',...(model.upstreamModel==='gpt-image-2'?['2:1','1:2','9:21']:[])]:['auto','16:9','4:3','1:1','3:4','9:16','21:9']}));localStorage.setItem('toapis-catalog-fixture',JSON.stringify(window.__fixture.models));}
     data=window.__fixture.models;
   } else if(path.endsWith('/providers')) data={providers:[{id:'ark',name:'Ark 测试供应商',baseUrl:'https://ark.example/api/v3',enabled:true},{id:'toapis',name:'ToAPIs 测试供应商',baseUrl:'https://toapis.com/v1',enabled:true}]};
-  else if(path.includes('/providers/') && path.endsWith('/models')) data={models:url.searchParams.get('type')==='video'?['seedance-2','seedance-2-fast','seedance-2-mini','MiniMax-H3','MiniMax-H3-Max','MiniMax-H3-Max-Turbo']:url.searchParams.get('type')==='image'?['gpt-image-2','gpt-image-2.5-flare','gpt-image-2.5-sunburst']:['text-fixture']};
+  else if(path.includes('/providers/') && path.endsWith('/models')) data={models:url.searchParams.get('type')==='video'?['seedance-2','seedance-2-fast','seedance-2-mini','MiniMax-H3','MiniMax-H3-Max','MiniMax-H3-Max-Turbo']:url.searchParams.get('type')==='image'?['gemini-nano-banana-3','gpt-image-2','gpt-image-2.5-flare','gpt-image-2.5-sunburst']:['text-fixture']};
   else if(path.endsWith('/media/reference-pricing')) data={snapAnyImportMicro:0,analysisMicro:0};
   else if(path.endsWith('/media/source-parser')) data={configured:false,provider:'snapany',maxBytes:1048576,maxSeconds:90,source:'none',environmentConfigured:false,canConfigure:false};
   else if(path.endsWith('/media/projects')) data=window.__fixture.projects;
@@ -46,7 +54,7 @@ window.fetch = async (input, init={}) => {
 </script>
 <script type="module">
 import React from 'react';import {createRoot} from 'react-dom/client';
-import {MediaModelsPage} from '/src/pages/MediaModels.tsx';import {ToastHost} from '/src/components/Feedback.tsx';import '/src/styles.css';
+import {MediaModelsPage} from '/src/pages/MediaModels.tsx';import {ToastHost} from '/src/components/Feedback.tsx';import '/src/styles.css';import '/src/styles-workbench.css';
 createRoot(document.getElementById('root')).render(React.createElement(React.Fragment,null,React.createElement('main',{style:{maxWidth:1280,margin:'24px auto',padding:'0 20px'}},React.createElement(MediaModelsPage)),React.createElement(ToastHost)));
 </script></body></html>`;
 const server = await createServer({

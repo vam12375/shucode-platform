@@ -110,7 +110,7 @@ function seedanceModelMaxDuration(upstreamModel: string): number {
     : DEFAULT_MAX_DURATION;
 }
 
-// 一卡 = 一个上游模型；分辨率档位是卡内价格行，保存时仍按每档一条模型下发，
+// 同一模型的同类任务共用一张卡。分辨率档位是卡内价格行，保存时仍按每档一条模型下发，
 // 因此服务端目录与结算口径保持不变。按 Token 计费的档位各自保存普通和含视频费率。
 const SEEDANCE_PRESETS = [
   {
@@ -412,6 +412,28 @@ const TOAPIS_GPT_IMAGE_PRESETS = [
   { upstreamModel: "gpt-image-2.5-sunburst", name: "ToAPIs GPT Image 2.5 Sunburst" },
 ];
 
+const NANO_BANANA_3 = "gemini-nano-banana-3";
+const NANO_BANANA_MODES = [
+  { imageTask: undefined, label: "生成与编辑", resolutions: ["1K", "2K", "4K", "8K"], detail: "支持最多 14 张参考图、透明背景与搜索。按实际出图张数结算，单次最多 30 张。" },
+  { imageTask: "layer", label: "位图分层", resolutions: ["1K", "2K", "4K", "8K"], detail: "支持文字生成图层或参考图拆层。按 4 张估价，按实际图层数结算，单次最多 30 张。" },
+  { imageTask: "svg_layering", label: "分层 SVG", resolutions: ["1K", "2K"], detail: "每次交付可编辑 SVG 和 PNG 预览图，合计按 2 张结算。" },
+  { imageTask: "upscale", label: "批量超分", resolutions: ["2K", "4K", "8K"], detail: "每次放大 1–14 张图片，按实际交付张数结算。8K 超分要求每张原图超过 2,097,152 像素。" },
+] as const;
+type ImageTask = (typeof NANO_BANANA_MODES)[number]["imageTask"];
+
+function nanoBananaMode(draft: Pick<MediaModelDraft, "adapter" | "kind" | "upstreamModel" | "imageTask">) {
+  if (draft.adapter !== "toapis" || draft.kind !== "image" || draft.upstreamModel.trim() !== NANO_BANANA_3) return;
+  return NANO_BANANA_MODES.find((mode) => mode.imageTask === draft.imageTask);
+}
+
+function isToapisProvider(provider: ProviderOption): boolean {
+  try {
+    return provider.enabled && ["toapis.com", "toapis.cn", "api.toapis.com", "api.toapis.cn"].includes(new URL(provider.baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
 function minimaxCapability(upstreamModel: string) {
   return Object.hasOwn(TOAPIS_MINIMAX_CAPABILITIES, upstreamModel)
     ? TOAPIS_MINIMAX_CAPABILITIES[upstreamModel]
@@ -443,6 +465,7 @@ export interface MediaRouteDraft {
 interface MediaModel {
   imagePricing?: ImagePricing;
   tokonSeedream?: boolean;
+  imageTask?: ImageTask;
   id: string;
   name: string;
   displayName?: string;
@@ -460,7 +483,7 @@ interface MediaModel {
   // 旧目录的枚举时长；仅显式转换后才改为连续区间。
   durations?: number[];
   costMicro: number;
-  billingUnit?: MediaBillingUnit;
+  billingUnit?: MediaBillingUnit | "image";
   tokenCostMicroPerMillion?: number;
   tokenPriceMicroPerMillion?: number;
   requestPriceTiers?: { minDuration: number; maxDuration: number; priceMicro: number; costMicro: number }[];
@@ -490,6 +513,7 @@ interface ProviderOption {
 export interface MediaModelDraft {
   imagePricing?: ImagePricingDraft;
   tokonSeedream?: boolean;
+  imageTask?: ImageTask;
   // 本地分组标识，只用于「一卡多档」的渲染，不下发 API。
   familyId: string;
   id: string;
@@ -638,9 +662,10 @@ function nextFamilyId(): string {
 }
 
 function familyKey(
-  draft: Pick<MediaModelDraft, "kind" | "providerId" | "upstreamModel" | "adapter">,
+  draft: Pick<MediaModelDraft, "kind" | "providerId" | "upstreamModel" | "adapter" | "imageTask">,
 ): string {
-  return `${draft.kind}\u0000${draft.adapter ?? "ark"}\u0000${draft.providerId}\u0000${draft.upstreamModel.trim()}`;
+  // 同一上游型号的不同图片任务分别定价，重新加载时也要保留独立卡片。
+  return [draft.kind, draft.adapter ?? "ark", draft.providerId, draft.upstreamModel.trim(), draft.imageTask ?? ""].join("\u0000");
 }
 
 function isToapisGptImage(draft: Pick<MediaModelDraft, "adapter" | "kind" | "upstreamModel">): boolean {
@@ -649,10 +674,12 @@ function isToapisGptImage(draft: Pick<MediaModelDraft, "adapter" | "kind" | "ups
 }
 
 function hasResolutionTiers(draft: MediaModelDraft): boolean {
-  return draft.kind === "video" || isToapisGptImage(draft);
+  return draft.kind === "video" || isToapisGptImage(draft) || Boolean(nanoBananaMode(draft));
 }
 
 function modelResolutions(draft: MediaModelDraft): readonly string[] {
+  const mode = nanoBananaMode(draft);
+  if (mode) return mode.resolutions;
   if (isToapisGptImage(draft)) return TOAPIS_IMAGE_RESOLUTIONS;
   if (isTokonHappyWanAdapter(draft)) return TOKON_HAPPYWAN_RESOLUTIONS;
   if (draft.adapter === "tokeneasy") return ["480p", "720p"];
@@ -676,7 +703,7 @@ function modelResolutions(draft: MediaModelDraft): readonly string[] {
     : RESOLUTIONS;
 }
 
-/** 给导入/加载的条目补充分组标识；同一上游模型归入同一张卡。 */
+/** 给导入/加载的条目补充分组标识；同一供应商、上游型号及任务归入同一张卡。 */
 export function assignFamilyIds(drafts: MediaModelDraft[]): MediaModelDraft[] {
   const assigned = new Map<string, string>();
   return drafts.map((draft) => {
@@ -749,6 +776,7 @@ export function toDraft(model: MediaModel): MediaModelDraft {
     familyId: "",
     ...(model.imagePricing ? { imagePricing: imagePricingDraft(model.imagePricing) } : {}),
     ...(model.tokonSeedream ? { tokonSeedream: true } : {}),
+    ...(model.imageTask ? { imageTask: model.imageTask } : {}),
     id: model.id,
     name: model.name,
     // 对外名称由模型展示页管理；编辑价格必须原样保留，不能被本页字段白名单丢弃。
@@ -768,7 +796,7 @@ export function toDraft(model: MediaModel): MediaModelDraft {
       ? { legacyDurations: [...model.durations] }
       : {}),
     costCredits: priceInputValue(model.costMicro ?? 0),
-    billingUnit: model.billingUnit ?? "second",
+    billingUnit: model.billingUnit === "image" ? "second" : model.billingUnit ?? "second",
     tokenCostCredits: priceInputValue(model.tokenCostMicroPerMillion ?? 0),
     tokenPriceCredits: priceInputValue(model.tokenPriceMicroPerMillion ?? 0),
     ...(model.requestPriceTiers?.length
@@ -837,7 +865,8 @@ export function toApiModel(draft: MediaModelDraft): MediaModel {
     }) } : {}),
     upstreamModel,
     adapter: draft.adapter ?? "ark",
-    // GPT 图片按分辨率独立锁价，丢弃档位会把三个 SKU 都回退为默认清晰度。
+    ...(draft.imageTask ? { imageTask: draft.imageTask } : {}),
+    // ToAPIs 图片按分辨率独立锁价，丢弃档位会回退到默认清晰度。
     resolutions: hasResolutionTiers(draft) || draft.tokonSeedream ? draft.resolutions : [],
     ...(isVideo
       ? seedanceContinuous
@@ -904,6 +933,7 @@ function sharedConfiguration(draft: MediaModelDraft): Partial<MediaModelDraft> {
   const videoReference = draft.videoReference ? { ...draft.videoReference } : undefined;
   return {
     displayName: draft.displayName,
+    imageTask: draft.imageTask,
     kind: draft.kind,
     enabled: draft.enabled,
     providerId: draft.providerId,
@@ -929,6 +959,7 @@ function sharedFields(draft: MediaModelDraft): Record<string, unknown> {
     上游供应商: draft.providerId,
     上游模型: draft.upstreamModel.trim(),
     适配器: draft.adapter ?? "ark",
+    图片任务: draft.imageTask,
     价格版本: draft.priceVersion.trim(),
     原生音频: draft.kind === "video" ? draft.generateAudio : false,
     时长能力: draft.kind === "video"
@@ -1011,9 +1042,18 @@ export function findDraftProblem(
   providers: ProviderOption[],
 ): DraftProblem | null {
   const seen = new Set<string>();
+  const imageTiers = new Set<string>();
   for (const [index, draft] of drafts.entries()) {
     const message = tierProblem(draft, index, seen, providers);
     if (message) return { message, familyId: draft.familyId };
+    const mode = nanoBananaMode(draft);
+    if (mode) {
+      const key = familyKey(draft) + "\u0000" + draft.resolutions[0];
+      if (imageTiers.has(key)) {
+        return { message: `同一供应商的 Nano Banana 3「${mode.label}」${draft.resolutions[0]} 档位重复。`, familyId: draft.familyId };
+      }
+      imageTiers.add(key);
+    }
   }
   // 旧配置或 JSON 导入会保留逐档差异；指出真实冲突，避免把合法时长误报为无法保存。
   for (const family of groupFamilies(drafts)) {
@@ -1114,6 +1154,9 @@ function tierProblem(
   if (routeProblem) return `「${label}」${routeProblem}`;
   if (!upstreamModel) return `「${label}」缺少上游模型 ID。`;
   const adapter = draft.adapter ?? "ark";
+  if ((draft.imageTask !== undefined || upstreamModel === NANO_BANANA_3) && !nanoBananaMode(draft)) {
+    return `「${label}」图片任务需要使用 ToAPIs 的 Nano Banana 3 图片模型及支持的模式。`;
+  }
   const tokonSeedream = TOKON_SEEDREAM_IMAGE_MODELS.get(upstreamModel);
   const happyWan = adapter === "tokon-happywan" ? tokonHappyWanPreset(modelID) : undefined;
   if (adapter === "tokon-happywan") {
@@ -1231,10 +1274,12 @@ function tierProblem(
   }
   if (adapter === "toapis") {
     if (draft.kind === "image") {
-      if (!isToapisGptImage(draft)) return `「${label}」ToAPIs 仅支持已接入的 GPT Image 2 / 2.5 图片模型。`;
-      if (draft.resolutions.length !== 1 || !TOAPIS_IMAGE_RESOLUTIONS.includes(draft.resolutions[0])) {
-        return `「${label}」GPT Image 每个档位必须配置一个 1K、2K 或 4K 分辨率。`;
+      if (!isToapisGptImage(draft) && !nanoBananaMode(draft)) return `「${label}」ToAPIs 仅支持已接入的 GPT Image 2 / 2.5 和 Nano Banana 3 图片模型。`;
+      const resolutions = modelResolutions(draft);
+      if (draft.resolutions.length !== 1 || !resolutions.includes(draft.resolutions[0])) {
+        return `「${label}」每档仅支持一个分辨率，可选 ${resolutions.join("、")}。`;
       }
+      if (nanoBananaMode(draft) && (draft.billingUnit !== "second" || draft.videoReference?.enabled)) return `「${label}」图片模型按张计费，不支持视频参考。`;
       if (draft.generateAudio) return `「${label}」图片模型不支持生成音频。`;
     } else {
       const minimax = minimaxCapability(upstreamModel);
@@ -1485,6 +1530,8 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
     const kind =
       record.kind === "image" || record.kind === "video" ? record.kind : null;
     if (!kind) throw new Error(`第 ${index + 1} 项的 kind 必须是 image 或 video。`);
+    const mode = NANO_BANANA_MODES.find((item) => item.imageTask === record.imageTask);
+    if (!mode) throw new Error(`第 ${index + 1} 项的 imageTask 不受支持。`);
     const enabled = record.enabled;
     if (enabled !== undefined && typeof enabled !== "boolean") {
       throw new Error(`第 ${index + 1} 项的 enabled 必须是布尔值。`);
@@ -1564,6 +1611,7 @@ export function draftsFromJson(raw: string): MediaModelDraft[] {
       familyId: "",
       ...(record.imagePricing !== undefined ? { imagePricing: imagePricingDraft(record.imagePricing as ImagePricing) } : {}),
       ...(record.tokonSeedream === true ? { tokonSeedream: true } : {}),
+      ...(mode.imageTask ? { imageTask: mode.imageTask } : {}),
       id: typeof record.id === "string" ? record.id : "",
       name: typeof record.name === "string" ? record.name : "",
       ...(typeof record.displayName === "string" ? { displayName: record.displayName } : {}),
@@ -1844,9 +1892,9 @@ export function MediaModelsPage() {
     setDrafts((previous) => {
       if (kind === "image") {
         const lead = previous[indexes[0]];
-        const keepImageTiers = lead && isToapisGptImage({ ...lead, kind });
+        const keepImageTiers = lead && hasResolutionTiers({ ...lead, kind });
         if (keepImageTiers && lead.kind === "image") return previous;
-        // 旧 Ark 图片保持单行空档位；GPT 图片从 1K 开始配置独立 SKU。
+        // 旧 Ark 图片保持单行空档位；ToAPIs 图片按分辨率独立配置。
         return previous
           .map((draft, index) =>
             index === indexes[0]
@@ -1869,6 +1917,7 @@ export function MediaModelsPage() {
           ? {
               ...draft,
               kind,
+              imageTask: undefined,
               resolutions:
                 draft.resolutions.length > 0 ? draft.resolutions : ["720p"],
               supportedAspectRatios: undefined,
@@ -1887,10 +1936,10 @@ export function MediaModelsPage() {
       const lead = previous[leadIndex];
       if (!lead) return previous;
       // 默认 ID 沿用既有档位 ID 的前缀（如 seedance-2.0-mini-480p → seedance-2.0-mini-1080p）。
-      const idBase = lead.id.trim().replace(/-(480p|720p|768p|1080p|1k|2k|4k)$/i, "");
+      const idBase = lead.id.trim().replace(/-(480p|720p|768p|1080p|1k|2k|4k|8k)$/i, "");
       const next: MediaModelDraft = {
         ...lead,
-        id: idBase ? `${idBase}-${resolution}` : "",
+        id: idBase ? `${idBase}-${nanoBananaMode(lead) ? resolution.toLowerCase() : resolution}` : "",
         name: tierName(familyNameOf(lead), { ...lead, resolutions: [resolution] }),
         resolutions: [resolution],
         costCredits: "0",
@@ -1991,13 +2040,7 @@ export function MediaModelsPage() {
       ? TOKON_SEEDANCE_PRESETS[family as keyof typeof TOKON_SEEDANCE_PRESETS] : undefined;
     const tokon26 = tokonPreset && tokonSeedance26Preset(tokonPreset.upstreamModel);
     const familyName = tokonPreset ? tokonPreset.name : family === "wan" ? "Wan 3.0 / Prime" : family === "magi" ? "MAGI-2" : family === "minimax" ? "MiniMax H3" : family === "seedance25flash" ? "Seedance 2.5 Flash" : family === "seedance25" ? "Seedance 2.5" : family === "seedance25ext" ? "Seedance 2.5 Ext" : family === "kling" ? "Kling 4.0" : "Seedance 2.0";
-    const toapisProvider = providers.find((provider) => {
-      try {
-        return provider.enabled && ["toapis.com", "toapis.cn", "api.toapis.com", "api.toapis.cn"].includes(new URL(provider.baseUrl).hostname);
-      } catch {
-        return false;
-      }
-    });
+    const toapisProvider = providers.find(isToapisProvider);
     const providerId = source === "tokon" || source === "tokeneasy"
       ? relayProviderId
       : adapter === "ark" ? preferredProvider() : toapisProvider?.id;
@@ -2332,14 +2375,7 @@ export function MediaModelsPage() {
     toastOk("已加入图片模型与输入/像素分档价格，请确认供应商后保存", "已加入 Seedream 5.5");
   };
 
-  const addGptImageModels = (): void => {
-    const providerId = providers.find((provider) => {
-      try {
-        return provider.enabled && ["toapis.com", "toapis.cn", "api.toapis.com", "api.toapis.cn"].includes(new URL(provider.baseUrl).hostname);
-      } catch {
-        return false;
-      }
-    })?.id;
+  const addToapisImageModels = (series: "GPT Image" | "Nano Banana 3", providerId?: string): void => {
     if (!providerId) {
       toastErr("请先新增 ToAPIs 供应商并填写账号支持的 API 地址与密钥；自定义代理可通过新增模型选择 ToAPIs 适配器。", "缺少供应商");
       return;
@@ -2347,16 +2383,23 @@ export function MediaModelsPage() {
     const existing = new Set(drafts.map((draft) => draft.id.trim() || draft.upstreamModel.trim()));
     const additions: MediaModelDraft[] = [];
     const touched: string[] = [];
-    for (const preset of TOAPIS_GPT_IMAGE_PRESETS) {
-      const existingFamily = drafts.find((draft) => isToapisGptImage(draft) && draft.providerId === providerId && draft.upstreamModel.trim() === preset.upstreamModel);
+    const presets = series === "Nano Banana 3"
+      ? NANO_BANANA_MODES.map((mode) => ({ ...mode, upstreamModel: NANO_BANANA_3, name: `Nano Banana 3 ${mode.label}` }))
+      : TOAPIS_GPT_IMAGE_PRESETS.map((preset) => ({ ...preset, imageTask: undefined, resolutions: TOAPIS_IMAGE_RESOLUTIONS }));
+    for (const preset of presets) {
+      const family = drafts.filter((draft) => draft.kind === "image" && draft.adapter === "toapis" &&
+        draft.providerId === providerId && draft.upstreamModel.trim() === preset.upstreamModel && draft.imageTask === preset.imageTask);
+      const existingFamily = family[0];
       const familyId = existingFamily?.familyId ?? nextFamilyId();
+      const name = existingFamily ? familyNameOf(existingFamily) : preset.name;
+      const taskSuffix = preset.imageTask ? "-" + preset.imageTask.replace("_", "-") : "";
       const before = additions.length;
-      for (const resolution of TOAPIS_IMAGE_RESOLUTIONS) {
-        const id = `toapis-${preset.upstreamModel}-${resolution.toLowerCase()}`;
-        if (existing.has(id)) continue;
+      for (const resolution of preset.resolutions) {
+        const id = `toapis-${preset.upstreamModel}${taskSuffix}-${resolution.toLowerCase()}`;
+        if (existing.has(id) || family.some((draft) => draft.resolutions.includes(resolution))) continue;
         additions.push({
-          familyId, id, name: `${preset.name} ${resolution}`, kind: "image",
-          providerId, upstreamModel: preset.upstreamModel, adapter: "toapis",
+          familyId, id, name: `${name} ${resolution}`, kind: "image",
+          providerId, upstreamModel: preset.upstreamModel, adapter: "toapis", imageTask: preset.imageTask,
           resolutions: [resolution], minDuration: String(DEFAULT_MIN_DURATION),
           maxDuration: String(DEFAULT_MAX_DURATION), costCredits: "0", generateAudio: false,
           billingUnit: "second" as const, tokenCostCredits: "0", tokenPriceCredits: "0",
@@ -2367,7 +2410,7 @@ export function MediaModelsPage() {
       if (additions.length > before) touched.push(familyId);
     }
     if (!additions.length) {
-      toastErr("GPT Image 条目都已在目录中，请直接编辑现有档位", "无需重复添加");
+      toastErr(`${series} 条目都已在目录中，请直接编辑现有档位`, "无需重复添加");
       return;
     }
     setDrafts((previous) => [...previous, ...additions]);
@@ -2375,7 +2418,7 @@ export function MediaModelsPage() {
     setError("");
     revealFamilies(touched, true);
     setPresetsOpen(false);
-    toastOk(`已加入 ${additions.length} 个图片档位，请确认供应商地址并填写每张成本和售价`, "已加入 ToAPIs GPT Image");
+    toastOk(`已加入 ${additions.length} 个图片档位，请确认供应商地址并填写每张成本和售价`, `已加入 ToAPIs ${series}`);
   };
 
   // 平台模型 ID 默认跟随上游模型；用户手动改过 ID 后不再覆盖。
@@ -2390,6 +2433,7 @@ export function MediaModelsPage() {
         return {
           ...draft,
           upstreamModel: value,
+          ...(value.trim() !== NANO_BANANA_3 ? { imageTask: undefined } : {}),
           ...(tokon26 ? { minDuration: String(tokon26.minDuration), maxDuration: String(tokon26.maxDuration), legacyDurations: undefined } : {}),
           supportedAspectRatios: undefined,
           ...(mirrorID ? { id: value } : {}),
@@ -2499,6 +2543,7 @@ export function MediaModelsPage() {
 
   const videoCount = useMemo(() => drafts.filter((draft) => draft.kind === "video").length, [drafts]);
   const imageCount = drafts.length - videoCount;
+  const upstreamCount = useMemo(() => new Set(drafts.map((draft) => familyKey({ ...draft, imageTask: undefined }))).size, [drafts]);
   const families = useMemo(() => groupFamilies(drafts), [drafts]);
   const providerOptions = useMemo(() => [
     { value: "", label: "选择供应商…" },
@@ -2574,6 +2619,9 @@ export function MediaModelsPage() {
   ].join(" · ");
 
   const tokonFlashProvider = providers.find(isTokonSeedanceFlashProvider);
+  const toapisProviders = providers.filter(isToapisProvider);
+  const bananaBound = new Set(drafts.filter(nanoBananaMode).map((draft) => draft.providerId));
+  const bananaProviders = toapisProviders.filter((provider) => !bananaBound.size || bananaBound.has(provider.id));
   const tokonProviders = providers.filter(isTokonSeedanceProvider);
   const tokeneasyProviders = providers.filter((provider) => {
     try {
@@ -2673,8 +2721,14 @@ export function MediaModelsPage() {
     {
       label: "ToAPIs GPT Image",
       title: "加入 GPT Image 2 / 2.5 Flare / Sunburst 三款九档，请确认供应商地址并填写每张价格",
-      run: addGptImageModels,
+      run: () => addToapisImageModels("GPT Image", toapisProviders[0]?.id),
     },
+    ...(bananaProviders.length ? bananaProviders : [undefined]).map((provider) => ({
+      key: `nano-banana-3-${provider?.id}`,
+      label: bananaProviders.length > 1 ? `ToAPIs Nano Banana 3 · ${provider?.name}` : "ToAPIs Nano Banana 3",
+      title: "加入生成与编辑、位图分层、分层 SVG 和批量超分四种模式，共 13 个独立计价档位",
+      run: () => addToapisImageModels("Nano Banana 3", provider?.id),
+    })),
     {
       label: "Seedream 图像",
       title: "加入 Seedream 5.0 Pro / Flash / Lite / 4.5 / 4.0 图片模型",
@@ -2698,7 +2752,7 @@ export function MediaModelsPage() {
         <span className="readout">
           {loading
             ? "加载中…"
-            : `${families.length} 个上游模型 · ${videoCount} 视频档位 · ${imageCount} 图片`}
+            : `${upstreamCount} 个上游模型 · ${videoCount} 视频档位 · ${imageCount} 图片档位`}
         </span>
       </header>
 
@@ -2739,7 +2793,7 @@ export function MediaModelsPage() {
         hidden={section !== "models"}
       >
         <Notice k="计费口径">
-          一个上游模型一张卡：分辨率价格条目在卡内维护，镜头时长按模型能力配置（Seedance 2.0 为 4–15 秒，Seedance 2.5 和 2.6 为 4–30 秒），共享配置只填一次。保存后仍按每个分辨率条目下发一条模型；视频按模型计费单位（按秒、按次或按 Token）结算，图片按张计价，1 credit = ¥1。Token 模型以供应商返回的实际 usage 结算；按次模型默认固定售价，配置时长分档后按实际输出时长命中分档。
+          同一模型的不同图片任务分卡配置，每个分辨率档位独立定价。图片按张计价，1 credit = ¥1。视频按秒、按次或按 Token 结算。Token 模型按供应商返回的实际用量结算，按次模型默认固定售价，设置时长分档后按实际输出时长选档。镜头时长取决于模型，Seedance 2.0 支持 4–15 秒，Seedance 2.5 和 2.6 支持 4–30 秒。
         </Notice>
         {!loading && providers.length === 0 ? (
           <Notice
@@ -2766,7 +2820,7 @@ export function MediaModelsPage() {
                 aria-controls="media-presets"
                 onClick={() => setPresetsOpen((previous) => !previous)}
                 disabled={loading || busy}
-                title="按供应商预设批量补齐已接入的 Seedance / MiniMax / GPT Image / Seedream 档位"
+                title="按供应商预设批量补齐图片和视频模型的分辨率档位"
               >
                 {presetsOpen ? "收起预设" : "从预设添加"}
               </button>
@@ -2882,7 +2936,7 @@ export function MediaModelsPage() {
                 <p>
                   添加后，客户端媒体创作页才会出现对应的视频或图片模型。
                   <br />
-                  一个上游模型一张卡，分辨率档位在卡内维护价格。
+                  按模型和任务分别配置，在卡片内设置各分辨率档位的价格。
                 </p>
                 <button className="btn" type="button" onClick={addModel}>
                   新增第一个模型
@@ -3134,6 +3188,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
   const isVideo = lead.kind === "video";
   const hasTiers = hasResolutionTiers(lead);
   const isToapis = lead.adapter === "toapis";
+  const banana = nanoBananaMode(lead);
   const isTokeneasy = lead.adapter === "tokeneasy";
   const tokonFlash = isTokonSeedance25Flash(lead.upstreamModel);
   const tokon26 = tokonSeedance26Preset(lead.upstreamModel);
@@ -3374,6 +3429,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
             options={tokonHappyWan ? ADAPTER_OPTIONS : ADAPTER_OPTIONS.filter((option) => option.value !== "tokon-happywan")}
             onChange={(adapter) => onUpdateFamily(indexes, {
               adapter,
+              ...(adapter !== "toapis" ? { imageTask: undefined } : {}),
               supportedAspectRatios: undefined,
               ...(adapter === "toapis" && lead.videoReference ? {
                 videoReference: {
@@ -3424,6 +3480,21 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
             )
           ) : null}
         </div>
+        {banana ? (
+          <label className="field">
+            <span className="field-label">图片任务</span>
+            <Select
+              ariaLabel={`模型 ${name} 图片任务`}
+              value={banana.imageTask ?? "generate"}
+              disabled={busy}
+              onChange={(value) => {
+                const mode = NANO_BANANA_MODES.find((item) => (item.imageTask ?? "generate") === value);
+                if (mode) onUpdateFamily(indexes, { imageTask: mode.imageTask, supportedAspectRatios: undefined });
+              }}
+              options={NANO_BANANA_MODES.map((mode) => ({ value: mode.imageTask ?? "generate", label: mode.label }))}
+            />
+          </label>
+        ) : null}
         <label className="field">
           <span className="field-label">价格版本</span>
           <input
@@ -3484,6 +3555,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
         ) : null}
       </div>
 
+      {banana ? <p className="readout">{banana.detail}</p> : null}
       {minimax ? <Notice k="首尾帧画幅">
         首尾帧按输入图片自适应，画布所选固定比例可能被上游忽略；制作单仍按固定画幅合成。
         {lead.generateAudio ? <p>当前配置开启了不支持的音频开关，请在 JSON 中修正后保存。</p> : null}
@@ -3617,7 +3689,7 @@ const MediaFamilyCard = memo(function MediaFamilyCard({
                     />
                   </td>
                   <td>
-                    {tokonSeedream ? <span className="readout">按图</span> : <Select
+                    {tokonSeedream || banana ? <span className="readout">按图</span> : <Select
                       ariaLabel={`模型 ${name} ${label} 计费单位`}
                       value={billingUnit}
                       disabled={busy}

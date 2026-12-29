@@ -22,6 +22,7 @@ import {
   reconciliationOptionsForStage,
   reconciliationValueLabel,
   reconciliationValuePlaceholder,
+  requiresImageTaskResult,
   requiresImageUsageEvidence,
   type MediaReconciliationProject,
   type ReconciliationOutcome,
@@ -29,6 +30,7 @@ import {
 import { formatShanghaiTime } from "../time.js";
 
 interface PendingShot {
+  imageTaskId?: string;
   audioRequestId?: string;
   audioDurationMs?: number;
   resultUrl?: string;
@@ -125,10 +127,13 @@ function ReconcileDrawer({
   const tokonHappyWanUsage = usesTokonHappyWanVideoUsage(row.project);
   const stage = row.shot.usagePending || ((usesOutputSeconds || tokonHappyWanUsage) && row.shot.error === "provider_usage_missing") ? "video_usage" : row.shot.stage;
   const needsImageUsage = stage === "image" && requiresImageUsageEvidence(row.project);
+  const needsImageTask = stage === "image" && requiresImageTaskResult(row.project);
+  const lockedTask = needsImageTask ? row.shot.imageTaskId : undefined;
   const [outcome, setOutcome] = useState<ReconciliationOutcome | "">(() =>
     needsImageUsage ? "" : defaultReconciliationOutcome(stage, asyncImage),
   );
-  const [value, setValue] = useState("");
+  const [enteredValue, setValue] = useState("");
+  const value = lockedTask || enteredValue;
   const [enteredUsage, setUsage] = useState("");
   const [enteredInputMilliseconds, setInputMilliseconds] = useState("");
   const [reason, setReason] = useState("");
@@ -147,7 +152,13 @@ function ReconcileDrawer({
   const canReuseAudioUrl = acceptedAudio && Boolean(shot.resultUrl?.trim());
   const itemLabel = stage === "audio" ? "Seed Audio" : narration ? "全片独白" : `镜头 ${row.index + 1}`;
   const stageOptions = reconciliationOptionsForStage(stage, asyncImage);
-  const outcomeOptions = acceptedAudio ? stageOptions.filter(({ value }) => value === "audio_result") : needsImageUsage ? stageOptions.filter(({ value }) => value === "not_accepted") : stageOptions;
+  const outcomeOptions = stageOptions.filter(({ value }) => {
+    if (acceptedAudio) return value === "audio_result";
+    if (needsImageUsage) return value === "not_accepted";
+    // 多图任务按实际输出数结算。补录一条 URL 会丢掉其余输出，已有任务号也不能再按未受理关闭。
+    if (needsImageTask) return value === "image_task" || !lockedTask && value === "not_accepted";
+    return true;
+  });
   const stageSupported = outcomeOptions.length > 0;
 
   useEffect(() => {
@@ -268,6 +279,12 @@ function ReconcileDrawer({
                 按 usage.duration_ms 结算，请勿使用目标时长或成品时长。
               </Notice>
             ) : null}
+            {needsImageTask ? (
+              <Notice k="Nano Banana 3">
+                {lockedTask ? "已记录任务号，核实后将继续查询原任务。" : "如供应商已受理，请补录原任务号。"}
+                平台会读取全部结果并按实际交付张数结算。
+              </Notice>
+            ) : null}
             {needsImageUsage ? (
               <Notice k="Tokon 图片用量">
                 结算需要供应商确认的输入张数、输出张数和逐张尺寸。仅在确认上游未受理时使用此处的零扣关闭。
@@ -353,7 +370,8 @@ function ReconcileDrawer({
                   autoFocus
                   value={value}
                   placeholder={reconciliationValuePlaceholder(outcome)}
-                  onChange={(event) => setValue(event.target.value)}
+                  readOnly={Boolean(lockedTask)}
+                  onChange={lockedTask ? undefined : (event) => setValue(event.target.value)}
                 />
               </label>
             ) : null}

@@ -1018,6 +1018,87 @@ test("GPT image preset adds nine unpriced independent image tiers without replac
   assert.deepEqual(JSON.parse(json).map((item) => item.resolutions), images.map((item) => item.resolutions));
 });
 
+const bananaModel = "gemini-nano-banana-3";
+const bananaProvider = { id: "toapis", name: "ToAPIs", baseUrl: "https://api.toapis.cn/v1", enabled: true };
+
+test("Nano Banana 3 preset keeps four tasks and thirteen independently priced tiers through save and reload", async () => {
+  const f = await mountModels([model, gptImageModel()], [provider, bananaProvider]);
+  let tree = clickPreset(f, "ToAPIs Nano Banana 3");
+  tree = clickPreset(f, "ToAPIs Nano Banana 3", tree);
+  const prices = nodes(tree, (node) => (node.props?.["aria-label"] ?? "").endsWith("售价") && node.props.value === "");
+  assert.equal(prices.length, 13);
+  prices.forEach((price, index) => price.props.onChange({ target: { value: String((index + 1) / 10) } }));
+  tree = f.render();
+  assert.match(nodeText(tree), /合计按 2 张结算/);
+  assert.match(nodeText(tree), /按 4 张估价/);
+  nodes(tree, (node) => node.type === "button" && nodeText(node) === "保存配置")[0].props.onClick();
+  await f.settle();
+  const saved = JSON.parse(f.calls.find((call) => call.options).options.body);
+  assert.equal(saved.length, 15);
+  assert.deepEqual(saved.slice(0, 2).map(({ id }) => id), [model.id, gptImageModel().id]);
+  const images = saved.slice(2);
+  assert.equal(new Set(images.map(({ id }) => id)).size, 13);
+  assert.equal(new Set(images.map(({ priceMicro }) => priceMicro)).size, 13);
+  assert.ok(images.every((item) => item.upstreamModel === bananaModel && item.kind === "image" && item.adapter === "toapis" &&
+    item.providerId === bananaProvider.id && !item.generateAudio && item.resolutions.length === 1 && !item.billingUnit));
+  const expected = {
+    generate: ["1K", "2K", "4K", "8K"], layer: ["1K", "2K", "4K", "8K"],
+    svg_layering: ["1K", "2K"], upscale: ["2K", "4K", "8K"],
+  };
+  for (const [task, resolutions] of Object.entries(expected)) {
+    const subset = images.filter((item) => (item.imageTask ?? "generate") === task);
+    assert.deepEqual(subset.flatMap((item) => item.resolutions), resolutions);
+  }
+  assert.ok(images.slice(0, 4).every((item) => !("imageTask" in item)));
+  const imported = output.assignFamilyIds(output.draftsFromJson(JSON.stringify(images)));
+  assert.equal(output.groupFamilies(imported).length, 4);
+  assert.deepEqual(JSON.parse(JSON.stringify(imported.map(output.toApiModel))), images);
+  const reloaded = await mountModels(images, [bananaProvider]);
+  let loaded = reloaded.render();
+  assert.equal(nodes(loaded, (node) => node.type === "article").length, 4);
+  nodes(loaded, (node) => node.type === "button" && nodeText(node) === "全部展开")[0].props.onClick();
+  loaded = reloaded.render();
+  const modes = nodes(loaded, (node) => node.type === "Select" && (node.props.ariaLabel ?? "").endsWith("图片任务"));
+  assert.deepEqual(modes.map((node) => node.props.value), Object.keys(expected));
+  const tiers = nodes(loaded, (node) => node.type === "Select" && (node.props.ariaLabel ?? "").endsWith("档分辨率"));
+  assert.equal(tiers.length, 13);
+  for (const [index, tier] of tiers.entries()) {
+    assert.deepEqual(Array.from(tier.props.options, ({ value }) => value), expected[images[index].imageTask ?? "generate"]);
+  }
+});
+
+test("Nano Banana 3 validates mode-specific resolutions, supplier and duplicate tiers before saving", () => {
+  const draft = output.toDraft(gptImageModel(bananaModel));
+  for (const patch of [
+    { imageTask: "svg_layering", resolutions: ["4K"] }, { imageTask: "upscale", resolutions: ["1K"] },
+    { imageTask: "invalid" }, { imageTask: "layer", upstreamModel: "gpt-image-2" },
+    { adapter: "ark" }, { kind: "video" }, { resolutions: ["3K"] }, { resolutions: ["1K", "2K"] },
+    { generateAudio: true }, { upstreamModel: bananaModel + "-official" },
+  ]) {
+    assert.ok(output.validateDrafts([{ ...draft, ...patch }], [provider]), JSON.stringify(patch));
+  }
+  const duplicate = { ...draft, id: "another-alias" };
+  assert.match(output.validateDrafts([draft, duplicate], [provider]), /档位重复/);
+  assert.throws(() => output.draftsFromJson(JSON.stringify([{ ...gptImageModel(bananaModel), imageTask: "unknown" }])), /imageTask/);
+});
+
+test("Nano Banana 3 fills missing resolutions only in the bound channel and preserves renamed SKUs", async () => {
+  const second = { ...bananaProvider, id: "second", name: "第二渠道" };
+  const fresh = await mountModels([], [bananaProvider, second]);
+  let tree = clickPreset(fresh, "ToAPIs Nano Banana 3 · 第二渠道");
+  const channels = nodes(tree, (node) => node.type === "Select" && (node.props.ariaLabel ?? "").endsWith("上游供应商"));
+  assert.equal(channels.length, 4);
+  assert.ok(channels.every((item) => item.props.value === second.id));
+  const custom = { ...gptImageModel(bananaModel), id: "custom-layer-1k", name: "自定义分层 1K", providerId: second.id, imageTask: "layer" };
+  const partial = await mountModels([custom], [bananaProvider, second]);
+  tree = clickPreset(partial, "ToAPIs Nano Banana 3");
+  assert.equal(nodes(tree, (node) => node.type === "article").length, 4);
+  assert.equal(nodes(tree, (node) => (node.props?.["aria-label"] ?? "").endsWith("售价") && node.props.value === "").length, 12);
+  assert.equal(nodes(tree, (node) => node.props?.["aria-label"] === "模型 自定义分层 1K 平台模型 ID")[0].props.value, custom.id);
+  const blocked = await mountModels([], [provider, { ...bananaProvider, enabled: false }]);
+  assert.equal(nodes(clickPreset(blocked, "ToAPIs Nano Banana 3"), (node) => node.type === "article").length, 0);
+});
+
 test("GPT image card supports resolution preview and adding tiers with stable SKU ids", async () => {
   const f = await mountModels([gptImageModel()]);
   let tree = f.render();

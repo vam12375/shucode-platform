@@ -46,6 +46,7 @@ const ASYNC_IMAGE_OPTIONS: SelectOption[] = [
   ...OUTCOME_OPTIONS.image,
 ];
 const ASYNC_IMAGE_MODELS = new Set([
+  "gemini-nano-banana-3",
   "gpt-image-2",
   "gpt-image-2.5-flare",
   "gpt-image-2.5-sunburst",
@@ -94,23 +95,27 @@ export function usesTokonHappyWanVideoUsage(project: MediaReconciliationProject)
   return frozenVideoModel(project)?.adapter === "tokon-happywan";
 }
 
-export function hasAsyncImageReconciliation(
-  project: MediaReconciliationProject,
-): boolean {
+function frozenImageModel(project: MediaReconciliationProject) {
   // 恢复能力必须来自本次已冻结的 SKU，不能随当前模型目录变化或误用另一个图片型号。
   const request = project.canvas ?? project.agentGeneration;
   const modelID = request
     ? request.kind === "image" ? request.modelId : undefined
     : project.brief?.imageModel;
-  if (!modelID) return false;
-  const model = project.models?.find((item) => item.id === modelID);
-  return model?.kind === "image" && model.adapter === "toapis" && ASYNC_IMAGE_MODELS.has(model.upstreamModel);
+  return modelID ? project.models?.find((item) => item.id === modelID && item.kind === "image") : undefined;
+}
+
+export function hasAsyncImageReconciliation(project: MediaReconciliationProject): boolean {
+  const model = frozenImageModel(project);
+  return model?.adapter === "toapis" && ASYNC_IMAGE_MODELS.has(model.upstreamModel);
+}
+
+export function requiresImageTaskResult(project: MediaReconciliationProject): boolean {
+  const model = frozenImageModel(project);
+  return model?.adapter === "toapis" && model.upstreamModel === "gemini-nano-banana-3";
 }
 
 export function requiresImageUsageEvidence(project: MediaReconciliationProject): boolean {
-  const request = project.canvas ?? project.agentGeneration;
-  const modelID = request ? request.kind === "image" ? request.modelId : undefined : project.brief?.imageModel;
-  return Boolean(modelID && project.models?.some((model) => model.id === modelID && model.kind === "image" && model.tokonSeedream));
+  return Boolean(frozenImageModel(project)?.tokonSeedream);
 }
 
 export function reconciliationOutcomesForStage(
