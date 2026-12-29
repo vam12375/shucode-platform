@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -270,8 +271,12 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 		canvasVersion := c.GetHeader("X-Mendao-Canvas-Version")
 		happyWanCompatible := canvasVersion == "3"
 		audioOnlyCompatible := happyWanCompatible || canvasVersion == "2"
+		bananaCompatible := c.Query("nanoBanana3") == "1"
 		allowed := []media.Model{}
 		for _, model := range models {
+			if !bananaCompatible && model.ImageTask != "" {
+				continue
+			}
 			if store.TeamModelAllowed(policy, model.ID) && (happyWanCompatible || !model.IsTokonHappyWan()) {
 				allowed = append(allowed, model)
 			}
@@ -315,6 +320,9 @@ func registerMediaRoutes(router *gin.Engine, deps *Deps) {
 			if p.Canvas != nil {
 				// 旧客户端会因一条纯音频任务拒绝整个概览，已声明新版画布契约的客户端可读取完整历史。
 				canvas := p.Canvas
+				if !bananaCompatible && !legacyBananaCanvas(p) {
+					continue
+				}
 				if !audioOnlyCompatible && len(canvas.AudioAssetIDs) > 0 && len(canvas.AssetIDs)+len(canvas.VideoReferences) == 0 {
 					continue
 				}
@@ -720,6 +728,9 @@ func publicMediaModels(models []media.Model) []gin.H {
 		if m.TokenPriceMicroPerMillion > 0 {
 			model["tokenPriceMicroPerMillion"] = m.TokenPriceMicroPerMillion
 		}
+		if task := m.NanoBananaTask(); task != "" {
+			model["nanoBananaTask"] = task
+		}
 		if capability := media.ImageCapabilitiesFor(m); capability != nil {
 			model["imageCapabilities"] = capability
 		}
@@ -774,4 +785,15 @@ func publicMediaModels(models []media.Model) []gin.H {
 		out = append(out, model)
 	}
 	return out
+}
+
+var legacyBananaRatios = []string{"1:1", "auto", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"}
+
+func legacyBananaCanvas(p media.Project) bool {
+	c := p.Canvas
+	m, err := media.FindModel(p.Models, c.ModelID, "image")
+	if err != nil || m.NanoBananaTask() == "" {
+		return true
+	}
+	return m.ImageTask == "" && c.ImageOptions == nil && len(c.AssetIDs) <= 10 && slices.Contains(legacyBananaRatios, c.AspectRatio)
 }

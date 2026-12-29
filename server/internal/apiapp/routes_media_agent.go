@@ -284,6 +284,11 @@ func agentGenerationProjection(ctx context.Context, service *media.Service, proj
 		for _, shot := range project.Shots {
 			if shot.Status == "succeeded" && shot.OutputAssetID != "" {
 				sources = append(sources, shot.OutputAssetID)
+				for _, output := range shot.ImageOutputs {
+					if output.AssetID != "" && output.AssetID != shot.OutputAssetID {
+						sources = append(sources, output.AssetID)
+					}
+				}
 			}
 		}
 	} else if project.Status == "completed" && project.OutputAssetID != "" {

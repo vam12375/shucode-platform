@@ -20,6 +20,9 @@ func ModelAspectRatios(m Model) []string {
 		return []string{"auto", "16:9", "9:16", "1:1", "4:3", "3:4"}
 	}
 	if m.Kind == "image" {
+		if nanoBanana3(m) && m.ImageTask == "upscale" {
+			return []string{"auto"}
+		}
 		if m.Adapter == "toapis" && toapisImageModelSupported(m.UpstreamModel) {
 			return toapisImageRatios(m.UpstreamModel)
 		}
@@ -128,6 +131,17 @@ func imageTiers(m Model) []string {
 	switch {
 	case pricedSeedreamImage(m):
 		return []string{"1K", "1.5K", "2K"}
+	case nanoBanana3(m):
+		switch m.ImageTask {
+		case "", "layer":
+			return []string{"1K", "2K", "4K", "8K"}
+		case "svg_layering":
+			return []string{"1K", "2K"}
+		case "upscale":
+			return []string{"2K", "4K", "8K"}
+		default:
+			return nil
+		}
 	case m.Adapter == "toapis" && toapisImageModelSupported(m.UpstreamModel):
 		return []string{"1K", "2K", "4K"}
 	case strings.Contains(m.UpstreamModel, "seedream-5-0-pro"):
@@ -169,6 +183,9 @@ func ImageResolutions(m Model) []string {
 }
 
 func MaxReferenceImages(m Model) int {
+	if nanoBanana3(m) {
+		return 14
+	}
 	if pricedSeedreamImage(m) {
 		return 10
 	}

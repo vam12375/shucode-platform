@@ -55,6 +55,9 @@ func (s *Service) ValidateAgentGeneration(ctx context.Context, team string, requ
 	if err != nil {
 		return Model{}, 0, err
 	}
+	if model.ImageTask != "" || nanoBanana3(model) && request.Count != 1 {
+		return Model{}, 0, ErrInvalid
+	}
 	if request.Resolution == "" || request.AspectRatio == "" || !slices.Contains(ModelAspectRatios(model), request.AspectRatio) {
 		return Model{}, 0, ErrInvalid
 	}
@@ -85,6 +88,11 @@ func (s *Service) ValidateAgentGeneration(ctx context.Context, team string, requ
 		index := slices.IndexFunc(assets, func(asset Asset) bool { return asset.ID == id && asset.Kind == "image" && !asset.Internal })
 		if index < 0 {
 			return Model{}, 0, ErrInvalid
+		}
+		if nanoBanana3(model) {
+			if err := s.validateBananaReference(ctx, team, model, assets[index]); err != nil {
+				return Model{}, 0, err
+			}
 		}
 		if model.TokonSeedream {
 			if err := s.validateSeedream55Asset(ctx, assets[index], team, false); err != nil {

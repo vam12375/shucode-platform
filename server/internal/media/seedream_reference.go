@@ -44,7 +44,7 @@ func seedreamImageExtension(mime string) string {
 // 旧实现把无后缀的大原件直接交给模型拉取。按快照顺序在准入前准备好引用，避免上游下载时再等转码。
 func (s *Service) imageReferenceURLs(ctx context.Context, team string, m Model, ids []string, layers bool) ([]string, error) {
 	refs := make([]string, len(ids))
-	if !pricedSeedreamImage(m) || len(ids) == 0 {
+	if !pricedSeedreamImage(m) && !nanoBanana3(m) || len(ids) == 0 {
 		for i, id := range ids {
 			refs[i] = s.Blobs.URL(team, id)
 		}
@@ -58,6 +58,13 @@ func (s *Service) imageReferenceURLs(ctx context.Context, team string, m Model, 
 		index := slices.IndexFunc(assets, func(a Asset) bool { return a.ID == id })
 		if index < 0 {
 			return nil, ErrAssetNotFound
+		}
+		if nanoBanana3(m) {
+			if err := s.validateBananaReference(ctx, team, m, assets[index]); err != nil {
+				return nil, err
+			}
+			refs[i] = s.Blobs.signedSeedreamReference(team, assets[index], "original"+seedreamImageExtension(assets[index].Mime), time.Now())
+			continue
 		}
 		refs[i], err = s.Blobs.PrepareSeedreamReference(ctx, team, assets[index], layers)
 		if err != nil {

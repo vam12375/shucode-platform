@@ -165,8 +165,15 @@ func (b Blobs) downloadWithID(ctx context.Context, team, id, rawURL, kind string
 	mime := http.DetectContentType(head)
 	limit := int64(MaxVideo)
 	name := "generated.mp4"
-	if kind == "image" {
+	if kind == "svg" {
 		limit = MaxUpload
+		name = "generated.svg"
+	} else if kind == "image" || kind == "raster" {
+		limit = MaxUpload
+		// 8K 无损图可能超过参考图上传上限；只提高此类上游结果的落盘上限。
+		if kind == "raster" {
+			limit = 256 << 20
+		}
 		switch mime {
 		case "image/png":
 			name = "generated.png"

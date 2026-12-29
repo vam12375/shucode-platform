@@ -57,7 +57,12 @@ func setSignedMediaHeaders(c *gin.Context, mime, etag, expires string) bool {
 	c.Header("Cache-Control", fmt.Sprintf("public, max-age=%d, s-maxage=%d, must-revalidate", ttl, ttl))
 	c.Header("ETag", strconv.Quote(etag))
 	c.Header("Cross-Origin-Resource-Policy", "cross-origin")
-	c.Header("Content-Disposition", "inline")
+	if mime == "image/svg+xml" {
+		c.Header("Content-Disposition", `attachment; filename="generated.svg"`)
+		c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+	} else {
+		c.Header("Content-Disposition", "inline")
+	}
 	c.Header("Content-Type", mime)
 	c.Header("X-Content-Type-Options", "nosniff")
 	return true

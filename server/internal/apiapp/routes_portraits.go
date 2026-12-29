@@ -10,6 +10,12 @@ func publicVideoModelsWithPortraits(c *gin.Context, s *media.Service, team strin
 	result := publicMediaModels(models)
 	supported := s.PortraitModelIDs(c.Request.Context(), team, models)
 	for i, m := range models {
+		if m.NanoBananaTask() == "generate" && c.Query("nanoBanana3") != "1" {
+			// 老版本对所有模型做整表校验，扩展比例和引用上限仅向声明支持的画布下发。
+			result[i]["maxReferenceImages"] = 10
+			result[i]["aspectRatios"] = legacyBananaRatios
+			delete(result[i], "nanoBananaTask")
+		}
 		if supported[m.ID] {
 			result[i]["privatePortraits"] = true
 		}

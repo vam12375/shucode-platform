@@ -73,6 +73,13 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 		}
 		switch r.Outcome {
 		case "not_accepted":
+			if shot.Stage == "image" && shot.ImageTaskID != "" {
+				for _, frozen := range p.Models {
+					if nanoBanana3(frozen) {
+						return ErrConflict
+					}
+				}
+			}
 			// 即便同步回执缺少请求 ID，已返回的原件或计量也不能按未受理零扣关闭。
 			if shot.Stage == "audio" && (shot.AudioRequestID != "" || shot.AudioDurationMS > 0 || shot.ResultURL != "") {
 				return ErrConflict
@@ -135,7 +142,7 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 				modelID = directRequest.ModelID
 			}
 			model, modelErr := FindModel(p.Models, modelID, "image")
-			if shot.Stage != "image" || modelErr != nil || model.Adapter != "toapis" || validateToAPIsImageModel(model) != nil || providerTaskID(r.Value) == "" {
+			if shot.Stage != "image" || modelErr != nil || nanoBanana3(model) && shot.ImageTaskID != "" && shot.ImageTaskID != r.Value || model.Adapter != "toapis" || validateToAPIsImageModel(model) != nil || providerTaskID(r.Value) == "" {
 				return ErrInvalid
 			}
 		case "image_result":
@@ -145,7 +152,7 @@ func (s *Service) Reconcile(ctx context.Context, team, id string, r Reconciliati
 			}
 			imageModel, imageErr := FindModel(p.Models, imageModelID, "image")
 			// 只补 URL 无法恢复中转计量，且会让已受理请求反复进入核对。
-			if shot.Stage != "image" || !ValidURL(r.Value) || imageErr == nil && imageModel.TokonSeedream {
+			if shot.Stage != "image" || !ValidURL(r.Value) || imageErr == nil && (imageModel.TokonSeedream || nanoBanana3(imageModel)) {
 				return ErrInvalid
 			}
 		default:

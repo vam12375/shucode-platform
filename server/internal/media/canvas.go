@@ -83,14 +83,18 @@ func (s *Service) CreateCanvas(ctx context.Context, team, user, device, id strin
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(r.Prompt) == "" && !(seedream55Model(m) && r.ImageOptions != nil && r.ImageOptions.LayerDecomposition) || canvasPromptLength(r.Prompt) > maxCanvasPromptChars || r.Count < 1 || r.Count > 4 || r.BoardID == "" || len(r.BoardID) > 200 || r.NodeID == "" || len(r.NodeID) > 200 || r.WorkspacePath == "" || len(r.WorkspacePath) > 4096 || len(r.WorkspaceIdentity) > 4096 || len(r.RemoteSessionID) > 200 {
+	// 超分必须没有提示词，图生 SVG 允许省略。具体约束由型号校验统一执行。
+	optionalPrompt := nanoBanana3(m) || seedream55Model(m) && r.ImageOptions != nil && r.ImageOptions.LayerDecomposition
+	if strings.TrimSpace(r.Prompt) == "" && !optionalPrompt || canvasPromptLength(r.Prompt) > maxCanvasPromptChars || r.Count < 1 || r.Count > 4 || r.BoardID == "" || len(r.BoardID) > 200 || r.NodeID == "" || len(r.NodeID) > 200 || r.WorkspacePath == "" || len(r.WorkspacePath) > 4096 || len(r.WorkspaceIdentity) > 4096 || len(r.RemoteSessionID) > 200 {
 		return nil, ErrInvalid
 	}
 	if err := validateCanvasOptions(m, r); err != nil {
 		return nil, err
 	}
-	if err := validateSeedream55Input(m, r, len(r.AssetIDs)); err != nil {
-		return nil, err
+	if !nanoBanana3(m) {
+		if err := validateSeedream55Input(m, r, len(r.AssetIDs)); err != nil {
+			return nil, err
+		}
 	}
 	if m.Adapter == "toapis" && r.ReferenceMode != "multimodal" {
 		if r.Kind == "image" {
@@ -160,6 +164,11 @@ func (s *Service) CreateCanvas(ctx context.Context, team, user, device, id strin
 		if index < 0 {
 			return nil, ErrInvalid
 		}
+		if nanoBanana3(m) {
+			if err := s.validateBananaReference(ctx, team, m, assets[index]); err != nil {
+				return nil, err
+			}
+		}
 		if pricedSeedreamImage(m) {
 			if err := s.validateSeedream55Asset(ctx, assets[index], team, r.ImageOptions != nil && r.ImageOptions.LayerDecomposition); err != nil {
 				return nil, err
@@ -173,7 +182,7 @@ func (s *Service) CreateCanvas(ctx context.Context, team, user, device, id strin
 			return nil, err
 		}
 	}
-	unit := m.PriceMicro
+	unit := imageTaskQuote(m, len(r.AssetIDs))
 	if seedream55Model(m) {
 		unit = seedream55Quote(m, r, len(r.AssetIDs))
 	}

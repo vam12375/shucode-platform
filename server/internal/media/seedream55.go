@@ -99,6 +99,9 @@ func (s *Service) validateSeedream55Asset(ctx context.Context, asset Asset, team
 }
 
 type ImageOptions struct {
+	Grounding          string `json:"grounding,omitempty"`
+	ThinkingLevel      string `json:"thinkingLevel,omitempty"`
+	MediaResolution    string `json:"mediaResolution,omitempty"`
 	Size               string `json:"size,omitempty"`
 	Background         string `json:"background,omitempty"`
 	OutputFormat       string `json:"outputFormat,omitempty"`
@@ -236,6 +239,9 @@ func validateSeedream55Input(m Model, r CanvasRequest, images int) error {
 	o := r.ImageOptions
 	if o == nil {
 		return nil
+	}
+	if o.Grounding != "" || o.ThinkingLevel != "" || o.MediaResolution != "" {
+		return ErrInvalid
 	}
 	if o.OptimizePromptMode != "" && o.OptimizePromptMode != "standard" || len(o.SafetyIdentifier) > 64 {
 		return ErrInvalid
@@ -532,14 +538,21 @@ func seedreamImageCharges(m Model, result ProviderImageSubmission) (int64, int64
 	return price, cost
 }
 
-func (s *Service) saveSeedreamImageOutputs(ctx context.Context, p *Project, index int, shot Shot) error {
+func (s *Service) saveImageOutputs(ctx context.Context, p *Project, index int, shot Shot, m Model) error {
 	for i, output := range shot.ImageOutputs {
 		if output.AssetID != "" {
 			continue
 		}
 		// 每层有稳定落盘身份，租约切换或保存回执失败不会重生成、重下载或重扣同一层。
 		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(shot.ReservationID+":"+strconv.Itoa(i))).String()
-		a, err := s.Blobs.DownloadWithID(ctx, p.TeamID, id, output.ResultURL, "image")
+		kind := "image"
+		if nanoBanana3(m) {
+			kind = "raster"
+			if m.ImageTask == "svg_layering" && i == 0 {
+				kind = "svg"
+			}
+		}
+		a, err := s.Blobs.DownloadWithID(ctx, p.TeamID, id, output.ResultURL, kind)
 		if err != nil {
 			_, e := s.workerUpdate(ctx, p, func(v *Project) { v.Shots[index].Error = "result_download_failed" })
 			return e
@@ -548,27 +561,48 @@ func (s *Service) saveSeedreamImageOutputs(ctx context.Context, p *Project, inde
 		if err != nil {
 			return err
 		}
-		config, _, err := image.DecodeConfig(file)
+		valid := false
+		a.Kind = "image"
+		if kind == "svg" {
+			valid = validSVGDocument(file)
+			a.Mime, a.Name = "image/svg+xml", "generated.svg"
+		} else {
+			cfg, format, decodeErr := image.DecodeConfig(file)
+			valid = decodeErr == nil && cfg.Width == output.Width && cfg.Height == output.Height
+			if kind == "raster" {
+				valid = valid && (format == "png" || format == "jpeg") && (output.OutputFormat == "" || format == output.OutputFormat)
+				output.OutputFormat = format
+				a.Name = "generated." + format
+			}
+		}
 		_ = file.Close()
-		if err != nil || config.Width != output.Width || config.Height != output.Height {
+		if !valid {
 			_, e := s.workerUpdate(ctx, p, func(v *Project) {
 				v.Status, v.Error = "reconciliation_required", "provider_image_size_mismatch"
 				v.Shots[index].Status, v.Shots[index].Error = "reconciliation_required", v.Error
 			})
 			return e
 		}
-		a.Width, a.Height = config.Width, config.Height
+		a.Width, a.Height = output.Width, output.Height
 		if err := s.Repo.AddAsset(ctx, p.TeamID, a); err != nil {
 			return err
 		}
-		_, err = s.workerUpdate(ctx, p, func(v *Project) { v.Shots[index].ImageOutputs[i].AssetID = a.ID; v.Shots[index].Error = "" })
+		_, err = s.workerUpdate(ctx, p, func(v *Project) {
+			v.Shots[index].ImageOutputs[i].AssetID = a.ID
+			v.Shots[index].ImageOutputs[i].OutputFormat = output.OutputFormat
+			v.Shots[index].Error = ""
+		})
 		return err
 	}
-	if len(shot.ImageOutputs) == 0 || shot.ImageInputCount == nil || shot.ImageChargeMicro <= 0 {
+	if len(shot.ImageOutputs) == 0 || pricedSeedreamImage(m) && (shot.ImageInputCount == nil || shot.ImageChargeMicro <= 0) || m.ImageTask == "svg_layering" && len(shot.ImageOutputs) != 2 {
 		return s.unknown(ctx, p, index)
 	}
 	_, err := s.workerUpdate(ctx, p, func(v *Project) {
-		v.Shots[index].ImageAssetID = shot.ImageOutputs[0].AssetID
+		primary := 0
+		if m.ImageTask == "svg_layering" {
+			primary = 1
+		}
+		v.Shots[index].ImageAssetID = shot.ImageOutputs[primary].AssetID
 		v.Shots[index].Status = "image_saved"
 	})
 	return err

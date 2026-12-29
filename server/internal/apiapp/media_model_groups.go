@@ -11,7 +11,11 @@ import (
 
 func publicMediaModelGroupID(m media.Model) string {
 	// 分组不能使用展示名猜测，也不能将供应商与上游内部标识直接公开给客户端。
-	identity, _ := json.Marshal([]string{m.Kind, m.ProviderID, m.Adapter, strings.TrimSpace(m.UpstreamModel)})
+	fields := []string{m.Kind, m.ProviderID, m.Adapter, strings.TrimSpace(m.UpstreamModel)}
+	if m.ImageTask != "" {
+		fields = append(fields, m.ImageTask)
+	}
+	identity, _ := json.Marshal(fields)
 	digest := sha256.Sum256(identity)
 	return "media-group-" + hex.EncodeToString(digest[:])
 }

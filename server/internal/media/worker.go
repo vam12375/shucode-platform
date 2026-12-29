@@ -276,7 +276,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		}
 	}
 	if kind == "image" && m.Adapter == "toapis" && shot.Status == "pending" {
-		request := CanvasRequest{Resolution: firstFrameResolution(m), AspectRatio: p.Brief.AspectRatio}
+		request := CanvasRequest{Prompt: shot.Plan.ImagePrompt, Resolution: firstFrameResolution(m), AspectRatio: p.Brief.AspectRatio}
 		images := 0
 		if shot.Plan.AssetID != "" || shot.ImageAssetID != "" {
 			images = 1
@@ -379,8 +379,8 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return e
 	}
 	if shot.Status == "image_generated" {
-		if pricedSeedreamImage(m) {
-			return s.saveSeedreamImageOutputs(ctx, p, index, shot)
+		if pricedSeedreamImage(m) || nanoBanana3(m) {
+			return s.saveImageOutputs(ctx, p, index, shot, m)
 		}
 		// 生图返回 URL 已代表供应商完成；下载失败仅重试落盘，成功保存后再结算，不能重复生成。
 		a, err := s.storeImageOutput(ctx, p.TeamID, shot.ResultURL)
@@ -411,7 +411,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 		return e
 	}
 	if shot.Status == "image_running" {
-		return s.pollImage(ctx, p, index, shot, provider)
+		return s.pollImage(ctx, p, index, shot, provider, m, directRequest)
 	}
 	if shot.Status == "video_running" || shot.Status == "video_ready" {
 		magi := isToAPIsMagi(m)
@@ -634,7 +634,7 @@ func (s *Service) step(ctx context.Context, p *Project) error {
 			return s.failVideoReference(ctx, p, index, shot, "provider_input_unsupported")
 		}
 	}
-	amount := m.PriceMicro
+	amount := imageTaskQuote(m, len(imageURLs))
 
 	if seedream55Model(m) {
 		request := directRequest

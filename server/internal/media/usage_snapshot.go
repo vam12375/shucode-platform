@@ -25,6 +25,11 @@ func mediaUnitUsage(record store.UsageRecord, p *Project, shot Shot, model Model
 	unit := "image"
 	quantity := int64(1)
 	saleMicro, costMicro := model.PriceMicro, model.CostMicro
+	// 一次受理可交付多张图，报价只用于准入。结算数量取已落盘的有序结果，单价来自冻结档位。
+	if nanoBanana3(model) {
+		quantity = int64(len(shot.ImageOutputs))
+		record.CreditsMicro = quantity * saleMicro
+	}
 	if model.Kind == "video" {
 		unit = model.EffectiveBillingUnit()
 		if unit == BillingUnitSecond {

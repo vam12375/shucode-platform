@@ -26,6 +26,9 @@ func ValidateModels(models []Model) error {
 	seen := map[string]bool{}
 	displayNames := map[string]string{}
 	for _, m := range models {
+		if m.ImageTask != "" && !nanoBanana3(m) || strings.TrimSpace(m.UpstreamModel) == nanoBanana3Model && !nanoBanana3(m) {
+			return ErrInvalid
+		}
 		if validateImagePricing(m) != nil {
 			return ErrInvalid
 		}
@@ -42,7 +45,7 @@ func ValidateModels(models []Model) error {
 		if m.DisplayName != "" && (strings.TrimSpace(m.DisplayName) != m.DisplayName || len([]rune(m.DisplayName)) > 120) {
 			return ErrInvalid
 		}
-		group := strings.Join([]string{m.Kind, m.ProviderID, m.Adapter, m.UpstreamModel}, "\x00")
+		group := strings.Join([]string{m.Kind, m.ProviderID, m.Adapter, m.UpstreamModel, m.ImageTask}, "\x00")
 		if previous, exists := displayNames[group]; exists && previous != m.DisplayName {
 			return ErrInvalid
 		}
@@ -364,7 +367,7 @@ func ValidateBrief(b Brief, models []Model, assets []Asset) error {
 		if imageErr != nil {
 			return imageErr
 		}
-		if !slices.Contains(ModelAspectRatios(image), b.AspectRatio) || image.Adapter == "toapis" && validateToAPIsImageModel(image) != nil {
+		if image.ImageTask != "" || !slices.Contains(ModelAspectRatios(image), b.AspectRatio) || image.Adapter == "toapis" && validateToAPIsImageModel(image) != nil {
 			return ErrInvalid
 		}
 	}

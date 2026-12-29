@@ -55,7 +55,7 @@ func (b Blobs) WithPreviewURL(team string, asset Asset) Asset {
 			version = asset.ID
 		}
 		asset.URL = mediaVersionURL(b.URL(team, asset.ID), version)
-		if asset.Kind == "image" {
+		if asset.Kind == "image" && asset.Mime != "image/svg+xml" {
 			asset.URL = mediaVersionURL(b.DisplayURL(team, asset.ID), version)
 			asset.ThumbnailURL = mediaVersionURL(b.PreviewURL(team, asset.ID), previewVersion+"-"+version)
 		}
@@ -73,7 +73,7 @@ func (p *PreviewCache) Get(ctx context.Context, blobs Blobs, team string, asset 
 	if _, err := uuid.Parse(asset.ID); err != nil {
 		return "", ErrInvalid
 	}
-	if asset.Internal || (asset.Kind != "image" && asset.Kind != "video") {
+	if asset.Internal || asset.Mime == "image/svg+xml" || (asset.Kind != "image" && asset.Kind != "video") {
 		return "", ErrInvalid
 	}
 	source := blobs.Path(team, asset.ID)

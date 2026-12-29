@@ -80,7 +80,8 @@ func (s *Service) BatchModels(ctx context.Context, team string) ([]Model, error)
 	}
 	for _, m := range models {
 		// 按实际 token 计费的视频只有估算，无法对批量生产给出确定授权上限。
-		if !m.IsTokonHappyWan() && store.TeamModelAllowed(policy, m.ID) && m.EffectiveBillingUnit() != BillingUnitToken && (m.Kind == "image" || m.Kind == "video") && available(m) {
+		// 批次只交付单份结果，无法保证按提示词动态出图的张数与费用上限。
+		if !nanoBanana3(m) && !m.IsTokonHappyWan() && store.TeamModelAllowed(policy, m.ID) && m.EffectiveBillingUnit() != BillingUnitToken && (m.Kind == "image" || m.Kind == "video") && available(m) {
 			allowed = append(allowed, m)
 		}
 	}

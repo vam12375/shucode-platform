@@ -38,8 +38,20 @@ type Model struct {
 	RequestPriceTiers []RequestPriceTier        `json:"requestPriceTiers,omitempty"`
 	PriceVersion      string                    `json:"priceVersion"`
 	VideoReference    *VideoReferenceCapability `json:"videoReference,omitempty"`
+	ImageTask         string                    `json:"imageTask,omitempty"`
 	ImagePricing      *ImagePricing             `json:"imagePricing,omitempty"`
 	TokonSeedream     bool                      `json:"tokonSeedream,omitempty"`
+}
+
+// NanoBananaTask 只向画布公开能力，不暴露上游路由。
+func (m Model) NanoBananaTask() string {
+	if !nanoBanana3(m) {
+		return ""
+	}
+	if m.ImageTask == "" {
+		return "generate"
+	}
+	return m.ImageTask
 }
 
 func (m Model) IsEnabled() bool {

@@ -11,7 +11,7 @@ func nextProviderQueryAt(now time.Time) time.Time {
 	return now.Add(5*time.Second + time.Duration(rand.Int64N(int64(5*time.Second))))
 }
 
-func (s *Service) pollImage(ctx context.Context, p *Project, index int, shot Shot, provider Provider) error {
+func (s *Service) pollImage(ctx context.Context, p *Project, index int, shot Shot, provider Provider, m Model, request CanvasRequest) error {
 	if shot.ImageNextQueryAt.After(time.Now()) {
 		return nil
 	}
@@ -29,10 +29,11 @@ func (s *Service) pollImage(ctx context.Context, p *Project, index int, shot Sho
 	if err := update(func(v *Shot) { v.ImageNextQueryAt = nextProviderQueryAt(time.Now()) }); err != nil {
 		return err
 	}
-	result, err := provider.QueryImage(ctx, shot.ImageTaskID)
+	result, err := provider.QueryCanvasImage(ctx, shot.ImageTaskID, m, request)
 	if err != nil {
 		var upstream *providerHTTPError
-		if errors.As(err, &upstream) && (upstream.status == 401 || upstream.status == 403 || upstream.status == 404) {
+		invalidResult := nanoBanana3(m) && (err.Error() == "provider_image_billing_missing" || err.Error() == "provider_image_missing" || err.Error() == "provider_invalid_response" || err.Error() == "provider_image_size_mismatch")
+		if invalidResult || errors.As(err, &upstream) && (upstream.status == 401 || upstream.status == 403 || upstream.status == 404) {
 			_, err = s.workerUpdate(ctx, p, func(v *Project) {
 				v.Status, v.Error = "reconciliation_required", "provider_query_requires_reconciliation"
 				v.Shots[index].Status, v.Shots[index].Error = "reconciliation_required", "provider_query_requires_reconciliation"
@@ -70,6 +71,9 @@ func (s *Service) pollImage(ctx context.Context, p *Project, index int, shot Sho
 		return update(func(v *Shot) {
 			v.ResultURL, v.Status, v.Error = result.URL, "image_generated", ""
 			v.ImageNextQueryAt = time.Time{}
+			if nanoBanana3(m) {
+				v.ImageOutputs = result.Outputs
+			}
 		})
 	default:
 		return update(func(v *Shot) { v.Error = "provider_status_unknown" })
